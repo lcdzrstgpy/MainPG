@@ -289,9 +289,12 @@ _SELECT_USER = """The image(s) before the candidates are the REAL product refere
 Compare every candidate with them: shape, parts, colours and proportions must match.
 Then pick the single best candidate. Judge by:
 1. product fidelity — same product as the reference, no deformed or missing parts
-2. cleanliness — no extra objects, no text, no weird artifacts
-3. composition — product complete in frame with margin, good light
-4. layout fit — @@HINT@@
+2. detail correctness — small features exactly as the reference: holes stay round
+   (a round hole is NEVER a slot, notch or split), hole and part counts match,
+   small-feature shapes and proportions are right
+3. cleanliness — no extra objects, no text, no weird artifacts
+4. composition — product complete in frame with margin, good light
+5. layout fit — @@HINT@@
 
 Return ONLY JSON: {"best": <0-based index>, "scores": [<score 0-10 per image in order>]}"""
 

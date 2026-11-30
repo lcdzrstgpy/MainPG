@@ -211,6 +211,15 @@ def test_judge_order_uses_reference_and_scores() -> None:
     assert "bottom 35% clean" in payload[-1]["text"]
 
 
+def test_judge_prompt_scores_detail_correctness() -> None:
+    """择优判据必须含细节正确性（孔形/件数/比例）——Flash 最常错的恰是小细节。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import _SELECT_USER
+
+    assert "detail correctness" in _SELECT_USER
+    assert "NEVER a slot" in _SELECT_USER
+    assert "part counts match" in _SELECT_USER
+
+
 def test_generate_best_skips_candidate_failing_verification() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import generate_best
 
