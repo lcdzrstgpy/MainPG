@@ -1772,6 +1772,99 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     assert not any("Count the separate" in text for text in ark_messages)
 
 
+def test_set_mode_degrades_to_single_when_vision_says_one(monkeypatch) -> None:
+    """套装入口跑单件商品：视觉数出 1 件必须降级为单件，绝不硬合成套装 hero。
+
+    实测事故：详情展示图里多把工具摆拍，被数成 5 件套，合成 hero 只有 3 把，
+    整批 QC 全失败但图被保留——用户看到一堆废图。
+    """
+    import threading
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return '{"count": 1, "pieces": []}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+
+    def _must_not_run(*_args, **_kwargs):
+        raise AssertionError("视觉确认单件时不得合成套装 hero")
+
+    monkeypatch.setattr(
+        dimension_source_reuse, "clean_product_canvas",
+        lambda *_args, **_kwargs: _photo_bytes(800, (255, 255, 255)),
+    )
+
+    service = object.__new__(service_module.ProductProcessingService)
+    service._reference_layout_lock = threading.Lock()
+    service._reference_layout_cache = {}
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._media_processor = lambda: object()
+    service._marketing_category_id = lambda **_kwargs: "hand_tools"
+    service._translate_combo_prompt = lambda text: str(text or "")
+    service._marketing_reference_bytes = lambda _value: _photo_bytes(400)
+    service._persist_media_for_preview = lambda _parts, *_args, **_kwargs: ["preview://x"]
+
+    def fake_pick(values, **kwargs):
+        cache = kwargs.get("bytes_cache")
+        if cache is None:
+            cache = {}
+        picked = [str(value) for value in values if str(value or "").strip()][:1]
+        for value in picked:
+            cache[value] = _photo_bytes(400)
+        return picked
+
+    service._marketing_pick_references = fake_pick
+    service._marketing_set_hero = _must_not_run
+    copy_set_counts: list[int] = []
+
+    def fake_copy_set(
+        _title, _category, templates, *, subject="", caution="", key_info="",
+        bullet_count=6, set_count=1, set_pieces=(),
+    ):
+        copy_set_counts.append(set_count)
+        assert list(set_pieces) == [], "降级单件后不得点名件清单"
+        return {
+            key: MarketingCopy(headline=f"T {key}", subline="", bullets=["A"])
+            for key in templates
+        }
+
+    service._marketing_copy_set = fake_copy_set
+    forwarded: list[dict] = []
+
+    def fake_render_blocks(**kwargs):
+        forwarded.append(kwargs)
+        return {"hero": b"hero", "details": [], "detail_source": "label"}
+
+    monkeypatch.setattr(pipeline, "render_blocks", fake_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: b"jpeg")
+    notes: list[str] = []
+
+    service._generate_marketing_images(
+        1,
+        2,
+        title="Carbon Steel Diagonal Cutting Pliers 6 Inch",
+        category="",
+        reference_urls=["https://img.example/only.jpg"],
+        workspace_id="local",
+        templates=["headline_hero"],
+        ai_notes=notes,
+        mode="set",
+    )
+
+    assert forwarded[0]["hero_override"] is None, "降级后必须走 AI hero"
+    assert forwarded[0]["set_count"] == 1
+    assert copy_set_counts == [1]
+    assert "marketing:set-mode:degraded-single" in notes
+    assert not any(note.startswith("marketing:set-hero:") for note in notes)
+
+
 def test_set_mode_reads_reference_bytes_when_cache_is_empty(monkeypatch) -> None:
     """回归：单张参考图时 _marketing_pick_references 不填 bytes_cache，
     套装模式必须兜底读图，否则件数检测与合成 hero 静默失效、退化成单件。"""

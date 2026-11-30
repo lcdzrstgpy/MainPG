@@ -4274,18 +4274,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_count = 1
         set_pieces: list[str] = []
         if is_set_mode or self._marketing_title_has_set_cue(title):
-            # 数件数用前几张参考图：套件的不同件可能分散在不同角度，单看图 1 容易数少。
-            set_images: list[bytes] = []
-            for value in refs[:3]:
-                content = reference_cache.get(value, b"")
-                if not content:
-                    content = self._marketing_reference_bytes(value)
-                if content:
-                    set_images.append(content)
-            if not set_images and reference_bytes:
-                set_images = [reference_bytes]
+            # 只数主图（reference_bytes 已兜底读过）：详情展示图会把「多件摆拍」
+            # 误算成套件件数，实测会把单把钳子数成 5 件套导致整套出图报废。
             set_count = self._marketing_set_count(
-                set_images,
+                reference_bytes,
                 title=title,
                 ai_notes=ai_notes,
                 force=is_set_mode,
@@ -4498,7 +4490,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 套装模式：原图抠图本地合成 hero（件数/颜色 100% 保真），4 个版式共用，
         # 不交给 AI 重绘；合成失败（返回空）时各版式自动回退 AI hero。
         set_hero = b""
-        if is_set_mode:
+        if is_set_mode and set_count > 1:
             set_hero = self._marketing_set_hero(reference_bytes)
             if ai_notes is not None:
                 # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
@@ -4508,6 +4500,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if set_hero
                     else "marketing:set-hero:fallback-ai"
                 )
+        elif is_set_mode and ai_notes is not None:
+            # 视觉确认只有 1 件：按单件出图（AI 场景 hero + 单件文案 + 不做件数判据），
+            # 绝不硬套「套装合成 hero」把单件商品做成拼装图。
+            ai_notes.append("marketing:set-mode:degraded-single")
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
             skeleton = skeletons.get(template) or "S1"
@@ -5479,21 +5475,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         force: bool = False,
         pieces_out: list[str] | None = None,
     ) -> int:
-        """判断是否多件套：标题有套件线索时才花一次视觉调用数件数。
+        """判断是否多件套：标题有套件线索/套装模式时才花一次视觉调用数件数。
 
-        ``force=True``（套装模式）：跳过标题线索门，无条件数件数——套装入口由
-        用户显式声明，不能因为标题没写 3PCS 就漏判成单件。
+        ``force=True``（套装模式）：跳过标题线索门，无条件数件数。
 
-        ``reference_bytes`` 支持多张图（最多 3 张）：套件的不同件可能分散在
-        不同角度的图里，单看一张容易数少。``pieces_out`` 非空时顺带回填视觉
-        识别出的各件英文名（数量与件数不符时留空，宁可不点名也不乱点名）。
+        **只信第一张图（主图）**：详情图里常有「多把工具摆一起」的展示图，
+        多图一起数会把展示图里的件数当成套件件数（实测把单把钳子数成 5 件套，
+        合成 hero 直接全废）。``reference_bytes`` 兼容传入多张，但只取第一张。
+        ``pieces_out`` 非空时顺带回填视觉识别出的各件英文名（数量与件数不符
+        时留空，宁可不点名也不乱点名）。
         """
         images = (
             [reference_bytes]
             if isinstance(reference_bytes, (bytes, bytearray))
             else [bytes(item) for item in (reference_bytes or []) if item]
         )
-        images = [item for item in images[:3] if item]
+        # 只数主图：详情展示图会把「多件摆拍」误算成套件件数。
+        images = [item for item in images[:1] if item]
         if not images or (not force and not self._marketing_title_has_set_cue(title)):
             return 1
         try:
@@ -5895,23 +5893,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         refs = self._marketing_pick_references(reference_values)
         if not refs:
             raise ProductProcessingValidationError("该商品没有可用的参考图")
-        # 套装模式：强制数件数（不看标题线索），本地合成 hero 保件数（失败回退 AI）。
+        # 套装模式：强制数件数（只看主图），本地合成 hero 保件数（失败回退 AI）。
+        # 视觉确认只有 1 件时自动降级为单件：不合成 hero、不用套装文案。
         is_set_mode = str(mode or "").strip().lower() == "set"
         set_hero = b""
         set_count = 1
         set_pieces: list[str] = []
         reference_bytes = b""
         if is_set_mode:
-            set_images = [
-                self._marketing_reference_bytes(value) for value in refs[:3]
-            ]
-            set_images = [item for item in set_images if item]
-            reference_bytes = set_images[0] if set_images else b""
-            if set_images:
+            reference_bytes = self._marketing_reference_bytes(refs[0])
+            if reference_bytes:
                 set_count = self._marketing_set_count(
-                    set_images, title=title, force=True, pieces_out=set_pieces
+                    reference_bytes, title=title, force=True, pieces_out=set_pieces
                 )
-            set_hero = self._marketing_set_hero(reference_bytes)
+            if set_count > 1:
+                set_hero = self._marketing_set_hero(reference_bytes)
         copy = self._marketing_copy(
             title, category, template, set_count=set_count, set_pieces=set_pieces
         )
