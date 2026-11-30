@@ -1825,36 +1825,6 @@ def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) ->
     assert "marketing:detail:none" in small_notes
 
 
-def test_image_chain_grants_model_gate(monkeypatch) -> None:
-    """服务端下发链路未授权 Pro 时，升档前先拦住——不拿未授权模型白拿 404。"""
-    from wh_local.modules.product_processing import provider_config
-
-    monkeypatch.setattr(provider_config, "local_image_chain", lambda: None)
-
-    # 未下发链路（旧服务端）：不拦截
-    monkeypatch.setattr(provider_config, "_image_chain_from_plan", lambda: [])
-    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is True
-
-    # 下发链路只带 flash：Pro 不在授权列表，拦住
-    flash_entry = {
-        "role": "primary",
-        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-        "model": "doubao-seedream-5-0-flash-260915",
-        "reference_model": "doubao-seedream-5-0-flash-260915",
-    }
-    monkeypatch.setattr(provider_config, "_image_chain_from_plan", lambda: [flash_entry])
-    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is False
-    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-flash-260915") is True
-
-    # 本地覆盖链路：不拦截（授权由使用者负责）
-    monkeypatch.setattr(
-        provider_config,
-        "local_image_chain",
-        lambda: {"provider": "ark", "model": "x", "api_key": "k", "base_url": "https://ark.cn-beijing.volces.com/api/v3"},
-    )
-    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is True
-
-
 def test_qc_correction_prompt_targets_specific_issues() -> None:
     """QC 反馈重画：把具体报错拼进提示词，点名禁止比泛泛说保真有效。"""
     from wh_local.modules.product_processing.service import (

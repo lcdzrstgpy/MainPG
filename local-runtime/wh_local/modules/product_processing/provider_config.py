@@ -161,31 +161,6 @@ def _ark_chain_entries(chain: list[dict[str, str]]) -> list[dict[str, str]]:
     ]
 
 
-def image_chain_grants_model(model: str) -> bool:
-    """当前任务下发的出图链路是否授权指定模型。
-
-    服务端冻结下发的短期密钥链路只授权它列出的模型（实测只带标准档）。升 Pro
-    前先判断，避免每次都用未授权模型请求上游——那会白拿一次 404 并拖慢补救。
-    未下发链路（旧服务端 / 本地联调覆盖）不拦截，保持原行为。
-    """
-    if local_image_chain() is not None:
-        # 本地显式指定链路：授权由使用者自己负责，不拦截。
-        return True
-    chain = _image_chain_from_plan()
-    if not chain:
-        return True
-    target = str(model or "").strip().lower()
-    if not target:
-        return True
-    for entry in chain:
-        if target in {
-            str(entry.get("model") or "").strip().lower(),
-            str(entry.get("reference_model") or "").strip().lower(),
-        }:
-            return True
-    return False
-
-
 def _image_chain_from_plan() -> list[dict[str, str]]:
     """当前任务上下文的出图链路（服务端下发，仅接受豆包/方舟）。
 

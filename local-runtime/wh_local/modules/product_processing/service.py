@@ -3384,7 +3384,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .provider_config import (  # noqa: PLC0415
             MARKETING_IMAGE_MODEL_FALLBACK,
             MARKETING_IMAGE_MODEL_PRO,
-            image_chain_grants_model,
         )
 
         mode = str(tier or "highest").strip().lower()
@@ -3411,18 +3410,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 image_size="2048x2048",
                 model_override=MARKETING_IMAGE_MODEL_FALLBACK,
             )
-        if not image_chain_grants_model(MARKETING_IMAGE_MODEL_PRO):
-            # 服务端下发的短期密钥链路未授权 Pro：直接走默认档，不再拿未授权
-            # 模型请求上游（实测返回 404，白费一次请求还拖慢补救）。
-            if ai_notes is not None:
-                ai_notes.append("marketing:pro-not-in-chain")
-            return processor.generate(
-                stage="marketing_photo",
-                prompt=prompt,
-                reference_values=refs,
-                image_size="2048x2048",
-                model_override=MARKETING_IMAGE_MODEL_FALLBACK,
-            )
+        # Pro 是否可用不预判、直接试：服务端链路只列默认模型，不代表密钥没有
+        # Pro 权限（方舟侧开通后就能调）。失败由下方 404 熔断兜底——每个商品
+        # 最多白试 1 次，换来 Pro 一开通就自动生效，不用改配置。
         try:
             result = processor.generate(
                 stage="marketing_photo",
