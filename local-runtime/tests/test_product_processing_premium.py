@@ -1349,7 +1349,7 @@ def test_marketing_detail_images_drop_text_heavy_diagram(monkeypatch) -> None:
     monkeypatch.setattr(
         ocr_gate,
         "recognize_text",
-        lambda _c: ["SPEC SHEET", "Model A-200", "Rated 8 inch", "www.example.com"],
+        lambda _c: ["SPEC SHEET", "Model A-200", "Rated 8 inch", "www.example.com", "SKU 12345"],
     )
     service = object.__new__(service_module.ProductProcessingService)
     service._marketing_reference_bytes = lambda _v: _photo_bytes(400)

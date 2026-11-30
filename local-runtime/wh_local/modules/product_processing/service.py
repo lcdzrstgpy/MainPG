@@ -226,7 +226,7 @@ _SOURCE_IMAGE_MIN_EDGE = 300
 
 # 细节卡颜色一致性阈值：候选裁切主体均色与主参考主体均色的 RGB 欧氏距离超过该值，
 # 视为同款不同色（如米色商品混入黑色变体），直接跳过；同色不同角度不受影响。
-_DETAIL_COLOR_MAX_DISTANCE = 118.0
+_DETAIL_COLOR_MAX_DISTANCE = 145.0
 
 # 细节特写「AI 同风格重绘」与真实裁切的均色距离上限：超过说明模型换了色/换了件
 # （黄柄画成红柄），直接回退原图裁切；光影明暗差异（约 50-90）不受影响。
@@ -5093,7 +5093,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             meaningful = [
                 str(line).strip() for line in text_lines if len(str(line).strip()) >= 2
             ]
-            if len(meaningful) >= 3 or sum(len(line) for line in meaningful) > 36:
+            if len(meaningful) >= 5 or sum(len(line) for line in meaningful) > 60:
                 text_skipped += 1
                 continue
             # 原图局部可能带中文标签/水印：先本地擦字保留这张好图，擦完仍有中文才丢弃。
