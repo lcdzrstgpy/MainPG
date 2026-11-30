@@ -709,6 +709,38 @@ def _pro_unavailable_error(exc: Exception) -> bool:
     return any(marker in text for marker in _PRO_UNAVAILABLE_MARKERS)
 
 
+def _last_qc_issues(ai_notes: list[str] | None) -> list[str]:
+    """从 ai_notes 里取最后一条 QC 报错的 issue 列表。"""
+    if not ai_notes:
+        return []
+    for note in reversed(ai_notes):
+        text = str(note or "")
+        if text.startswith("marketing:qc:hero-failed:"):
+            raw = text[len("marketing:qc:hero-failed:"):]
+            return [item.strip() for item in raw.split("|") if item.strip()][:4]
+    return []
+
+
+def _qc_correction_prompt(issues: list[str]) -> str:
+    """把 QC 报错拼成「点名禁止」的修正指令，追加到原始提示词后面。
+
+    Flash 最常犯「加配件/变色/变形」，泛泛说"保真"没用，点名具体错误才有效。
+    没有具体 issue 时给通用修正（防最常见的三类错误）。
+    """
+    lines = ["CRITICAL CORRECTIONS — fix these exact problems in the previous attempt:"]
+    if issues:
+        for issue in issues[:4]:
+            lines.append(f"- {issue[:120]}")
+    else:
+        lines.extend([
+            "- Do NOT add any accessories, chains, straps, decorations or parts not in the reference",
+            "- Keep the product colour exactly as shown in the reference — do not recolour",
+            "- Keep every part of the product exactly as shown — no deformation",
+        ])
+    lines.append("Follow these corrections strictly. The product must match the reference exactly.")
+    return "\n".join(lines)
+
+
 def _marketing_lift_hero(content: bytes, factor: float = 1.10) -> bytes:
     """营销 hero 轻微提亮：深色促销背景下商品更容易看清（文字由排版层后画，不受影响）。"""
     if not content:
@@ -4493,6 +4525,30 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 "marketing:pro-upgrade:"
                                 f"{'qc-pass' if upgraded_passed else 'qc-failed'}"
                             )
+                # QC 反馈重画：候选全挂（Pro 也不可用）时，把 QC 报错拼进提示词重画 1 张。
+                # Flash 最常犯「加配件/变色/变形」，点名禁止比泛泛说保真有效。
+                if content and count >= 2 and not passed:
+                    issues = _last_qc_issues(ai_notes)
+                    correction = _qc_correction_prompt(issues)
+                    if correction:
+                        retry = self._marketing_render(
+                            processor,
+                            f"{prompt}\n{correction}",
+                            block_refs,
+                            ai_notes,
+                            pro_state,
+                            tier=tier,
+                        )
+                        retry_bytes = bytes(getattr(retry, "content", b"") or b"")
+                        if retry_bytes and (
+                            not callable(verify) or verify(retry_bytes)
+                        ):
+                            content = retry_bytes
+                            passed = True
+                            if ai_notes is not None:
+                                ai_notes.append("marketing:qc-retry:pass")
+                        elif ai_notes is not None:
+                            ai_notes.append("marketing:qc-retry:failed")
                 # 硬门：终选 hero 仍有中文就先本地擦字；擦不干净才不出这张图。
                 if content and self._marketing_has_chinese(content):
                     cleaned, removed = self._marketing_erase_chinese(content)

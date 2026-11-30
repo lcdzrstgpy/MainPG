@@ -1855,6 +1855,38 @@ def test_image_chain_grants_model_gate(monkeypatch) -> None:
     assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is True
 
 
+def test_qc_correction_prompt_targets_specific_issues() -> None:
+    """QC 反馈重画：把具体报错拼进提示词，点名禁止比泛泛说保真有效。"""
+    from wh_local.modules.product_processing.service import (
+        _last_qc_issues,
+        _qc_correction_prompt,
+    )
+
+    # 从 ai_notes 提取 issue
+    notes = [
+        "marketing:category:hand_tools",
+        "marketing:qc:hero-failed:Added pearl chain not in reference|Wrong colour: black bag shown as brown",
+    ]
+    issues = _last_qc_issues(notes)
+    assert len(issues) == 2
+    assert "pearl chain" in issues[0]
+
+    # 修正提示词包含具体 issue
+    correction = _qc_correction_prompt(issues)
+    assert "pearl chain" in correction
+    assert "black bag shown as brown" in correction
+    assert "CRITICAL CORRECTIONS" in correction
+
+    # 无 issue 时给通用修正
+    generic = _qc_correction_prompt([])
+    assert "Do NOT add any accessories" in generic
+    assert "colour exactly" in generic
+
+    # 无 ai_notes 时返回空
+    assert _last_qc_issues(None) == []
+    assert _last_qc_issues(["unrelated:note"]) == []
+
+
 def test_pro_404_triggers_circuit_break(monkeypatch) -> None:
     """HTTP 404 必须熔断 Pro：同商品后续候选不再重复升档拿 404。"""
     from wh_local.modules.product_processing.service import _pro_unavailable_error
