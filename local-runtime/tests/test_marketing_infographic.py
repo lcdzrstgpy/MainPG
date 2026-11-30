@@ -265,3 +265,50 @@ def test_compose_routes_infographic_templates(monkeypatch) -> None:
             skeleton="S1",
         )
         assert out == b"jpeg"
+
+
+def test_compose_infographic_falls_back_to_pil_when_browser_unavailable(monkeypatch) -> None:
+    """浏览器挂了不能整张不出：按信息量降级 PIL（引线 > 细节卡 > 标题）。"""
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("browser missing")
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", _boom)
+
+    # 有坐标：降级成引线标注版
+    notes: list[str] = []
+    out = compose(
+        plan=plan_for("infographic_details"),
+        copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(2), "category_id": "hand_tools"},
+        callout_parts=_parts(2),
+        engine_notes=notes,
+        skeleton="S1",
+    )
+    assert out[:2] == b"\xff\xd8"
+    assert notes[-1] == "infographic_details:pil-fallback"
+
+    # 没坐标有细节图：降级成真实细节卡
+    notes.clear()
+    out = compose(
+        plan=plan_for("infographic_details"),
+        copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(2), "category_id": "hand_tools"},
+        engine_notes=notes,
+        skeleton="S1",
+    )
+    assert out[:2] == b"\xff\xd8"
+    assert notes[-1] == "infographic_details:pil-fallback"
+
+    # 啥都没有：降级成大字卖点，而不是丢图
+    notes.clear()
+    out = compose(
+        plan=plan_for("infographic_details"),
+        copy=_copy(),
+        blocks={"hero": _photo(), "details": [], "category_id": "hand_tools"},
+        engine_notes=notes,
+        skeleton="S1",
+    )
+    assert out[:2] == b"\xff\xd8"
+    assert notes[-1] == "infographic_hero:pil-fallback"

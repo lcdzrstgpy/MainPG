@@ -722,6 +722,49 @@ def test_marketing_callout_refines_grid_anchor(monkeypatch) -> None:
     assert any(note.startswith("marketing:callout:refined:1/1") for note in notes)
 
 
+def test_marketing_callout_drops_coarse_parts_when_refine_unconfirmed(monkeypatch) -> None:
+    """精修不成功的粗锚点坐标会乱指，必须丢弃（版式退化成编号列表）。"""
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    class _Fake:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, messages, timeout=None):
+            content = messages[1]["content"]
+            text = content[-1]["text"] if isinstance(content, list) else ""
+            if "close-up crop" in text:
+                # Jaws 精修成功；Pivot 模型说看不见（保留的粗坐标不能画）
+                return '{"x": 300, "y": 700}' if "Jaws" in text else "cannot see"
+            return (
+                '{"parts": [{"label": "Jaws", "x": 500, "y": 500},'
+                ' {"label": "Pivot", "x": 167, "y": 167}]}'
+            )
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _Fake)
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+
+    parts = service._marketing_callout_parts(_photo_bytes(400), ai_notes=notes)
+
+    assert len(parts) == 1 and parts[0]["label"] == "Jaws"
+    assert "precise" not in parts[0]
+    assert any(note.startswith("marketing:callout:dropped-coarse:1") for note in notes)
+
+    # 精修全挂：整体退化为空表（编号列表兜底），绝不画粗坐标
+    class _AllFail(_Fake):
+        def complete(self, messages, timeout=None):
+            content = messages[1]["content"]
+            text = content[-1]["text"] if isinstance(content, list) else ""
+            if "close-up crop" in text:
+                return "cannot see"
+            return '{"parts": [{"label": "Jaws", "x": 500, "y": 500}]}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _AllFail)
+    assert service._marketing_callout_parts(_photo_bytes(400), ai_notes=[]) == []
+
+
 def test_reference_select_prompt_and_parse() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import (
         build_reference_select_messages,
@@ -1043,19 +1086,16 @@ def test_copy_set_messages_differ_per_template() -> None:
     assert "feature_cards" not in parsed
 
 
-def test_dedupe_card_grid_templates_keeps_one_card_band() -> None:
-    """卡带型版式互斥：同批最多 1 个，其余换形态不同的版式。"""
+def test_dedupe_keeps_infographic_hero_alongside_feature_cards() -> None:
+    """卖点场景是「满幅照片+利益点+场景卡」，不是「上图下卡」：不再和功能细节卡
+    互斥——曾被随机挤掉，用户在批里找不到这张图。"""
     from wh_local.modules.product_processing.service import _dedupe_card_grid_templates
 
     result, notes = _dedupe_card_grid_templates(
         ["feature_cards", "infographic_hero", "headline_hero", "icon_grid"]
     )
-    assert result[0] == "feature_cards"
-    assert "infographic_hero" not in result
-    assert result[1] == "infographic_details"
-    assert any(
-        "card-grid:infographic_hero->infographic_details" in note for note in notes
-    )
+    assert result == ["feature_cards", "infographic_hero", "headline_hero", "icon_grid"]
+    assert notes == []
 
     # 只有一个卡带型时原样不动
     same, notes = _dedupe_card_grid_templates(

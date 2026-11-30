@@ -190,10 +190,11 @@ def _callout_svg(
 
     if not parts:
         return ""
-    pane_left = 0.4125 * size
-    pane_top = 0.05 * size
-    pane_width = 0.55 * size
-    pane_height = 0.90 * size
+    # 与 .pane 的 CSS 矩形一致（contain 方图落位计算用同一组值）。
+    pane_left = 0.365 * size
+    pane_top = 0.08 * size
+    pane_width = 0.595 * size
+    pane_height = 0.84 * size
     side = min(pane_width, pane_height)
     offset_x = pane_left + (pane_width - side) / 2
     offset_y = pane_top + (pane_height - side) / 2
@@ -441,16 +442,17 @@ def _details_document(
     pane_shadow = (
         "0 26px 60px rgba(60,48,32,.16)" if bright else "0 26px 60px rgba(0,0,0,.5)"
     )
-    # 模糊补底只在暗色用，且压得很暗：亮色下它就是「模糊红斑」，纯白底更干净。
-    pane_filter = "blur(60px) brightness(.42)" if not bright else "blur(60px) brightness(.9)"
+    # contain 留下的白条很生硬，统一用同一张照片的模糊放大版铺满，商品卡看起来
+    # 是满幅照片而不是贴在白纸上；亮色调亮压暖，避免旧暗滤镜的「模糊红斑」。
+    pane_filter = (
+        "blur(60px) brightness(.42)"
+        if not bright
+        else "blur(64px) brightness(1.1) saturate(.92)"
+    )
     brand_ink = "rgba(31,35,40,.45)" if bright else "rgba(255,255,255,.55)"
     rows = _details_html(details)
     marker_svg = _callout_svg(callout_parts, size=size, accent=accent, accent_light=accent_light)
-    pane_bg_html = (
-        ""
-        if bright
-        else f'<img class="bg" src="{_data_url(hero)}" alt="">'
-    )
+    pane_bg_html = f'<img class="bg" src="{_data_url(hero)}" alt="">'
     headline = _escape(getattr(copy, "headline", ""))
     subline = _escape(getattr(copy, "subline", ""))
     head_html = (
@@ -467,7 +469,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:2;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 32px)}}
-.left{{position:absolute;left:4%;top:5%;width:34%}}
+.left{{position:absolute;left:4%;top:5%;width:30%}}
 .dtitle{{font-size:{size * 0.045}px;line-height:.94;font-style:italic;text-transform:uppercase;
   letter-spacing:-1px}}
 .dtitle span{{color:var(--acc)}}
@@ -486,7 +488,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   width:{size * 0.026}px;height:{size * 0.026}px;border-radius:50%;background:var(--acc);
   display:flex;align-items:center;justify-content:center;font-size:{size * 0.016}px;
   font-family:{body_font};font-weight:800;color:#fff}}
-.pane{{position:absolute;left:41.25%;top:13%;width:55%;height:74%;border-radius:{size * 0.014}px;
+.pane{{position:absolute;left:36.5%;top:8%;width:59.5%;height:84%;border-radius:{size * 0.014}px;
   overflow:hidden;border:2px solid var(--acc);background:{pane_bg};
   box-shadow:{pane_shadow}}}
 .pane .bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;

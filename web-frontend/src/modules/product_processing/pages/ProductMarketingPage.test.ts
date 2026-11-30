@@ -21,7 +21,7 @@ test("精选处理是独立界面（画廊 + 粘性面板），不复用 AI 处�
   assert.match(page, /商品画廊/);
   assert.match(page, /marketing_templates/);
   assert.match(page, /精选版式（选 1–4 个，另自动产出 1 张纯白底主图）/);
-  assert.match(page, /infographic_hero/);
+  assert.match(page, /headline_hero/);
   assert.match(page, /infographic_details/);
   // 草稿池口径必须与 AI 处理一致：待处理池（view=summary + 排除 processed/processing/deleted）
   assert.match(page, /view=summary&limit=500/);
@@ -35,9 +35,17 @@ test("AI 处理页不再带精选专属分支", () => {
   assert.match(verify, /产品处理草稿池/);
 });
 
-test("精选版式收敛到 6 个（伪独立/重复版式已下架）", () => {
+test("精选版式收敛到 5 个（同构/重复版式已下架，形态各不同）", () => {
   const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
-  for (const key of ["action_proof", "side_rail", "use_cases", "feature_strip", "material_strip"]) {
+  for (const key of [
+    "action_proof",
+    "side_rail",
+    "use_cases",
+    "feature_strip",
+    "material_strip",
+    // 与功能细节卡同族（照片+底带）的短词卡版式
+    "icon_grid",
+  ]) {
     assert.ok(!page.includes(key), `${key} 应已下架`);
   }
   for (const key of [
@@ -45,7 +53,6 @@ test("精选版式收敛到 6 个（伪独立/重复版式已下架）", () => {
     "infographic_details",
     "headline_hero",
     "feature_cards",
-    "icon_grid",
     "callout_ring",
   ]) {
     assert.ok(page.includes(key), `${key} 应保留`);
@@ -54,7 +61,8 @@ test("精选版式收敛到 6 个（伪独立/重复版式已下架）", () => {
   const task = readFileSync(new URL("./ProductProcessingTaskPage.tsx", import.meta.url), "utf8");
   assert.ok(!task.includes("'action_proof'"));
   assert.ok(!task.includes("'material_strip'"));
-  assert.ok(task.includes("['headline_hero', 'feature_cards', 'icon_grid']"));
+  assert.ok(!task.includes("'icon_grid'"));
+  assert.ok(task.includes("['infographic_hero', 'infographic_details', 'headline_hero']"));
 });
 
 test("精选选品支持多方案与批次筛选（一个方案一个任务）", () => {

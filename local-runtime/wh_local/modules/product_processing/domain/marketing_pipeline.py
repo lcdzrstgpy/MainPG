@@ -434,19 +434,21 @@ def _compose_infographic(
     engine_notes: list[str] | None = None,
     style_template: str = "auto",
 ) -> bytes:
-    """信息图（A+ 风格）渲染；浏览器不可用返回空 bytes，调用方跳过该图。"""
+    """信息图（A+ 风格）渲染；浏览器不可用时降级 PIL 版式，不让整张不出。"""
 
     if not hero:
         return b""
+    from .premium_composer import filter_copy  # noqa: PLC0415
+
+    cleaned = MarketingCopy(
+        headline=filter_copy(copy.headline),
+        subline=filter_copy(copy.subline),
+        bullets=[filter_copy(item) for item in (copy.bullets or [])],
+    )
+    rendered = b""
     try:
         from .infographic_composer import render_infographic  # noqa: PLC0415
-        from .premium_composer import filter_copy  # noqa: PLC0415
 
-        cleaned = MarketingCopy(
-            headline=filter_copy(copy.headline),
-            subline=filter_copy(copy.subline),
-            bullets=[filter_copy(item) for item in (copy.bullets or [])],
-        )
         rendered = render_infographic(
             kind,
             hero=hero,
@@ -458,9 +460,24 @@ def _compose_infographic(
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""
-    if rendered and engine_notes is not None:
-        engine_notes.append(f"{kind}:html")
-    return rendered
+    if rendered:
+        if engine_notes is not None:
+            engine_notes.append(f"{kind}:html")
+        return rendered
+    # 浏览器挂了不再整张不出：按信息量降级 PIL 版式（引线标注 > 真实细节卡 >
+    # 纯标题），一张降级图远比轮播里缺一张有用。
+    try:
+        if callout_parts:
+            fallback = compose_callout_ring(hero, list(callout_parts), cleaned)
+        elif details:
+            fallback = compose_feature_cards(hero, list(details), cleaned)
+        else:
+            fallback = compose_marketing_image(hero, "headline_hero", cleaned)
+    except Exception:  # noqa: BLE001
+        fallback = b""
+    if fallback and engine_notes is not None:
+        engine_notes.append(f"{kind}:pil-fallback")
+    return fallback
 
 
 def _compose_skeleton_html(

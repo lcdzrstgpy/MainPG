@@ -30,14 +30,13 @@ const PAGE_SIZES = [24, 48, 96] as const;
 type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
 type ImageTier = 'standard' | 'highest';
-type TemplateKey = 'infographic_hero' | 'infographic_details' | 'headline_hero' | 'feature_cards' | 'icon_grid' | 'callout_ring';
+type TemplateKey = 'infographic_hero' | 'infographic_details' | 'headline_hero' | 'feature_cards' | 'callout_ring';
 
 const TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
   { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
   { key: 'infographic_details', label: '信息图·细节标注', hint: '5 条细节清单 + 大图编号引线 + 尺寸标注' },
   { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 产品主视觉' },
   { key: 'feature_cards', label: '功能细节卡', hint: 'hero 大图 + 2×2 功能微距（细节块用真实裁切）' },
-  { key: 'icon_grid', label: '功能图标网格', hint: '2×3 卖点短词卡' },
   { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号（对标样图）' },
 ];
 

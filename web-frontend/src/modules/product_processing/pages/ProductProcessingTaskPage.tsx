@@ -246,7 +246,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       maxProducts: 0,
       processingScope: ['title', 'details', 'product_dimensions', 'four_grid', 'detail_images', 'qualification'],
       marketingImages: false,
-      marketingTemplates: ['headline_hero', 'feature_cards', 'icon_grid'],
+      marketingTemplates: ['infographic_hero', 'infographic_details', 'headline_hero'],
       qualificationMode: 'standard',
       includeProductVideo: false,
       skipDuplicates: false,
@@ -1213,7 +1213,6 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                     ['infographic_details', '信息图·细节标注'],
                     ['headline_hero', '大字卖点'],
                     ['feature_cards', '功能细节卡'],
-                    ['icon_grid', '功能图标网格'],
                     ['callout_ring', '编号标注'],
                   ].map(([key, label]) => {
                     const picked = (options.marketingTemplates || []).includes(key);

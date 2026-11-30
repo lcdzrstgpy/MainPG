@@ -239,13 +239,19 @@ _DETAIL_FALLBACK_MIN_EDGE = 150
 
 # 「底部图片卡带」型版式（hero + 2×2/1×4 图片小卡）：同批最多保留 1 个，
 # 否则 4 张轮播图全是「上图下卡」，看起来像同一张图的 4 个版本。
-_CARD_GRID_TEMPLATES = ("feature_cards", "infographic_hero")
+# 只算功能细节卡：卖点场景是「满幅照片 + 利益点 + 场景卡」的独立结构，
+# 不再和功能细节卡互斥（曾被随机挤掉，用户找不到图）。
+_CARD_GRID_TEMPLATES = ("feature_cards",)
 # 「照片 + 底部信息带」家族：上半部完全同构（照片+标题），只差带内容
 # （照片卡/短词卡/编号卡），同批最多 2 个，否则几张图看着像三胞胎。
 _BAND_FAMILY_TEMPLATES = ("feature_cards", "icon_grid", "callout_ring")
 # 冲突时的替代链：只用非家族形态（清单引线 / 大字海报），否则替代位自己又
 # 占家族名额；跳过本批已有版式。
 _CARD_GRID_FALLBACKS = ("infographic_details", "headline_hero")
+
+# 需要「编号引线」视觉坐标的版式：只有这两款画引线/圆环标注，其它版式不必
+# 为坐标多花视觉调用。
+_CALLOUT_TEMPLATES = ("callout_ring", "infographic_details")
 
 
 def _dedupe_card_grid_templates(templates: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -3722,6 +3728,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             parts = self._marketing_refine_callout_parts(
                 hero_bytes, parts, ai_notes=ai_notes
             )
+            # 只用精修成功的坐标：粗锚点（3×3 网格）画引线会乱指，宁可退化成
+            # 编号列表；精修成功的部位照常画引线。
+            precise = [
+                {key: value for key, value in item.items() if key != "precise"}
+                for item in parts
+                if item.get("precise")
+            ]
+            if len(precise) != len(parts) and ai_notes is not None:
+                ai_notes.append(
+                    f"marketing:callout:dropped-coarse:{len(parts) - len(precise)}"
+                )
+            parts = precise
         return parts
 
     def _marketing_refine_callout_parts(
@@ -3786,6 +3804,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 **item,
                 "x": round((x0 + (rx / 1000.0) * side) * 1000, 1),
                 "y": round((y0 + (ry / 1000.0) * side) * 1000, 1),
+                # 精修成功才允许画引线；粗锚点（3×3 网格）会乱指，宁可不画。
+                "precise": True,
             }
 
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
@@ -4331,8 +4351,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         selected = [
             item for item in (templates or []) if item in PLANS and item != "white_main"
         ] or [
-            # 默认 4 个互不重复的版式：大字卖点 / 细节卡 / 图标网格 / 编号标注。
-            "headline_hero", "feature_cards", "icon_grid", "callout_ring"
+            # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
+            "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
         ]
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
@@ -4623,9 +4643,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     self._marketing_note_reference_distance(
                         blocks["hero"], judge_refs[0], template, ai_notes
                     )
-                # 编号引线依赖视觉给的部位坐标；实测精修经常 0/4 失败，
-                # 粗坐标画出来的编号会乱指。先不画编号，细节改由真实原图局部承担。
+                # 编号引线：两段式视觉定位（粗锚点 + 局部精修），只用精修成功的
+                # 坐标（粗锚点会乱指），精修全挂自动退化成编号列表。只有标注型
+                # 版式花这次视觉调用。
                 callout_parts: list[dict] | None = None
+                if blocks.get("hero") and template in _CALLOUT_TEMPLATES:
+                    callout_parts = (
+                        self._marketing_callout_parts(blocks["hero"], ai_notes) or None
+                    )
                 if ai_notes is not None:
                     detail_count = len(blocks.get("details") or [])
                     ai_notes.append(
@@ -6108,8 +6133,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
-        # 编号引线依赖不可靠的视觉坐标，先不画；细节由真实原图局部承担。
-        callout_parts = None
+        # 编号引线：只用精修成功的视觉坐标（粗锚点会乱指），失败退化成编号列表。
+        callout_parts = (
+            self._marketing_callout_parts(blocks["hero"], None) or None
+        ) if blocks.get("hero") and template in _CALLOUT_TEMPLATES else None
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
