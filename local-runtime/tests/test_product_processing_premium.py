@@ -1483,6 +1483,7 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
         key_info="",
         bullet_count=6,
         set_count=1,
+        set_pieces=(),
     ):
         copy_calls.append((tuple(templates), subject, caution, bullet_count, key_info))
         return {
@@ -1647,7 +1648,10 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
 
         def complete(self, messages, *_args, **_kwargs) -> str:
             ark_messages.append(str(messages))
-            return '{"count": 3}'
+            return (
+                '{"count": 3, "pieces": ["Long Nose Pliers", '
+                '"Diagonal Cutters", "Combination Pliers"]}'
+            )
 
     monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
     from PIL import Image
@@ -1687,6 +1691,7 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     service._marketing_pick_references = fake_pick
 
     copy_set_counts: list[int] = []
+    copy_set_pieces: list[list[str]] = []
 
     def fake_copy_set(
         title,
@@ -1698,8 +1703,10 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
         key_info="",
         bullet_count=6,
         set_count=1,
+        set_pieces=(),
     ):
         copy_set_counts.append(set_count)
+        copy_set_pieces.append(list(set_pieces))
         return {
             key: MarketingCopy(headline=f"TOUGH {key}", subline="", bullets=["A"])
             for key in templates
@@ -1732,12 +1739,20 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     assert forwarded[0]["hero_override"], "套装模式必须接本地合成 hero"
     assert forwarded[0]["set_count"] == 3
     assert copy_set_counts == [3]
+    # 件名要进文案：前几条短词就是套件清单（用户一眼看到套里有什么）。
+    assert copy_set_pieces == [
+        ["Long Nose Pliers", "Diagonal Cutters", "Combination Pliers"]
+    ]
     assert "marketing:set-count:3" in notes
+    assert "marketing:set-pieces:" in " ".join(notes)
+    # 合成成功必须留痕；静默回退 AI hero 会写 fallback-ai，便于排查件数问题。
+    assert "marketing:set-hero:local" in notes
     assert any("Count the separate" in text for text in ark_messages), "必须真的数件数"
 
     # 对照组：不传 mode，行为与旧版一致——不数件数、不合成 hero、文案 set_count=1。
     forwarded.clear()
     copy_set_counts.clear()
+    copy_set_pieces.clear()
     ark_messages.clear()
     notes.clear()
     service._generate_marketing_images(
@@ -1753,6 +1768,7 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     assert not forwarded[0]["hero_override"]
     assert forwarded[0]["set_count"] == 1
     assert copy_set_counts == [1]
+    assert copy_set_pieces == [[]], "单件模式不得点名件清单"
     assert not any("Count the separate" in text for text in ark_messages)
 
 
@@ -1835,6 +1851,7 @@ def test_set_mode_reads_reference_bytes_when_cache_is_empty(monkeypatch) -> None
     assert forwarded[0]["set_count"] == 2, "件数检测必须真的跑起来"
     assert forwarded[0]["hero_override"], "合成 hero 必须接进 render_blocks"
     assert "marketing:set-count:2" in notes
+    assert "marketing:set-hero:local" in notes
 
 
 def test_marketing_set_hero_composes_and_fails_closed(monkeypatch) -> None:
@@ -1950,6 +1967,9 @@ def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
 
     def fake_set_count(*_args, **kwargs):
         set_count_kwargs.append(kwargs)
+        pieces_out = kwargs.get("pieces_out")
+        if pieces_out is not None:
+            pieces_out.extend(["Pipe A", "Pipe B", "Pipe C"])
         return 3
 
     service._marketing_set_count = fake_set_count
@@ -1961,6 +1981,7 @@ def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
 
     service._marketing_set_hero = fake_set_hero
     copy_set_counts: list[int] = []
+    copy_set_pieces: list[list[str]] = []
 
     def fake_copy(
         title,
@@ -1972,8 +1993,10 @@ def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
         key_info="",
         bullet_count=6,
         set_count=1,
+        set_pieces=(),
     ):
         copy_set_counts.append(set_count)
+        copy_set_pieces.append(list(set_pieces))
         return MarketingCopy(headline="TOUGH", subline="", bullets=["A"])
 
     service._marketing_copy = fake_copy
@@ -1995,5 +2018,75 @@ def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
     assert forwarded[0]["hero_override"] == b"set-hero"
     assert forwarded[0]["set_count"] == 3
     assert copy_set_counts == [3]
+    # 单图入口同样把件名带进文案
+    assert copy_set_pieces == [["Pipe A", "Pipe B", "Pipe C"]]
     assert result["draft_id"] == 2
+
+
+def test_set_piece_names_parsed_and_forwarded_to_prompts() -> None:
+    """件名解析规则：数量一致才采用、非 ASCII 丢弃；
+    数件消息支持多图；文案带件清单；细节挑图带「覆盖不同件」约束。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        build_detail_pick_messages,
+        build_set_count_messages,
+        parse_set_count_details,
+    )
+    from wh_local.modules.product_processing.domain.premium_prompts import (
+        build_copy_set_messages,
+    )
+
+    count, pieces = parse_set_count_details(
+        '{"count": 3, "pieces": ["Long Nose Pliers", "Diagonal Cutters", '
+        '"Combination Pliers"]}'
+    )
+    assert count == 3 and pieces == [
+        "Long Nose Pliers",
+        "Diagonal Cutters",
+        "Combination Pliers",
+    ]
+
+    # 件名数量与件数不符：整体丢弃（宁可不点名，也不点错名）
+    count, pieces = parse_set_count_details('{"count": 3, "pieces": ["A", "B"]}')
+    assert count == 3 and pieces == []
+
+    # 中文件名丢弃；丢弃后数量不符 → 整体丢
+    count, pieces = parse_set_count_details('{"count": 2, "pieces": ["钳子", "Grip"]}')
+    assert count == 2 and pieces == []
+
+    # 单件不点名
+    count, pieces = parse_set_count_details('{"count": 1, "pieces": ["X"]}')
+    assert count == 1 and pieces == []
+
+    # 数件消息支持多图（最多 3 张）
+    messages = build_set_count_messages(
+        [
+            "data:image/jpeg;base64,AA",
+            "data:image/jpeg;base64,BB",
+            "data:image/jpeg;base64,CC",
+            "data:image/jpeg;base64,DD",
+        ]
+    )
+    content = messages[1]["content"]
+    assert sum(1 for item in content if item["type"] == "image_url") == 3
+    assert "pieces" in content[-1]["text"]
+
+    # 文案提示词带件清单（前几条短词就是件名）
+    copy_messages = build_copy_set_messages(
+        "Pliers Set",
+        "",
+        ["headline_hero"],
+        set_count=3,
+        set_pieces=["Long Nose Pliers", "Diagonal Cutters", "Combination Pliers"],
+    )
+    copy_text = copy_messages[1]["content"]
+    assert "Set pieces" in copy_text
+    assert "Diagonal Cutters" in copy_text
+
+    # 细节挑图：套装要求覆盖不同件；单件不得出现该约束
+    detail_set = build_detail_pick_messages(
+        ["data:image/jpeg;base64,CC"], set_count=3
+    )
+    assert "DIFFERENT pieces" in detail_set[1]["content"][-1]["text"]
+    detail_single = build_detail_pick_messages(["data:image/jpeg;base64,CC"])
+    assert "DIFFERENT pieces" not in detail_single[1]["content"][-1]["text"]
 

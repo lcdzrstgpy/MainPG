@@ -79,6 +79,21 @@ Requirements for EACH copy set:
 Output ONLY a JSON object: {{"copies": [{{"key": "<layout key>", "headline": "...", "subline": "...", "bullets": ["...", "..."]}}, ...]}}"""
 
 
+def _set_piece_names(set_pieces: Sequence[str]) -> list[str]:
+    """套装件名清洗：只收 ASCII 短词（会画进图里的标签，中文必废），去重保序。"""
+    cleaned: list[str] = []
+    for item in set_pieces or ():
+        text = str(item or "").strip()
+        if not text or not text.isascii():
+            continue
+        if text in cleaned:
+            continue
+        cleaned.append(text[:40])
+        if len(cleaned) >= 8:
+            break
+    return cleaned
+
+
 def build_copy_set_messages(
     title: str,
     category: str,
@@ -89,12 +104,16 @@ def build_copy_set_messages(
     key_info: str = "",
     bullet_count: int = 6,
     set_count: int = 1,
+    set_pieces: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """同一商品多张轮播图的「差异化文案集」请求：一次调用出多份互不重复的 copy。
 
     每张图一个版式 key、一个卖点角度：标题和卖点不允许跨图复读，轮播才像在讲
     不同的事（而不是同一段文案贴 4 遍）。约束与 :func:`build_copy_messages` 一致：
     ``subject`` / ``caution`` / ``key_info`` 都是硬事实，不得编造额外内容。
+
+    ``set_pieces``：套装各件的英文名（视觉数件数时顺带识别）。有件名时要求前
+    几条短词就是件清单——用户一眼能看到套里到底有什么，而不是一堆泛卖点。
     """
     keys = [str(item).strip() for item in (templates or []) if str(item or "").strip()]
     if not keys:
@@ -119,6 +138,14 @@ def build_copy_set_messages(
         facts += (
             f"\nSet size: {count} pieces. One of the headlines or sublines must make it "
             f"clear this is a {count}-piece set."
+        )
+    pieces = _set_piece_names(set_pieces)
+    if count > 1 and pieces:
+        facts += (
+            f"\nSet pieces (from the product photos): {', '.join(pieces)}. "
+            "Use these exact piece names as the first bullets (one bullet per piece, "
+            "never invent pieces that are not listed here), then use any remaining "
+            "bullets for benefits."
         )
     bullets = max(2, min(6, int(bullet_count or 6)))
     return [
@@ -197,6 +224,7 @@ def build_copy_messages(
     key_info: str = "",
     bullet_count: int = 6,
     set_count: int = 1,
+    set_pieces: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """文案请求。``subject`` 是视觉识别确认的可售主体，``caution`` 是操作者注意点。
 
@@ -228,6 +256,14 @@ def build_copy_messages(
         facts += (
             f"\nSet size: {count} pieces. The headline or subline must make it clear "
             f"this is a {count}-piece set."
+        )
+    pieces = _set_piece_names(set_pieces)
+    if count > 1 and pieces:
+        facts += (
+            f"\nSet pieces (from the product photos): {', '.join(pieces)}. "
+            "Use these exact piece names as the first bullets (one bullet per piece, "
+            "never invent pieces that are not listed here), then use any remaining "
+            "bullets for benefits."
         )
     bullets = max(2, min(6, int(bullet_count or 6)))
     return [

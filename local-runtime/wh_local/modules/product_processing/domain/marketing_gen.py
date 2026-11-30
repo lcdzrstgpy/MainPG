@@ -878,12 +878,14 @@ Return ONLY JSON: {"items": [{"index": <candidate number>, "label": "<2-3 words>
 
 
 def build_detail_pick_messages(
-    data_urls: list[str], *, reference_data_url: str = ""
+    data_urls: list[str], *, reference_data_url: str = "", set_count: int = 1
 ) -> list[dict[str, Any]]:
     """细节选图消息：可选的参考图固定放第一张，候选图前标注 CANDIDATE 编号。
 
     给每个候选图单独加一行编号文本，比让模型自己数图片位置可靠；编号从 0 开始，
     与 ``parse_detail_pick_response`` 的返回值一一对应。
+
+    ``set_count`` > 1（套装）：追加覆盖不同件的约束，避免四张细节卡全是同一件。
     """
     candidates = [
         str(url or "")
@@ -897,7 +899,17 @@ def build_detail_pick_messages(
     for index, url in enumerate(candidates):
         content.append({"type": "image_url", "image_url": {"url": url}})
         content.append({"type": "text", "text": f"CANDIDATE {index}"})
-    content.append({"type": "text", "text": _DETAIL_PICK_USER})
+    user_text = _DETAIL_PICK_USER
+    try:
+        count = int(set_count or 1)
+    except (TypeError, ValueError):
+        count = 1
+    if count > 1:
+        user_text += (
+            f"\nThis product is a set of {count} separate pieces: prefer close-ups that "
+            "cover DIFFERENT pieces of the set; do not spend several picks on the same piece."
+        )
+    content.append({"type": "text", "text": user_text})
     return [
         {"role": "system", "content": _DETAIL_PICK_SYSTEM},
         {"role": "user", "content": content},
@@ -946,40 +958,70 @@ def parse_detail_pick_response(
 # ── 套件识别：多件套（如 3 把钳子一套）必须按件数生成 ───────────────────
 _SET_COUNT_SYSTEM = "You count the separate tools in a product listing image."
 
-_SET_COUNT_USER = """Count the separate tools/pieces shown in this product image.
+_SET_COUNT_USER = """Count the separate tools/pieces shown in these product photos.
 Ignore text, hands and props. A single product = 1. A set of three pliers = 3.
-Return ONLY JSON: {"count": <integer 1-8>}"""
+If the pieces are distinguishable, also name each piece with a short English label
+(2-4 words, no brand names, no invented parts).
+Return ONLY JSON: {"count": <integer 1-8>, "pieces": ["<short English piece name>", ...]}"""
 
 
-def build_set_count_messages(image_data_url: str) -> list[dict[str, Any]]:
+def build_set_count_messages(image_data_urls: str | list[str]) -> list[dict[str, Any]]:
+    """数件数消息。支持多张参考图：套件的不同件可能分散在不同角度的图里，
+    单看一张容易数少；多喂几张（最多 3 张）由视觉综合判断。
+
+    ``image_data_urls`` 兼容单个 URL 字符串（旧调用）。"""
+    urls = (
+        [image_data_urls]
+        if isinstance(image_data_urls, str)
+        else [str(url or "") for url in (image_data_urls or []) if str(url or "").strip()]
+    )
+    content: list[dict[str, Any]] = [
+        {"type": "image_url", "image_url": {"url": url}} for url in urls[:3]
+    ]
+    content.append({"type": "text", "text": _SET_COUNT_USER})
     return [
         {"role": "system", "content": _SET_COUNT_SYSTEM},
-        {
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-                {"type": "text", "text": _SET_COUNT_USER},
-            ],
-        },
+        {"role": "user", "content": content},
     ]
 
 
-def parse_set_count_response(text: str) -> int:
-    """解析套件件数；非法返回 1（按单件处理）。"""
+def parse_set_count_details(text: str) -> tuple[int, list[str]]:
+    """解析套件件数与各件英文名；非法件数返回 1。
+
+    件名只收 ASCII 短词（会作为短词画进图里，中文必废）；只有件名数量与件数
+    一致时才采用——数量对不上说明视觉没数准，宁可按件数出图、不点名。
+    """
     import json
     import re
 
     match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
     if not match:
-        return 1
+        return 1, []
     try:
         data = json.loads(match.group(0))
     except json.JSONDecodeError:
-        return 1
+        return 1, []
     if not isinstance(data, dict):
-        return 1
+        return 1, []
     try:
-        count = int(data.get("count"))
+        count = max(1, min(8, int(data.get("count"))))
     except (TypeError, ValueError):
-        return 1
-    return max(1, min(8, count))
+        return 1, []
+    raw_pieces = data.get("pieces")
+    pieces: list[str] = []
+    if isinstance(raw_pieces, list):
+        for item in raw_pieces:
+            label = str(item or "").strip()
+            if not label or not label.isascii():
+                continue
+            if label in pieces:
+                continue
+            pieces.append(label[:40])
+    if count > 1 and len(pieces) != count:
+        pieces = []
+    return count, (pieces if count > 1 else [])
+
+
+def parse_set_count_response(text: str) -> int:
+    """解析套件件数；非法返回 1（按单件处理）。"""
+    return parse_set_count_details(text)[0]

@@ -3235,6 +3235,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         key_info: str = "",
         bullet_count: int = 6,
         set_count: int = 1,
+        set_pieces: Sequence[str] = (),
     ) -> Any:
         """精选处理的英文文案（豆包生成；失败走保底标题，不编造卖点）。
 
@@ -3260,6 +3261,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     key_info=key_info,
                     bullet_count=bullet_count,
                     set_count=set_count,
+                    set_pieces=set_pieces,
                 )
             )
             copy = parse_copy_response(text)
@@ -3280,8 +3282,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         key_info: str = "",
         bullet_count: int = 6,
         set_count: int = 1,
+        set_pieces: Sequence[str] = (),
     ) -> dict[str, Any]:
         """同一商品多张轮播图的差异化文案：一次调用出多份，标题/卖点互不复读。
+
+        ``set_pieces``：套装各件的英文名——有件名时前几条短词就是件清单，
+        用户一眼看到套里有什么（而不是一堆泛卖点）。
 
         返回 ``{版式key: MarketingCopy}``；模型漏出或解析失败的版式用
         :func:`fallback_copy` 保底（宁可保底，不错配文案与版式）。
@@ -3307,6 +3313,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     key_info=key_info,
                     bullet_count=bullet_count,
                     set_count=set_count,
+                    set_pieces=set_pieces,
                 )
             )
             result.update(parse_copy_set_response(text, keys))
@@ -4265,13 +4272,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if reference_bytes:
                     break
         set_count = 1
-        if is_set_mode:
+        set_pieces: list[str] = []
+        if is_set_mode or self._marketing_title_has_set_cue(title):
+            # 数件数用前几张参考图：套件的不同件可能分散在不同角度，单看图 1 容易数少。
+            set_images: list[bytes] = []
+            for value in refs[:3]:
+                content = reference_cache.get(value, b"")
+                if not content:
+                    content = self._marketing_reference_bytes(value)
+                if content:
+                    set_images.append(content)
+            if not set_images and reference_bytes:
+                set_images = [reference_bytes]
             set_count = self._marketing_set_count(
-                reference_bytes, title=title, ai_notes=ai_notes, force=True
-            )
-        elif self._marketing_title_has_set_cue(title):
-            set_count = self._marketing_set_count(
-                reference_bytes, title=title, ai_notes=ai_notes
+                set_images,
+                title=title,
+                ai_notes=ai_notes,
+                force=is_set_mode,
+                pieces_out=set_pieces,
             )
         # 白底主图不占用户选的版式名额，也不在这里排：循环结束后优先从已生成的
         # hero 本地派生（0 次生图），失败才回退专用白底生成。
@@ -4305,6 +4323,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 category_id=category_id,
                 style_template=style_template,
                 image_tier=image_tier,
+                set_count=set_count,
             )
         # 商品维度种子：同品类不同商品轮换场景变体、强调色也跟着商品走，避免撞款。
         category_seed = zlib.crc32(str(title or "").encode("utf-8"))
@@ -4387,6 +4406,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             key_info=key_info_text,
             bullet_count=bullet_count,
             set_count=set_count,
+            set_pieces=set_pieces,
         )
         # 白底主图不渲染文案，任意一份即可；不依赖循环残留变量。
         white_copy = copies.get(selected[0]) if selected else None
@@ -4477,7 +4497,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         # 套装模式：原图抠图本地合成 hero（件数/颜色 100% 保真），4 个版式共用，
         # 不交给 AI 重绘；合成失败（返回空）时各版式自动回退 AI hero。
-        set_hero = self._marketing_set_hero(reference_bytes) if is_set_mode else b""
+        set_hero = b""
+        if is_set_mode:
+            set_hero = self._marketing_set_hero(reference_bytes)
+            if ai_notes is not None:
+                # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
+                # 排查必须能看出来（否则「件数不对」无从定位）。
+                ai_notes.append(
+                    "marketing:set-hero:local"
+                    if set_hero
+                    else "marketing:set-hero:fallback-ai"
+                )
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
             skeleton = skeletons.get(template) or "S1"
@@ -4898,6 +4928,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         category_id: str = "",
         style_template: str = "auto",
         image_tier: str = "highest",
+        set_count: int = 1,
     ) -> list[tuple[bytes, str]]:
         """从原始商品图里挑净局部近景做细节卡：真实像素做锚 + AI 重绘同风格特写。
 
@@ -4908,6 +4939,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         原图裁切是白底/灰底供应商棚拍，直接塞进暗色卡框很丑；裁切过检后用
         ``_marketing_style_detail`` 重绘成与主图同场景/光线的微距特写，不合格
         自动回退原图裁切。挑不到干净近景就返回空：宁可不放细节卡，也不放错图。
+
+        ``set_count`` > 1（套装）：挑图提示词要求覆盖不同的件，避免四张细节卡
+        全是同一把钳子的不同角度。
         """
         from .domain.detail_specs import (  # noqa: PLC0415
             crop_reference_bytes,
@@ -4964,7 +4998,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             text = DoubaoArkClient(usage_kind="vision").complete(
                 build_detail_pick_messages(
-                    usable_urls, reference_data_url=reference_url
+                    usable_urls,
+                    reference_data_url=reference_url,
+                    set_count=set_count,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -5436,40 +5472,57 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
     def _marketing_set_count(
         self,
-        reference_bytes: bytes,
+        reference_bytes: bytes | Sequence[bytes],
         *,
         title: str = "",
         ai_notes: list[str] | None = None,
         force: bool = False,
+        pieces_out: list[str] | None = None,
     ) -> int:
         """判断是否多件套：标题有套件线索时才花一次视觉调用数件数。
 
         ``force=True``（套装模式）：跳过标题线索门，无条件数件数——套装入口由
         用户显式声明，不能因为标题没写 3PCS 就漏判成单件。
+
+        ``reference_bytes`` 支持多张图（最多 3 张）：套件的不同件可能分散在
+        不同角度的图里，单看一张容易数少。``pieces_out`` 非空时顺带回填视觉
+        识别出的各件英文名（数量与件数不符时留空，宁可不点名也不乱点名）。
         """
-        if not reference_bytes or (not force and not self._marketing_title_has_set_cue(title)):
+        images = (
+            [reference_bytes]
+            if isinstance(reference_bytes, (bytes, bytearray))
+            else [bytes(item) for item in (reference_bytes or []) if item]
+        )
+        images = [item for item in images[:3] if item]
+        if not images or (not force and not self._marketing_title_has_set_cue(title)):
             return 1
         try:
             from .domain.marketing_gen import (  # noqa: PLC0415
                 build_set_count_messages,
-                parse_set_count_response,
+                parse_set_count_details,
             )
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
             response = DoubaoArkClient(usage_kind="vision").complete(
                 build_set_count_messages(
-                    self._marketing_vision_data_url(reference_bytes)
+                    [self._marketing_vision_data_url(item) for item in images]
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
-            count = parse_set_count_response(response)
+            count, pieces = parse_set_count_details(response)
         except Exception as exc:  # noqa: BLE001 - 数件失败按单件处理
-            count = 1
+            count, pieces = 1, []
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-count:error:{str(exc)[:120]}")
+        if pieces_out is not None and pieces:
+            pieces_out.extend(pieces)
         if ai_notes is not None:
             ai_notes.append(f"marketing:set-count:{count}")
+            if count > 1 and pieces:
+                ai_notes.append(
+                    "marketing:set-pieces:" + "|".join(pieces)[:180]
+                )
         return count
 
     def _marketing_set_hero(self, reference_bytes: bytes) -> bytes:
@@ -5846,14 +5899,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         is_set_mode = str(mode or "").strip().lower() == "set"
         set_hero = b""
         set_count = 1
+        set_pieces: list[str] = []
+        reference_bytes = b""
         if is_set_mode:
-            reference_bytes = self._marketing_reference_bytes(refs[0])
-            if reference_bytes:
+            set_images = [
+                self._marketing_reference_bytes(value) for value in refs[:3]
+            ]
+            set_images = [item for item in set_images if item]
+            reference_bytes = set_images[0] if set_images else b""
+            if set_images:
                 set_count = self._marketing_set_count(
-                    reference_bytes, title=title, force=True
+                    set_images, title=title, force=True, pieces_out=set_pieces
                 )
             set_hero = self._marketing_set_hero(reference_bytes)
-        copy = self._marketing_copy(title, category, template, set_count=set_count)
+        copy = self._marketing_copy(
+            title, category, template, set_count=set_count, set_pieces=set_pieces
+        )
         from .domain.marketing_gen import generate_best  # noqa: PLC0415
         from .domain.marketing_pipeline import compose as compose_plan, plan_for, render_blocks  # noqa: PLC0415
         from .domain.layout_variants import judge_hint, pick_variant, variant_order  # noqa: PLC0415
@@ -5925,9 +5986,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         detail_images = (
             self._marketing_detail_images(
                 detail_candidates,
-                reference_bytes=self._marketing_reference_bytes(refs[0]),
+                # 套装模式已读过参考图字节，直接复用；单件保持原有现场读取。
+                reference_bytes=(
+                    reference_bytes
+                    if is_set_mode
+                    else self._marketing_reference_bytes(refs[0])
+                ),
                 limit=3,
                 category_id=category_id,
+                set_count=set_count,
             )
             if plan.details
             else []
