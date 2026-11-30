@@ -691,6 +691,9 @@ _PRO_UNAVAILABLE_MARKERS = (
     "does not exist",
     "unsupported",
     "no access",
+    # 上游对「模型不存在 / 密钥未授权该模型」常返回 404：必须熔断，
+    # 否则每个版式升档时都重复拿一次 404。
+    "http 404",
 )
 _PRO_CONTENT_MARKERS = ("content", "policy", "sensitive", "moderation", "risk")
 
@@ -3349,6 +3352,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .provider_config import (  # noqa: PLC0415
             MARKETING_IMAGE_MODEL_FALLBACK,
             MARKETING_IMAGE_MODEL_PRO,
+            image_chain_grants_model,
         )
 
         mode = str(tier or "highest").strip().lower()
@@ -3368,6 +3372,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return result
 
         if pro_state is not None and not pro_state.get("enabled", True):
+            return processor.generate(
+                stage="marketing_photo",
+                prompt=prompt,
+                reference_values=refs,
+                image_size="2048x2048",
+                model_override=MARKETING_IMAGE_MODEL_FALLBACK,
+            )
+        if not image_chain_grants_model(MARKETING_IMAGE_MODEL_PRO):
+            # 服务端下发的短期密钥链路未授权 Pro：直接走默认档，不再拿未授权
+            # 模型请求上游（实测返回 404，白费一次请求还拖慢补救）。
+            if ai_notes is not None:
+                ai_notes.append("marketing:pro-not-in-chain")
             return processor.generate(
                 stage="marketing_photo",
                 prompt=prompt,

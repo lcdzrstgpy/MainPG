@@ -1825,6 +1825,45 @@ def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) ->
     assert "marketing:detail:none" in small_notes
 
 
+def test_image_chain_grants_model_gate(monkeypatch) -> None:
+    """服务端下发链路未授权 Pro 时，升档前先拦住——不拿未授权模型白拿 404。"""
+    from wh_local.modules.product_processing import provider_config
+
+    monkeypatch.setattr(provider_config, "local_image_chain", lambda: None)
+
+    # 未下发链路（旧服务端）：不拦截
+    monkeypatch.setattr(provider_config, "_image_chain_from_plan", lambda: [])
+    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is True
+
+    # 下发链路只带 flash：Pro 不在授权列表，拦住
+    flash_entry = {
+        "role": "primary",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "doubao-seedream-5-0-flash-260915",
+        "reference_model": "doubao-seedream-5-0-flash-260915",
+    }
+    monkeypatch.setattr(provider_config, "_image_chain_from_plan", lambda: [flash_entry])
+    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is False
+    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-flash-260915") is True
+
+    # 本地覆盖链路：不拦截（授权由使用者负责）
+    monkeypatch.setattr(
+        provider_config,
+        "local_image_chain",
+        lambda: {"provider": "ark", "model": "x", "api_key": "k", "base_url": "https://ark.cn-beijing.volces.com/api/v3"},
+    )
+    assert provider_config.image_chain_grants_model("doubao-seedream-5-0-pro-260628") is True
+
+
+def test_pro_404_triggers_circuit_break(monkeypatch) -> None:
+    """HTTP 404 必须熔断 Pro：同商品后续候选不再重复升档拿 404。"""
+    from wh_local.modules.product_processing.service import _pro_unavailable_error
+
+    assert _pro_unavailable_error(RuntimeError("provider returned HTTP 404")) is True
+    assert _pro_unavailable_error(RuntimeError("model not found")) is True
+    assert _pro_unavailable_error(RuntimeError("content policy violation")) is False
+
+
 def test_set_mode_degrades_to_single_when_vision_says_one(monkeypatch) -> None:
     """套装入口跑单件商品：视觉数出 1 件必须降级为单件，绝不硬合成套装 hero。
 
