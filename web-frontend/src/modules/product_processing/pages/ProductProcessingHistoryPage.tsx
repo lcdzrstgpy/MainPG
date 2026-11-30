@@ -90,6 +90,8 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
   const [page, setPage] = useState(1);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  // 出图模式筛选（仅精选历史显示）：set=套装；老任务无 marketing_mode 字段归单件。
+  const [modeFilter, setModeFilter] = useState<"all" | "single" | "set">("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -99,7 +101,7 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
     completed: tasks.filter((task) => task.status === "completed").length,
   }), [tasks]);
 
-  const loadHistory = async (nextPage = page, nextDateFrom = dateFrom, nextDateTo = dateTo) => {
+  const loadHistory = async (nextPage = page, nextDateFrom = dateFrom, nextDateTo = dateTo, nextMode = modeFilter) => {
     setLoading(true);
     setError("");
     const params = new URLSearchParams({
@@ -109,6 +111,7 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
     });
     if (nextDateFrom) params.set("date_from", nextDateFrom);
     if (nextDateTo) params.set("date_to", nextDateTo);
+    if (marketing && nextMode !== "all") params.set("mode", nextMode);
     try {
       const data = await ppRequest<{ tasks: TaskHistoryItem[]; total?: number }>(ctx, `${API_BASE}/tasks/history?${params}`);
       setTasks(data.tasks || []);
@@ -135,8 +138,9 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
   const clearFilters = () => {
     setDateFrom("");
     setDateTo("");
+    setModeFilter("all");
     setPage(1);
-    void loadHistory(1, "", "");
+    void loadHistory(1, "", "", "all");
   };
 
   const goToPage = (nextPage: number) => {
@@ -177,6 +181,26 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
       </header>
 
       <section className="verify-section processing-history-toolbar">
+        {marketing && (
+          <div className="processing-history-mode-filter" aria-label="出图模式">
+            <span className="processing-history-filter-label">出图模式</span>
+            {([["all", "全部"], ["single", "单件"], ["set", "套装"]] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={modeFilter === value ? "is-active" : ""}
+                aria-pressed={modeFilter === value}
+                onClick={() => {
+                  setModeFilter(value);
+                  setPage(1);
+                  void loadHistory(1, dateFrom, dateTo, value);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="processing-history-date-range" aria-label="日期范围">
           <span className="processing-history-filter-label">日期范围</span>
           <input aria-label="起始日期" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
@@ -237,6 +261,9 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
                 <div className="processing-history-primary">
                   <strong title={taskDisplayHint(task)}>{taskDisplayName(task, kind)}</strong>
                   <span className={`verify-badge status-${task.status}`}>{statusLabel(task.status)}</span>
+                  {marketing && task.marketing_mode === "set" && (
+                    <span className="verify-badge">套装</span>
+                  )}
                   <span>{task.target_site} · {task.target_language_label}</span>
                 </div>
                 <div className="processing-history-meta">

@@ -3973,6 +3973,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         reference_urls: list[str],
         skeleton: str,
         ai_notes: list[str] | None = None,
+        set_count: int = 1,
     ) -> bool:
         """候选 hero 终检：对比参考图，商品变形/缺件直接淘汰。"""
 
@@ -3991,6 +3992,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     reference_urls,
                     self._marketing_vision_data_url(candidate),
                     skeleton,
+                    set_count,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -4031,6 +4033,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         reference_urls: list[str],
         skeleton: str,
         ai_notes: list[str] | None = None,
+        set_count: int = 1,
     ) -> bool:
         """hero 候选硬门：先过本地中文 OCR，再过视觉保真终检。
 
@@ -4044,7 +4047,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append("marketing:qc:chinese-text")
             return False
         return self._marketing_verify_candidate(
-            candidate, reference_urls, skeleton, ai_notes
+            candidate, reference_urls, skeleton, ai_notes, set_count=set_count
         )
 
     def _marketing_qc_composed(
@@ -4054,6 +4057,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         template: str,
         skeleton: str,
         ai_notes: list[str] | None = None,
+        set_count: int = 1,
     ) -> tuple[bool, list[str]]:
         """成图终检：商品保真 + 文字不压商品 + 可读性。
 
@@ -4076,6 +4080,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     reference_urls,
                     self._marketing_vision_data_url(composed),
                     skeleton,
+                    set_count,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -4201,10 +4206,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         style_template: str = "auto",
         key_info: str = "",
         ai_notes: list[str] | None = None,
+        mode: str = "single",
     ) -> tuple[list[str], str]:
         """营销图生成（分块 → 拼版）：hero 与细节块各自走 Pro，再确定性拼版。
 
         ``image_tier``：``highest`` 用 Seedream Pro，``standard`` 用 Flash。
+        ``mode``：``set``=套装模式（强制数件数 + 本地合成 hero 保件数，择优/终检
+        加件数判据）；其它一律单件（行为与旧版一致）。
         返回 ``(营销图路径列表, 白底主图路径)``；模板只是「块组合 + 排版函数」，
         任何块失败都不拖垮整张图（版式自动降级）。
         """
@@ -4245,9 +4253,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 多件套（如 3 把钳子一套）：AI 生图经常只画 1–2 把或把件合并，这里先数件数；
         # 套件直接用原始干净图合成 hero，保证每一件都在。标题没有套件线索时不做任何
         # 额外读取/视觉调用，避免给普通单件商品增加网络与成本。
+        # 套装模式（mode="set"）由用户显式声明：跳过标题线索门强制数件数。
+        is_set_mode = str(mode or "").strip().lower() == "set"
         reference_bytes = reference_cache.get(refs[0], b"")
         set_count = 1
-        if self._marketing_title_has_set_cue(title):
+        if is_set_mode:
+            set_count = self._marketing_set_count(
+                reference_bytes, title=title, ai_notes=ai_notes, force=True
+            )
+        elif self._marketing_title_has_set_cue(title):
             set_count = self._marketing_set_count(
                 reference_bytes, title=title, ai_notes=ai_notes
             )
@@ -4422,6 +4436,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         reference_data_urls=judge_refs,
                         verify=_verify if callable(verify) else None,
                         gate=gate,
+                        set_count=set_count,
                     )
                     return content, state["passed"]
 
@@ -4452,6 +4467,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
             return _render
 
+        # 套装模式：原图抠图本地合成 hero（件数/颜色 100% 保真），4 个版式共用，
+        # 不交给 AI 重绘；合成失败（返回空）时各版式自动回退 AI hero。
+        set_hero = self._marketing_set_hero(reference_bytes) if is_set_mode else b""
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
             skeleton = skeletons.get(template) or "S1"
@@ -4472,7 +4490,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 render = _make_render(
                     structure_hint,
                     verify=lambda candidate: self._marketing_candidate_is_clean(
-                        candidate, judge_refs, skeleton, ai_notes
+                        candidate, judge_refs, skeleton, ai_notes, set_count=set_count
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
@@ -4492,13 +4510,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     pose=pose,
                     detail_images=detail_images or None,
                     style_template=style_template,
+                    hero_override=set_hero or None,
                 )
                 if blocks.get("hero"):
                     blocks["hero"] = _marketing_lift_hero(blocks["hero"])
                 if not derived_hero and blocks.get("hero"):
                     derived_hero = blocks["hero"]
-                if blocks.get("hero") and judge_refs:
+                if blocks.get("hero") and judge_refs and not set_hero:
                     # 护栏：成图 hero 与原图几乎同图时留痕（相似允许，照搬不允许）。
+                    # 套装合成 hero 本就抠自原图，跳过留痕避免误导。
                     self._marketing_note_reference_distance(
                         blocks["hero"], judge_refs[0], template, ai_notes
                     )
@@ -4529,7 +4549,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
                 if composed and judge_refs:
                     qc_ok, qc_issues = self._marketing_qc_composed(
-                        composed, judge_refs, template, skeleton, ai_notes
+                        composed, judge_refs, template, skeleton, ai_notes,
+                        set_count=set_count,
                     )
                     if not qc_ok:
                         is_infographic = template.startswith("infographic_")
@@ -5411,9 +5432,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         *,
         title: str = "",
         ai_notes: list[str] | None = None,
+        force: bool = False,
     ) -> int:
-        """判断是否多件套：标题有套件线索时才花一次视觉调用数件数。"""
-        if not self._marketing_title_has_set_cue(title) or not reference_bytes:
+        """判断是否多件套：标题有套件线索时才花一次视觉调用数件数。
+
+        ``force=True``（套装模式）：跳过标题线索门，无条件数件数——套装入口由
+        用户显式声明，不能因为标题没写 3PCS 就漏判成单件。
+        """
+        if not reference_bytes or (not force and not self._marketing_title_has_set_cue(title)):
             return 1
         try:
             from .domain.marketing_gen import (  # noqa: PLC0415
@@ -5787,8 +5813,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         template: str,
         *,
         workspace_id: str = "local",
+        mode: str = "single",
     ) -> dict[str, Any]:
-        """精选处理独立入口：为一个草稿生成一张营销图（照片层 + 本地排版合成）。"""
+        """精选处理独立入口：为一个草稿生成一张营销图（照片层 + 本地排版合成）。
+
+        ``mode``：``set``=套装模式（强制数件数 + 本地合成 hero 保件数）；其它单件。
+        """
         draft = self.repository.get_draft(draft_id, workspace_id=workspace_id)
         if draft is None:
             raise ProductProcessingNotFound("product draft not found")
@@ -5800,11 +5830,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         raw = draft.get("raw_payload") or {}
         title = str(draft.get("title") or draft.get("product_name") or "the product")
         category = str(raw.get("category_path") or raw.get("category") or "")
-        copy = self._marketing_copy(title, category, template)
         processor = self._media_processor()
         refs = self._marketing_pick_references(reference_values)
         if not refs:
             raise ProductProcessingValidationError("该商品没有可用的参考图")
+        # 套装模式：强制数件数（不看标题线索），本地合成 hero 保件数（失败回退 AI）。
+        is_set_mode = str(mode or "").strip().lower() == "set"
+        set_hero = b""
+        set_count = 1
+        if is_set_mode:
+            reference_bytes = self._marketing_reference_bytes(refs[0])
+            if reference_bytes:
+                set_count = self._marketing_set_count(
+                    reference_bytes, title=title, force=True
+                )
+            set_hero = self._marketing_set_hero(reference_bytes)
+        copy = self._marketing_copy(title, category, template, set_count=set_count)
         from .domain.marketing_gen import generate_best  # noqa: PLC0415
         from .domain.marketing_pipeline import compose as compose_plan, plan_for, render_blocks  # noqa: PLC0415
         from .domain.layout_variants import judge_hint, pick_variant, variant_order  # noqa: PLC0415
@@ -5844,11 +5885,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 structure_hint=judge_hint(skeleton),
                 reference_data_urls=judge_refs,
                 verify=lambda candidate: self._marketing_candidate_is_clean(
-                    candidate, judge_refs, skeleton, None
+                    candidate, judge_refs, skeleton, None, set_count=set_count
                 ),
                 gate=lambda candidate: self._marketing_hero_margins_ok(
                     candidate, template
                 ),
+                set_count=set_count,
             )
             # 硬门：仍带中文就先本地擦字，擦不干净才不出这张图。
             if content and self._marketing_has_chinese(content):
@@ -5886,7 +5928,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             plan=plan, copy=copy, refs=refs, render=_render, category_id=category_id,
             instructions=str(layout_plan.get("prompt_fragment") or ""),
             skeleton=skeleton,
+            set_count=set_count,
             detail_images=detail_images or None,
+            hero_override=set_hero or None,
         )
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
@@ -5897,7 +5941,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         if composed and judge_refs:
             qc_ok, qc_issues = self._marketing_qc_composed(
-                composed, judge_refs, template, skeleton, None
+                composed, judge_refs, template, skeleton, None, set_count=set_count
             )
             if not qc_ok:
                 contain_fallback = None
@@ -7187,6 +7231,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         # 一键随机模板：开启后忽略上面选定的模板，本批次每条链接稳定随机分配生图/描述模板。
         s["random_template"] = _as_bool(s.get("random_template"), default=False)
+        # 精选出图模式：set=套装（多件套）；其它一律 single。历史按 settings_json
+        # LIKE 过滤依赖这里落的是规范值。
+        s["marketing_mode"] = (
+            "set"
+            if str(s.get("marketing_mode") or "").strip().lower() == "set"
+            else "single"
+        )
         # 兼容未传该字段的历史 API 调用：继续走原有四宫格一次调用。
         s["image_generation_count"] = _image_generation_count(s.get("image_generation_count"), default=4)
         return s
@@ -7556,6 +7607,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         date_from: str | None = None,
         date_to: str | None = None,
         marketing: bool | None = None,
+        marketing_mode: str | None = None,
     ) -> dict[str, Any]:
         tasks, total = self.repository.list_tasks(
             limit,
@@ -7564,6 +7616,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             date_from=date_from,
             date_to=date_to,
             marketing=marketing,
+            marketing_mode=marketing_mode,
         )
         history = []
         # 历史标题统一是「产品处理任务」，用采集批次名（选品·1688·狗衣服·11-12 14:08）
@@ -7590,6 +7643,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "task_id": task["id"],
                     "title": task["title"],
                     "kind": "marketing" if settings.get("marketing_images") else "processing",
+                    "marketing_mode": (
+                        "set"
+                        if str(settings.get("marketing_mode") or "").strip().lower() == "set"
+                        else "single"
+                    ),
                     "batch_names": batch_names.get(task["id"], []),
                     "sample_items": sample_items,
                     "status": task["status"],
@@ -13635,6 +13693,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ),
                     key_info=str(settings.get("marketing_key_info") or ""),
                     ai_notes=ai_notes,
+                    mode=str(settings.get("marketing_mode") or "single"),
                 )
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")

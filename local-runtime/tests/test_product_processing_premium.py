@@ -1630,3 +1630,289 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     )
     assert "Operator key information" not in forwarded[0]["instructions"]
 
+
+def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch) -> None:
+    """套装模式：标题无套件词也强制数件数，并把本地合成 hero 接进 render_blocks。"""
+    import threading
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    ark_messages: list[str] = []
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, messages, *_args, **_kwargs) -> str:
+            ark_messages.append(str(messages))
+            return '{"count": 3}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    from PIL import Image
+
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "_subject_mask",
+        lambda *_args, **_kwargs: Image.new("L", (400, 400), 255),
+    )
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "clean_product_canvas",
+        lambda *_args, **_kwargs: _photo_bytes(800, (255, 255, 255)),
+    )
+
+    service = object.__new__(service_module.ProductProcessingService)
+    service._reference_layout_lock = threading.Lock()
+    service._reference_layout_cache = {}
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._media_processor = lambda: object()
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._translate_combo_prompt = lambda text: str(text or "")
+    service._marketing_reference_bytes = lambda _value: _photo_bytes(400)
+    service._persist_media_for_preview = lambda _parts, *_args, **_kwargs: ["preview://x"]
+
+    def fake_pick(values, **kwargs):
+        # 注意：空 dict 是 falsy，不能写 `kwargs.get("bytes_cache") or {}`，
+        # 否则缓存被塞进临时 dict，主流程读到的 reference_bytes 永远是空。
+        cache = kwargs.get("bytes_cache")
+        if cache is None:
+            cache = {}
+        picked = [str(value) for value in values if str(value or "").strip()][:1]
+        for value in picked:
+            cache[value] = _photo_bytes(400)
+        return picked
+
+    service._marketing_pick_references = fake_pick
+
+    copy_set_counts: list[int] = []
+
+    def fake_copy_set(
+        title,
+        category,
+        templates,
+        *,
+        subject="",
+        caution="",
+        key_info="",
+        bullet_count=6,
+        set_count=1,
+    ):
+        copy_set_counts.append(set_count)
+        return {
+            key: MarketingCopy(headline=f"TOUGH {key}", subline="", bullets=["A"])
+            for key in templates
+        }
+
+    service._marketing_copy_set = fake_copy_set
+    forwarded: list[dict] = []
+
+    def fake_render_blocks(**kwargs):
+        forwarded.append(kwargs)
+        return {"hero": b"hero", "details": [], "detail_source": "label"}
+
+    monkeypatch.setattr(pipeline, "render_blocks", fake_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: b"jpeg")
+    notes: list[str] = []
+
+    # 标题「Pliers」没有任何套件线索，但用户从套装入口进（mode="set"）：
+    # 必须数件数、必须接本地合成 hero。
+    service._generate_marketing_images(
+        1,
+        2,
+        title="Pliers",
+        category="",
+        reference_urls=["https://img.example/a.jpg"],
+        workspace_id="local",
+        templates=["headline_hero"],
+        ai_notes=notes,
+        mode="set",
+    )
+    assert forwarded[0]["hero_override"], "套装模式必须接本地合成 hero"
+    assert forwarded[0]["set_count"] == 3
+    assert copy_set_counts == [3]
+    assert "marketing:set-count:3" in notes
+    assert any("Count the separate" in text for text in ark_messages), "必须真的数件数"
+
+    # 对照组：不传 mode，行为与旧版一致——不数件数、不合成 hero、文案 set_count=1。
+    forwarded.clear()
+    copy_set_counts.clear()
+    ark_messages.clear()
+    notes.clear()
+    service._generate_marketing_images(
+        1,
+        2,
+        title="Pliers",
+        category="",
+        reference_urls=["https://img.example/a.jpg"],
+        workspace_id="local",
+        templates=["headline_hero"],
+        ai_notes=notes,
+    )
+    assert not forwarded[0]["hero_override"]
+    assert forwarded[0]["set_count"] == 1
+    assert copy_set_counts == [1]
+    assert not any("Count the separate" in text for text in ark_messages)
+
+
+def test_marketing_set_hero_composes_and_fails_closed(monkeypatch) -> None:
+    """套装 hero 本地合成：mask 正常出 1600 JPEG；抠图失败/空输入返回 b''（调用方回退 AI hero）。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from wh_local.modules.product_processing import service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+
+    service = object.__new__(service_module.ProductProcessingService)
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "_subject_mask",
+        lambda *_args, **_kwargs: Image.new("L", (400, 400), 255),
+    )
+    composed = service._marketing_set_hero(_photo_bytes(400))
+    assert composed.startswith(b"\xff\xd8"), "合成 hero 必须是 JPEG"
+    assert Image.open(BytesIO(composed)).size == (1600, 1600)
+
+    monkeypatch.setattr(dimension_source_reuse, "_subject_mask", lambda *_args, **_kwargs: None)
+    assert service._marketing_set_hero(_photo_bytes(400)) == b""
+    assert service._marketing_set_hero(b"") == b""
+
+
+def test_set_prompts_add_piece_count_dimension_single_unchanged() -> None:
+    """多件套择优/终检提示词带件数判据；单件输出与旧版逐字一致（@@SET@@ 整行剔除）。"""
+    import re
+
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        judge_order,
+        verify_candidate_messages,
+        verify_composed_messages,
+    )
+
+    ref_urls = ["data:image/jpeg;base64,AA"]
+    review_url = "data:image/jpeg;base64,BB"
+    single = verify_candidate_messages(ref_urls, review_url, "S1")
+    text = single[1]["content"][-1]["text"]
+    assert "@@SET@@" not in text
+    assert "set completeness" not in text
+    # 单件提示词结构与旧版一致：layout 条目后直接空行 + Return，中间不多行
+    assert re.search(r"do not fail for that\.\n\nReturn ONLY JSON", text)
+    assert single == verify_candidate_messages(ref_urls, review_url, "S1", 1)
+
+    set_text = verify_candidate_messages(ref_urls, review_url, "S1", 3)[1]["content"][-1]["text"]
+    assert "5. set completeness" in set_text
+    assert "a set of 3 separate pieces" in set_text
+
+    qc_single = verify_composed_messages(ref_urls, review_url, "S2")
+    qc_single_text = qc_single[1]["content"][-1]["text"]
+    assert "set completeness" not in qc_single_text
+    assert re.search(r"do not fail for that\.\n\nReturn ONLY JSON", qc_single_text)
+
+    qc_set_text = verify_composed_messages(ref_urls, review_url, "S2", 3)[1]["content"][-1]["text"]
+    assert "5. set completeness" in qc_set_text
+    assert "a set of 3 separate pieces" in qc_set_text
+
+    captured: dict = {}
+
+    def fake_complete(messages):
+        captured["messages"] = messages
+        return '{"best": 0}'
+
+    judge_order(
+        [_photo_bytes(200), _photo_bytes(200, (10, 10, 10))],
+        complete=fake_complete,
+        set_count=2,
+    )
+    judge_text = captured["messages"][1]["content"][-1]["text"]
+    assert "6. set completeness" in judge_text
+    assert "a set of 2 separate pieces" in judge_text
+
+
+def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
+    """单图入口套装模式：强制数件数、合成 hero 与 set_count 透传进 render_blocks/文案。"""
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return "{}"
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    service = object.__new__(service_module.ProductProcessingService)
+
+    class _Repo:
+        def get_draft(self, _draft_id, **_kwargs):
+            return {"id": 2, "title": "Pliers Kit", "raw_payload": {"category_path": ""}}
+
+    class _Assets:
+        def save_generated_image(self, *_args, **_kwargs):
+            return "preview://m"
+
+    service.repository = _Repo()
+    service.assets = _Assets()
+    service._display_url = lambda path: str(path)
+    service._media_processor = lambda: object()
+    service._marketing_reference_values = lambda *_args, **_kwargs: ["https://img.example/a.jpg"]
+    service._marketing_pick_references = lambda values, **_kwargs: list(values)[:1]
+    service._marketing_reference_bytes = lambda _value: _photo_bytes(400)
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._marketing_judge_reference_urls = lambda _refs: []
+    service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
+    service._translate_combo_prompt = lambda text: str(text or "")
+    monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+
+    set_count_kwargs: list[dict] = []
+
+    def fake_set_count(*_args, **kwargs):
+        set_count_kwargs.append(kwargs)
+        return 3
+
+    service._marketing_set_count = fake_set_count
+    hero_inputs: list[bytes] = []
+
+    def fake_set_hero(data):
+        hero_inputs.append(data)
+        return b"set-hero"
+
+    service._marketing_set_hero = fake_set_hero
+    copy_set_counts: list[int] = []
+
+    def fake_copy(
+        title,
+        category,
+        template,
+        *,
+        subject="",
+        caution="",
+        key_info="",
+        bullet_count=6,
+        set_count=1,
+    ):
+        copy_set_counts.append(set_count)
+        return MarketingCopy(headline="TOUGH", subline="", bullets=["A"])
+
+    service._marketing_copy = fake_copy
+    forwarded: list[dict] = []
+
+    def fake_render_blocks(**kwargs):
+        forwarded.append(kwargs)
+        return {"hero": b"hero", "details": [], "detail_source": "label"}
+
+    monkeypatch.setattr(pipeline, "render_blocks", fake_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: b"jpeg")
+
+    result = service.generate_marketing_image_api(
+        2, "headline_hero", workspace_id="local", mode="set"
+    )
+
+    assert set_count_kwargs and set_count_kwargs[0].get("force") is True
+    assert hero_inputs == [_photo_bytes(400)]
+    assert forwarded[0]["hero_override"] == b"set-hero"
+    assert forwarded[0]["set_count"] == 3
+    assert copy_set_counts == [3]
+    assert result["draft_id"] == 2
+

@@ -71,6 +71,9 @@ class MarketingGenerateRequest(BaseModel):
 
     draft_id: int
     template: str = Field(default="headline_hero", description="版式：headline_hero / action_proof")
+    # 出图模式：single=单件（默认，行为与旧版一致）；set=套装（多件套：强制数件数、
+    # 本地合成 hero 保件数、择优/终检加件数判据）。
+    mode: Literal["single", "set"] = "single"
 
 
 class ComboProcessRequest(BaseModel):
@@ -160,6 +163,9 @@ class DraftProcessRequest(BaseModel):
     # 用户填写的「重要信息」（选填）：卖点进英文文案，场景/氛围影响生图；
     # 原文绝不画进图片（照片层不拼这段文字）。
     marketing_key_info: str = ""
+    # 精选出图模式：single=单件（默认，行为与旧版一致，含标题线索自动检测）；
+    # set=套装（多件套：强制数件数、本地合成 hero 保件数、择优/终检加件数判据）。
+    marketing_mode: Literal["single", "set"] = "single"
     product_video_template: bool = False
     cos_upload: bool = True
     strict_external: bool = False
@@ -272,6 +278,9 @@ class DraftProcessRequest(BaseModel):
                 self.qualification_mode = "standard"
         if self.include_product_video:
             self.product_video_template = True
+        if not self.marketing_images:
+            # 没跑营销图时套装模式无意义，归一成 single 防脏数据进 settings。
+            self.marketing_mode = "single"
         return self
 
 

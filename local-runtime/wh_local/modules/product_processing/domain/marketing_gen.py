@@ -295,8 +295,31 @@ Then pick the single best candidate. Judge by:
 3. cleanliness — no extra objects, no text, no weird artifacts
 4. composition — product complete in frame with margin, good light
 5. layout fit — @@HINT@@
+@@SET@@
 
 Return ONLY JSON: {"best": <0-based index>, "scores": [<score 0-10 per image in order>]}"""
+
+# 多件套件数判据（@@SET@@ 占位行的替换文本；@@N@@ = 件数）。
+_SELECT_SET_RULE = (
+    "6. set completeness — the reference is a set of @@N@@ separate pieces; every "
+    "candidate must show exactly @@N@@ separate pieces: no missing, no merged, no extra pieces"
+)
+_QC_SET_RULE = (
+    "5. set completeness — the reference is a set of @@N@@ separate pieces; the set must be "
+    "complete in the image: all @@N@@ pieces present and separate, no missing and no merged "
+    "pieces (small detail close-up thumbnails are fine)"
+)
+
+
+def _apply_set_rule(text: str, set_count: int, rule: str) -> str:
+    """@@SET@@ 占位行：多件套替换为件数判据；单件整行剔除（提示词与旧版字节一致）。"""
+    try:
+        count = int(set_count or 1)
+    except (TypeError, ValueError):
+        count = 1
+    if count > 1:
+        return text.replace("@@SET@@", rule.replace("@@N@@", str(count)))
+    return text.replace("\n@@SET@@", "")
 
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 
@@ -315,6 +338,7 @@ Check all of them:
 3. legibility — headline and labels are readable at listing size
 4. layout — the image matches the @@SKELETON@@ layout and keeps the product complete.
    A different camera angle, arrangement or background versus the reference is allowed; do not fail for that.
+@@SET@@
 
 Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}"""
 
@@ -329,7 +353,7 @@ _QC_SKELETON_HINTS = {
 
 
 def _qc_messages(
-    reference_urls: list[str], reviewed_url: str, skeleton: str
+    reference_urls: list[str], reviewed_url: str, skeleton: str, set_count: int = 1
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
     for url in list(reference_urls or [])[:1]:
@@ -339,8 +363,12 @@ def _qc_messages(
     content.append(
         {
             "type": "text",
-            "text": _QC_USER.replace(
-                "@@SKELETON@@", _QC_SKELETON_HINTS.get(sk, "the chosen layout")
+            "text": _apply_set_rule(
+                _QC_USER.replace(
+                    "@@SKELETON@@", _QC_SKELETON_HINTS.get(sk, "the chosen layout")
+                ),
+                set_count,
+                _QC_SET_RULE,
             ),
         }
     )
@@ -351,19 +379,19 @@ def _qc_messages(
 
 
 def verify_candidate_messages(
-    reference_urls: list[str], candidate_url: str, skeleton: str
+    reference_urls: list[str], candidate_url: str, skeleton: str, set_count: int = 1
 ) -> list[dict[str, Any]]:
     """候选 hero 的保真/构图终检；通过返回 (True, [])。"""
 
-    return _qc_messages(reference_urls, candidate_url, skeleton)
+    return _qc_messages(reference_urls, candidate_url, skeleton, set_count)
 
 
 def verify_composed_messages(
-    reference_urls: list[str], composed_url: str, skeleton: str
+    reference_urls: list[str], composed_url: str, skeleton: str, set_count: int = 1
 ) -> list[dict[str, Any]]:
     """成图终检：商品保真 + 文字安全 + 可读性。"""
 
-    return _qc_messages(reference_urls, composed_url, skeleton)
+    return _qc_messages(reference_urls, composed_url, skeleton, set_count)
 
 
 def parse_qc_response(text: str) -> tuple[bool, list[str]]:
@@ -522,6 +550,7 @@ def judge_order(
     complete: Callable[[list[dict[str, Any]]], str],
     structure_hint: str = "",
     reference_data_urls: list[str] | None = None,
+    set_count: int = 1,
 ) -> list[int]:
     """按视觉打分返回候选顺序（最佳在前）。
 
@@ -541,7 +570,14 @@ def judge_order(
             content.append(
                 {"type": "image_url", "image_url": {"url": _judge_data_url(candidate)}}
             )
-        content.append({"type": "text", "text": _SELECT_USER.replace("@@HINT@@", hint)})
+        content.append(
+            {
+                "type": "text",
+                "text": _apply_set_rule(
+                    _SELECT_USER.replace("@@HINT@@", hint), set_count, _SELECT_SET_RULE
+                ),
+            }
+        )
         messages = [
             {"role": "system", "content": _SELECT_SYSTEM},
             {"role": "user", "content": content},
@@ -578,6 +614,7 @@ def pick_best(
     complete: Callable[[list[dict[str, Any]]], str],
     structure_hint: str = "",
     reference_data_urls: list[str] | None = None,
+    set_count: int = 1,
 ) -> int:
     """视觉打分选最佳；任何异常返回 0（第一张）。"""
 
@@ -586,6 +623,7 @@ def pick_best(
         complete=complete,
         structure_hint=structure_hint,
         reference_data_urls=reference_data_urls,
+        set_count=set_count,
     )
     return order[0] if order else 0
 
@@ -601,6 +639,7 @@ def generate_best(
     reference_data_urls: list[str] | None = None,
     verify: Callable[[bytes], bool] | None = None,
     gate: Callable[[bytes], bool] | None = None,
+    set_count: int = 1,
 ) -> bytes:
     """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
 
@@ -626,6 +665,7 @@ def generate_best(
         complete=complete,
         structure_hint=structure_hint,
         reference_data_urls=reference_data_urls,
+        set_count=set_count,
     )
     if callable(verify):
         for index in order:

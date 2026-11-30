@@ -71,6 +71,8 @@ type Props = {
   onOpenTask?: (taskId: number) => void;
   onOpenCollection?: () => void;
   isActive?: boolean;
+  /** 出图模式：single=单件（默认）；set=套装（多件套：强制数件数 + 本地合成 hero）。 */
+  mode?: 'single' | 'set';
 };
 
 type PoolDraft = {
@@ -234,7 +236,7 @@ function sortDrafts(drafts: PoolDraft[], sort: SortKey): PoolDraft[] {
   });
 }
 
-export function ProductMarketingPage({ onOpenTask, onOpenCollection }: Props) {
+export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'single' }: Props) {
   const ctx: ApiContext = productProcessingApiContext();
   const [drafts, setDrafts] = useState<PoolDraft[]>([]);
   const [batches, setBatches] = useState<DraftCollectionBatch[]>([]);
@@ -481,6 +483,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection }: Props) {
         marketing_image_tier: entry.scheme.imageTier,
         marketing_style_template: entry.scheme.styleTemplate,
         marketing_key_info: entry.scheme.keyInfo.trim(),
+        marketing_mode: mode,
         image_generation_count: 4,
         max_parallel_drafts: 8,
       };
@@ -527,10 +530,11 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection }: Props) {
       <section className="pm-hero">
         <div>
           <p className="pm-eyebrow">PREMIUM LISTING</p>
-          <h1>精选处理</h1>
+          <h1>{mode === 'set' ? '套装精选' : '单件精选'}</h1>
           <p className="pm-hero-sub">
             参考原图的版式结构，由 AI 重新拍摄与排版。文案由排版层确定性渲染，
             产品由 AI 照片层保真还原，每个商品按所属方案产出可直接上架的图片。
+            {mode === 'set' && '套装模式：自动核对件数，主图由原图抠图合成，保证每一件都在。'}
           </p>
         </div>
         <dl className="pm-hero-stats">

@@ -37,3 +37,11 @@ test("history date inputs omit visible start and end labels", () => {
   assert.match(source, /aria-label="结束日期"/);
   assert.match(styles, /\.processing-history-date-divider\s*\{[^}]*margin-top:\s*0/);
 });
+
+test("marketing history filters by set/single mode", () => {
+  // 精选历史共用一个入口，按出图模式（全部/单件/套装）筛选；老任务归单件。
+  assert.match(source, /className="processing-history-mode-filter"/);
+  assert.match(source, /params\.set\("mode", nextMode\)/);
+  assert.match(source, /marketing_mode === "set"/);
+  assert.match(styles, /\.processing-history-mode-filter\s*\{/);
+});

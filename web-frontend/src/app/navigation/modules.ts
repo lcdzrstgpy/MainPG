@@ -6,6 +6,7 @@ export type WorkspaceModuleId =
   | "daily_selection_collection"
   | "product_processing"
   | "product_processing_marketing"
+  | "product_processing_marketing_set"
   | "product_processing_marketing_history"
   | "product_processing_history"
   | "product_processing_sourcing"
@@ -141,10 +142,18 @@ const productProcessingMarketing: WorkspaceModule = {
   description: "选商品生成电商营销图（照片层 AI + 排版层合成）",
 };
 
-/** 侧栏里的「开始精选」入口；页签仍沿用注册表里的「精选处理」标题。 */
+/** 侧栏里的「单件精选」入口；页签仍沿用注册表里的「精选处理」标题。 */
 const marketingStart: WorkspaceModule = {
   ...productProcessingMarketing,
-  label: "开始精选",
+  label: "单件精选",
+};
+
+/** 侧栏里的「套装精选」入口：多件套商品出营销图（强制数件数 + 本地合成 hero 保件数）。 */
+const marketingSetStart: WorkspaceModule = {
+  ...productProcessingMarketing,
+  id: "product_processing_marketing_set",
+  label: "套装精选",
+  description: "多件套商品出营销图（强制数件数 + 本地合成 hero 保件数）",
 };
 
 const productProcessingMarketingHistory: WorkspaceModule = {
@@ -491,7 +500,7 @@ const marketingWorkflow: WorkspaceNavigationGroup = {
   iconClass: "iconfont icon-star",
   description: "单物/套装选品出图与精选历史",
   defaultChildId: "product_processing_marketing",
-  children: [marketingStart, productProcessingMarketingHistory],
+  children: [marketingStart, marketingSetStart, productProcessingMarketingHistory],
 };
 
 const comboWorkflow: WorkspaceNavigationGroup = {
@@ -598,6 +607,7 @@ export const workspacePageModules: WorkspaceModule[] = [
   productProcessing,
   productProcessingHistory,
   productProcessingMarketing,
+  marketingSetStart,
   productProcessingMarketingHistory,
   productProcessingSourcing,
   temuPublish,

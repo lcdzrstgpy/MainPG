@@ -1141,6 +1141,17 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
       case "product_processing_marketing":
         content = (
           <ProductMarketingPage
+            mode="single"
+            onOpenTask={openProcessingTaskDetail}
+            onOpenCollection={() => openModule("daily_selection")}
+            isActive={isActive}
+          />
+        );
+        break;
+      case "product_processing_marketing_set":
+        content = (
+          <ProductMarketingPage
+            mode="set"
             onOpenTask={openProcessingTaskDetail}
             onOpenCollection={() => openModule("daily_selection")}
             isActive={isActive}

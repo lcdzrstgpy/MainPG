@@ -731,6 +731,8 @@ export type TaskHistoryItem = {
   title: string;
   /** 任务类型：普通 AI 处理 / 精选处理。 */
   kind?: "processing" | "marketing";
+  /** 精选出图模式：set=套装；老任务无此字段按单件显示。 */
+  marketing_mode?: "single" | "set";
   /** 这批处理来自哪些采集批次（与「采集批次」下拉同一套命名），商品数多的排前面。 */
   batch_names?: string[];
   /** 批次里前几个商品的标题（后端最多给 3 个），用来在悬停时认出处理的是什么。 */

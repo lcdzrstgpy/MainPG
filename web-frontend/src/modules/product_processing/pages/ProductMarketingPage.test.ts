@@ -106,3 +106,14 @@ test("精选处理用「重要信息」替代产出说明（每方案独立，�
   assert.match(page, /marketing_key_info: entry\.scheme\.keyInfo\.trim\(\)/);
   assert.match(page, /keyInfo: typeof value\.keyInfo === 'string'/);
 });
+
+test("精选拆单件/套装双入口（mode 贯穿提交与路由）", () => {
+  // 同一组件两个侧栏入口：单件走原链路，套装强制数件数 + 本地合成 hero。
+  const shell = readFileSync(new URL("../../../app/layout/WorkspaceShell.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /mode\?: 'single' \| 'set'/);
+  assert.match(page, /marketing_mode: mode/);
+  assert.match(shell, /case "product_processing_marketing_set":/);
+  assert.match(shell, /mode="single"/);
+  assert.match(shell, /mode="set"/);
+});

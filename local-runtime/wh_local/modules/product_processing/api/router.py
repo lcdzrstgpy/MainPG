@@ -387,6 +387,7 @@ def create_product_processing_router(
                 body.draft_id,
                 body.template,
                 workspace_id=_workspace(workspace_id),
+                mode=body.mode,
             ),
         )
 
@@ -773,6 +774,7 @@ def create_product_processing_router(
         date_from: str | None = Query(default=None),
         date_to: str | None = Query(default=None),
         kind: Literal["processing", "marketing"] | None = Query(default=None),
+        mode: Literal["single", "set"] | None = Query(default=None),
         workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
     ) -> dict[str, Any]:
         return service.task_history(
@@ -782,6 +784,7 @@ def create_product_processing_router(
             date_from=date_from,
             date_to=date_to,
             marketing=None if kind is None else kind == "marketing",
+            marketing_mode=mode,
         )
 
     @router.get("/tasks/{task_id}/outputs")
