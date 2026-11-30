@@ -5122,6 +5122,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:detail:chinese-erased:{chinese_erased}")
             if chinese_skipped:
                 ai_notes.append(f"marketing:detail:chinese-skip:{chinese_skipped}")
+        # 全部候选被闸门拦掉（多色款颜色闸/文字图/裁切不合格）时不能一张小图都不给：
+        # 从参考图商品区域沿长轴切段兜底。真实像素、不重绘、颜色必然一致；标签是
+        # 中性「Detail N」，不编造部位名。
+        if not images and reference_bytes:
+            try:
+                from .domain.detail_specs import fallback_detail_specs  # noqa: PLC0415
+
+                bbox = _product_bbox_ratios(reference_bytes)
+                for spec in fallback_detail_specs(
+                    [], limit=max(1, int(limit)), bbox=bbox
+                ):
+                    if not spec.crop:
+                        continue
+                    cropped = crop_reference_bytes(reference_bytes, spec.crop)
+                    if cropped and detail_crop_usable(cropped):
+                        images.append(
+                            (lift_detail_exposure(cropped), spec.display_label)
+                        )
+                if images and ai_notes is not None:
+                    ai_notes.append(f"marketing:detail:fallback-crop:{len(images)}")
+            except Exception:  # noqa: BLE001 - 兜底失败就是没有小图，不阻断出图
+                pass
+        if ai_notes is not None:
             ai_notes.append(
                 f"marketing:detail:source:{len(images)}/{max(1, int(limit))}"
                 if images

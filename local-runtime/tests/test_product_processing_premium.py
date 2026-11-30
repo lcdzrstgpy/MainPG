@@ -1772,6 +1772,48 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     assert not any("Count the separate" in text for text in ark_messages)
 
 
+def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) -> None:
+    """细节候选全被闸门拦掉时从参考图商品区域切段兜底。
+
+    实测任务 #93：多色款被颜色闸全拦（color-skip:3）、文字图被文字闸全拦，
+    两个商品的细节卡都是 0 张，四张营销图一张小图都没有。
+    """
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import marketing_pipeline
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return '{"items": []}'  # 视觉一个合格近景都没挑到
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    monkeypatch.setattr(
+        marketing_pipeline,
+        "_product_bbox_ratios",
+        lambda _content: (0.2, 0.15, 0.8, 0.85),
+    )
+
+    service = object.__new__(service_module.ProductProcessingService)
+    service._marketing_reference_bytes = lambda _value: _photo_bytes(800)
+    service._marketing_reference_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+
+    images = service._marketing_detail_images(
+        ["https://img.example/a.jpg"],
+        reference_bytes=_photo_bytes(800),
+        ai_notes=notes,
+    )
+
+    assert images, "全部候选被拦时必须从参考图切段兜底，不能一张小图都不给"
+    assert any(
+        note.startswith("marketing:detail:fallback-crop:") for note in notes
+    ), "兜底必须留痕"
+    # 兜底标签是中性 Detail N，不编造部位名
+    assert all(str(label).startswith("Detail") for _content, label in images)
+
+
 def test_set_mode_degrades_to_single_when_vision_says_one(monkeypatch) -> None:
     """套装入口跑单件商品：视觉数出 1 件必须降级为单件，绝不硬合成套装 hero。
 
