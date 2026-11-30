@@ -4256,6 +4256,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 套装模式（mode="set"）由用户显式声明：跳过标题线索门强制数件数。
         is_set_mode = str(mode or "").strip().lower() == "set"
         reference_bytes = reference_cache.get(refs[0], b"")
+        if not reference_bytes:
+            # `_marketing_pick_references` 只有 1 张候选时会提前返回、不读字节也不填
+            # cache——套装模式若照旧取 cache，件数检测和合成 hero 会静默失效，
+            # 直接退化成单件。这里兜底现场读一次（套装对参考图字节是硬依赖）。
+            for value in refs:
+                reference_bytes = self._marketing_reference_bytes(value)
+                if reference_bytes:
+                    break
         set_count = 1
         if is_set_mode:
             set_count = self._marketing_set_count(

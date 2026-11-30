@@ -1756,6 +1756,87 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
     assert not any("Count the separate" in text for text in ark_messages)
 
 
+def test_set_mode_reads_reference_bytes_when_cache_is_empty(monkeypatch) -> None:
+    """回归：单张参考图时 _marketing_pick_references 不填 bytes_cache，
+    套装模式必须兜底读图，否则件数检测与合成 hero 静默失效、退化成单件。"""
+    import threading
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return '{"count": 2}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    from PIL import Image
+
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "_subject_mask",
+        lambda *_args, **_kwargs: Image.new("L", (400, 400), 255),
+    )
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "clean_product_canvas",
+        lambda *_args, **_kwargs: _photo_bytes(800, (255, 255, 255)),
+    )
+
+    service = object.__new__(service_module.ProductProcessingService)
+    service._reference_layout_lock = threading.Lock()
+    service._reference_layout_cache = {}
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._media_processor = lambda: object()
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._translate_combo_prompt = lambda text: str(text or "")
+    service._persist_media_for_preview = lambda _parts, *_args, **_kwargs: ["preview://x"]
+    read_values: list[str] = []
+
+    def fake_reference_bytes(value: str) -> bytes:
+        read_values.append(str(value))
+        return _photo_bytes(400)
+
+    service._marketing_reference_bytes = fake_reference_bytes
+    # 模拟真实行为：只有 1 张候选时提前返回，完全不碰 bytes_cache。
+    service._marketing_pick_references = lambda values, **_kwargs: [
+        str(value) for value in values if str(value or "").strip()
+    ][:1]
+    service._marketing_copy_set = lambda _title, _category, templates, **_kwargs: {
+        key: MarketingCopy(headline=f"T {key}", subline="", bullets=["A"])
+        for key in templates
+    }
+    forwarded: list[dict] = []
+
+    def fake_render_blocks(**kwargs):
+        forwarded.append(kwargs)
+        return {"hero": b"hero", "details": [], "detail_source": "label"}
+
+    monkeypatch.setattr(pipeline, "render_blocks", fake_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: b"jpeg")
+    notes: list[str] = []
+
+    service._generate_marketing_images(
+        1,
+        2,
+        title="Pliers",
+        category="",
+        reference_urls=["https://img.example/only.jpg"],
+        workspace_id="local",
+        templates=["headline_hero"],
+        ai_notes=notes,
+        mode="set",
+    )
+
+    assert "https://img.example/only.jpg" in read_values, "cache 为空时必须兜底读图"
+    assert forwarded[0]["set_count"] == 2, "件数检测必须真的跑起来"
+    assert forwarded[0]["hero_override"], "合成 hero 必须接进 render_blocks"
+    assert "marketing:set-count:2" in notes
+
+
 def test_marketing_set_hero_composes_and_fails_closed(monkeypatch) -> None:
     """套装 hero 本地合成：mask 正常出 1600 JPEG；抠图失败/空输入返回 b''（调用方回退 AI hero）。"""
     from io import BytesIO
