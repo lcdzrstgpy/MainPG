@@ -139,6 +139,33 @@ def test_marketing_html_never_fabricates_placeholder_bullets() -> None:
     assert html.count('class="chip"') == 0
 
 
+def test_icons_follow_label_semantics() -> None:
+    """图标跟卖点语义走：齿轮=耐用、羽毛=轻便，而不是按序号轮换。"""
+    from wh_local.modules.product_processing.domain.premium_composer import (
+        icon_name_for_label,
+    )
+
+    assert icon_name_for_label("Heavy Duty Steel") == "gear"
+    assert icon_name_for_label("Lightweight & Portable") == "feather"
+    assert icon_name_for_label("Rust Proof") == "droplet"
+    assert icon_name_for_label("Fast Cutting") == "zap"
+    # 同一卖点必须稳定同图标（不能 hash 抖动）
+    assert icon_name_for_label("Heavy Duty Steel", 3) == "gear"
+    # 没语义命中才按序号轮换
+    assert icon_name_for_label("Mystery", 0) != icon_name_for_label("Mystery", 1)
+
+    html = build_marketing_html(
+        template="icon_grid",
+        hero=_jpeg(),
+        headline="Tough",
+        subline="",
+        bullets=["Lightweight Build", "Heavy Duty Steel"],
+    )
+    # feather（羽毛路径）与 gear（圆+辐条）各出现一次
+    assert "M38 10c-8-4" in html
+    assert 'circle cx="24" cy="24" r="7"' in html
+
+
 def test_marketing_html_material_strip_renders_pills() -> None:
     html = build_marketing_html(
         template="material_strip",

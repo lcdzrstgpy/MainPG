@@ -579,13 +579,54 @@ def _with_overlay(image: Image.Image, painter) -> Image.Image:
     return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
 
 
-def _icon(draw: ImageDraw.ImageDraw, x: float, y: float, size: float, index: int) -> None:
-    """在 (x,y) 画 size 见方的圆底图标；index 决定图形（check/shield/sparkle/droplet/gear/ruler）。"""
+# 卖点短词 → 图标语义：图标要跟卖点对得上（齿轮=耐用、羽毛=轻便…），
+# 不再按序号轮换通用图形。顺序即优先级：更具体的词先匹配。
+ICON_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("droplet", ("water", "rain", "wash", "rust", "corrosion", "moisture", "damp")),
+    ("feather", ("lightweight", "light", "portable", "compact", "foldable", "travel")),
+    ("grip", ("grip", "handle", "ergonomic", "comfort", "hold", "slip")),
+    ("shield", ("protect", "safety", "safe", "impact", "guard", "wear")),
+    ("zap", ("fast", "quick", "speed", "sharp", "powerful", "power", "efficient")),
+    ("ruler", ("precision", "accurate", "measure", "adjustable", "size", "fit", "gauge")),
+    ("gear", ("durable", "tough", "heavy", "steel", "sturdy", "strong", "strength", "load", "industrial")),
+    ("tools", ("multi", "versatile", "tool", "all-in-one", "universal", "repair", "function")),
+)
+
+# 语义没命中时的通用轮换池（与旧版 6 图形一致）。
+_FALLBACK_ICONS = ("check", "shield", "star", "droplet", "gear", "ruler")
+
+
+def icon_name_for_label(label: str, fallback_index: int = 0) -> str:
+    """按卖点短词语义选图标名；没命中关键词才按序号轮换通用图形。"""
+    text = str(label or "").lower()
+    for name, words in ICON_KEYWORDS:
+        if any(word in text for word in words):
+            return name
+    return _FALLBACK_ICONS[fallback_index % len(_FALLBACK_ICONS)]
+
+
+# PIL 图形 kind 与图标名的对应（feather/zap 各有专属图形，其余近似映射）。
+_PIL_ICON_KINDS = {
+    "check": 0, "shield": 1, "star": 2, "droplet": 3,
+    "gear": 4, "ruler": 5, "feather": 6, "zap": 7,
+    "tools": 4, "grip": 6,
+}
+
+
+def _icon(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    size: float,
+    index: int,
+    label: str = "",
+) -> None:
+    """在 (x,y) 画 size 见方的圆底图标；按卖点语义选图形，没语义才按 index 轮换。"""
     draw.ellipse([x, y, x + size, y + size], fill=_ACCENT)
     color = (255, 255, 255, 255)
     cx, cy = x + size / 2, y + size / 2
     lw = max(2, int(size // 12))
-    kind = index % 6
+    kind = _PIL_ICON_KINDS.get(icon_name_for_label(label, index), index % 6)
     if kind == 0:  # 对勾
         draw.line([(x + size * 0.28, cy), (cx - size * 0.02, y + size * 0.68)], fill=color, width=lw)
         draw.line([(cx - size * 0.02, y + size * 0.68), (x + size * 0.74, y + size * 0.34)], fill=color, width=lw)
@@ -609,11 +650,25 @@ def _icon(draw: ImageDraw.ImageDraw, x: float, y: float, size: float, index: int
         draw.ellipse([cx - size * 0.2, cy - size * 0.2, cx + size * 0.2, cy + size * 0.2], outline=color, width=lw)
         for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
             draw.line([(cx + dx * size * 0.24, cy + dy * size * 0.24), (cx + dx * size * 0.36, cy + dy * size * 0.36)], fill=color, width=lw)
-    else:  # 尺
+    elif kind == 5:  # 尺
         draw.rectangle([x + size * 0.26, cy - size * 0.1, x + size * 0.74, cy + size * 0.1], outline=color, width=lw)
         for step in range(1, 4):
             px = x + size * 0.26 + size * 0.48 * step / 4
             draw.line([(px, cy - size * 0.1), (px, cy - size * 0.01)], fill=color, width=lw)
+    elif kind == 6:  # 羽毛（轻便）
+        draw.polygon(
+            [(x + size * 0.28, y + size * 0.74), (x + size * 0.72, y + size * 0.24),
+             (x + size * 0.8, y + size * 0.32), (x + size * 0.36, y + size * 0.8)],
+            fill=color,
+        )
+        draw.line([(x + size * 0.26, y + size * 0.82), (x + size * 0.62, y + size * 0.42)], fill=color, width=lw)
+    else:  # 闪电（快/强力）
+        draw.polygon(
+            [(cx + size * 0.04, y + size * 0.2), (x + size * 0.32, cy + size * 0.02),
+             (cx - size * 0.02, cy + size * 0.02), (cx - size * 0.04, y + size * 0.8),
+             (x + size * 0.68, cy - size * 0.02), (cx + size * 0.02, cy - size * 0.02)],
+            fill=color,
+        )
 
 
 def _bullets(copy: MarketingCopy, count: int) -> list[str]:
@@ -667,7 +722,7 @@ def _draw_icon_grid(image: Image.Image, copy: MarketingCopy, *, light: bool = Fa
                 radius=int(chip_h * 0.32), fill=chip_fill, outline=chip_edge, width=1,
             )
             icon_size = int(chip_h * 0.62)
-            _icon(painter, cx0 + int(chip_h * 0.19), cy0 + (chip_h - icon_size) // 2, icon_size, index)
+            _icon(painter, cx0 + int(chip_h * 0.19), cy0 + (chip_h - icon_size) // 2, icon_size, index, label)
             text = label[:26]
             painter.text(
                 (cx0 + int(chip_h * 0.19) * 2 + icon_size + 6, cy0 + chip_h / 2),
@@ -745,7 +800,7 @@ def _draw_use_cases(image: Image.Image, copy: MarketingCopy, *, light: bool = Fa
                 radius=int(card_h * 0.3), fill=card_fill, outline=card_edge, width=1,
             )
             icon_size = int(card_h * 0.58)
-            _icon(painter, x0 + int(card_h * 0.2), y0 + (card_h - icon_size) // 2, icon_size, index + 2)
+            _icon(painter, x0 + int(card_h * 0.2), y0 + (card_h - icon_size) // 2, icon_size, index + 2, label)
             painter.text(
                 (x0 + int(card_h * 0.2) * 2 + icon_size + 6, y0 + card_h / 2),
                 label[:16], font=card_font, fill=text_fill, anchor="lm",
@@ -856,7 +911,7 @@ def _compose_icon_grid_band(photo: bytes, copy: MarketingCopy, canvas: int) -> I
         )
         icon_size = int(chip_h * 0.62)
         icon_x = x0 + int(chip_h * 0.19)
-        _icon(draw, icon_x, chips_top + (chip_h - icon_size) // 2, icon_size, index)
+        _icon(draw, icon_x, chips_top + (chip_h - icon_size) // 2, icon_size, index, label)
         text_x = icon_x + icon_size + int(canvas * 0.007)
         text, text_font = _fit_label_to_cell(
             draw,
@@ -961,7 +1016,7 @@ def compose_feature_cards(
         tile.paste(photo.crop((left_p, top_p, left_p + card_w, top_p + photo_h)), (0, 0))
         tdraw = ImageDraw.Draw(tile)
         icon_size = int(card_h * 0.13)
-        _icon(tdraw, int(card_w * 0.05), photo_h + (card_h - photo_h - icon_size) // 2, icon_size, hash(label) % 6)
+        _icon(tdraw, int(card_w * 0.05), photo_h + (card_h - photo_h - icon_size) // 2, icon_size, hash(label) % 6, label)
         tdraw.text(
             (int(card_w * 0.05) * 2 + icon_size + 6, photo_h + (card_h - photo_h) // 2),
             label[:22], font=label_font, fill=_LIGHT_TEXT, anchor="lm",
@@ -1316,6 +1371,7 @@ def compose_band_skeleton(
                     content_top + (cell_h - icon_size) // 2,
                     icon_size,
                     index,
+                    label,
                 )
             text_x = x0 + int(cell_h * 0.18) + icon_size + int(canvas * 0.008)
             text, text_font = _fit_label_to_cell(

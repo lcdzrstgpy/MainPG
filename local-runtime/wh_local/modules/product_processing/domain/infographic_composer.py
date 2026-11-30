@@ -46,9 +46,17 @@ _ICON_PATHS: dict[str, str] = {
         '<path d="M21 4a5 5 0 0 1-6.7 6.7L6 19l-3 1 1-3 8.3-8.3A5 5 0 0 1 '
         '19 3l-3 3 2 2z"/>'
     ),
+    "gear": (
+        '<circle cx="12" cy="12" r="3"/>'
+        '<path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'
+    ),
+    "feather": (
+        '<path d="M19 5c-4-2-9 1-9.5 6l-1 4.5 4.5-1c5-0.5 8-5.5 6-9.5z"/>'
+        '<path d="M7 17l6-6"/>'
+    ),
+    "star": '<path d="M12 3l2.5 5.5L20 9.5l-4 4 1 5.5-5-2.8-5 2.8 1-5.5-4-4 5.5-1z"/>',
 }
 
-_BENEFIT_ICONS = ("shield", "grip", "tools", "zap")
 _CASE_ICONS = ("wrench", "home", "bike", "tree")
 
 
@@ -135,10 +143,13 @@ def _cards(
 
 
 def _benefits_html(copy: Any, details: Sequence[tuple[bytes, str]]) -> str:
+    from .premium_composer import icon_name_for_label  # noqa: PLC0415
+
     labels = _benefit_labels(copy, details)
     rows = []
     for index, label in enumerate(labels):
-        icon = _BENEFIT_ICONS[index % len(_BENEFIT_ICONS)]
+        # 图标跟卖点语义走（齿轮=耐用、羽毛=轻便…），不再按序号轮换。
+        icon = icon_name_for_label(label, index)
         rows.append(
             f'<div class="benefit"><div class="bic">{icon_svg(icon, "#ffffff", 34)}</div>'
             f'<b>{_escape(label)}</b></div>'

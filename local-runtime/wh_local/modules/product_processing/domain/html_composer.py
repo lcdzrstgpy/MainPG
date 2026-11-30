@@ -529,7 +529,7 @@ def build_icon_grid_html(
         raise ValueError("icon_grid layout needs a headline")
     labels = _bullets_for(bullets, subline, 6)
     chips = "".join(
-        _BAND_CHIP.format(icon=_icon_svg(index), label=_escape(label))
+        _BAND_CHIP.format(icon=_icon_svg_for_label(label, index), label=_escape(label))
         for index, label in enumerate(labels)
     )
     head_font, body_font = font_pair(category_id)
@@ -557,23 +557,51 @@ def build_icon_grid_html(
 # 标题对齐（居中/左上）、是否带副文案、底部放 chips / pills / 四角卡片。
 # 所以共用一套模板，用 variant class 控制布局，避免五份 CSS 各写一遍。
 
-# 六个圆形图标（白描边/白填充），对应 PIL 版 _icon() 的 6 种图形。
-_ICONS = (
-    '<path d="M14 25l7 8 13-16"/>',
-    '<path d="M24 10l12 5v9c0 8-5 12-12 15-7-3-12-7-12-15v-9z"/>',
-    '<path d="M24 10l3.6 9.4L37 23l-9.4 3.6L24 36l-3.6-9.4L11 23l9.4-3.6z" fill="#fff" stroke="none"/>',
-    '<path d="M24 11c5 7 9 11 9 16a9 9 0 1 1-18 0c0-5 4-9 9-16z"/>',
-    '<circle cx="24" cy="24" r="7"/><path d="M24 9v6M24 33v6M9 24h6M33 24h6"/>',
-    '<rect x="12" y="19" width="24" height="10" rx="2"/><path d="M18 19v5M24 19v6M30 19v5"/>',
-)
+# 圆底白描线图标（48 viewBox）；名字与 premium_composer.icon_name_for_label 对齐，
+# 语义映射共用一份（齿轮=耐用、羽毛=轻便…），没命中才按序号轮换通用图形。
+_ICON_PATHS: dict[str, str] = {
+    "check": '<path d="M14 25l7 8 13-16"/>',
+    "shield": '<path d="M24 10l12 5v9c0 8-5 12-12 15-7-3-12-7-12-15v-9z"/>',
+    "star": '<path d="M24 10l3.6 9.4L37 23l-9.4 3.6L24 36l-3.6-9.4L11 23l9.4-3.6z" fill="#fff" stroke="none"/>',
+    "droplet": '<path d="M24 11c5 7 9 11 9 16a9 9 0 1 1-18 0c0-5 4-9 9-16z"/>',
+    "gear": '<circle cx="24" cy="24" r="7"/><path d="M24 9v6M24 33v6M9 24h6M33 24h6"/>',
+    "ruler": '<rect x="12" y="19" width="24" height="10" rx="2"/><path d="M18 19v5M24 19v6M30 19v5"/>',
+    "feather": (
+        '<path d="M38 10c-8-4-18 2-19 12l-2 9 9-2c10-1 16-11 12-19z"/>'
+        '<path d="M14 34l12-12"/>'
+    ),
+    "zap": '<path d="M26 4L8 28h14l-2 16 18-24H24z"/>',
+    "grip": (
+        '<path d="M14 24v-8a4 4 0 0 1 8 0v6"/>'
+        '<path d="M22 22v-8a4 4 0 0 1 8 0v8"/>'
+        '<path d="M30 22v-8a4 4 0 0 1 8 0v12a12 12 0 0 1-12 12h-4a12 12 0 0 1-12-12v-4"/>'
+    ),
+    "tools": (
+        '<path d="M29.4 12.6a8 8 0 0 1-10.8 10.8L6 36v6h6l12.6-12.6a8 8 0 0 1 '
+        '10.8-10.8l-4.6 4.6 2.8 2.8 4.6-4.6z"/>'
+    ),
+}
+
+_ICONS = tuple(_ICON_PATHS)
 
 
 def _icon_svg(index: int) -> str:
-    path = _ICONS[index % len(_ICONS)]
+    return _icon_svg_name(_ICONS[index % len(_ICONS)])
+
+
+def _icon_svg_name(name: str) -> str:
+    path = _ICON_PATHS.get(str(name or ""), _ICON_PATHS["check"])
     return (
         '<svg viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="3.2" '
         f'stroke-linecap="round" stroke-linejoin="round">{path}</svg>'
     )
+
+
+def _icon_svg_for_label(label: str, index: int) -> str:
+    """按卖点语义选图标（与 PIL 版共用关键词映射）；没语义才按序号轮换。"""
+    from .premium_composer import icon_name_for_label  # noqa: PLC0415
+
+    return _icon_svg_name(icon_name_for_label(label, index))
 
 
 _LAYOUT_TEMPLATE = """<!doctype html>
@@ -729,7 +757,7 @@ def _extra_html(
             f'<p class="rail-sub">{_escape(subline)}</p>' if str(subline or "").strip() else ""
         )
         cards = "".join(
-            f'<div class="rail-card"><div class="badge">{_icon_svg(index)}</div>'
+            f'<div class="rail-card"><div class="badge">{_icon_svg_for_label(label, index)}</div>'
             f"<b>{_escape(label)}</b></div>"
             for index, label in enumerate(labels[:3])
         )
@@ -746,7 +774,7 @@ def _extra_html(
         )
     if template == "icon_grid":
         chips = "".join(
-            f'<div class="chip"><div class="badge">{_icon_svg(index)}</div>'
+            f'<div class="chip"><div class="badge">{_icon_svg_for_label(label, index)}</div>'
             f"<b>{_escape(label)}</b></div>"
             for index, label in enumerate(labels)
         )
@@ -755,7 +783,7 @@ def _extra_html(
         pills = "".join(f'<div class="pill">{_escape(label)}</div>' for label in labels)
         return f'<div class="pills">{pills}</div>'
     cases = "".join(
-        f'<div class="case c{index}"><div class="badge">{_icon_svg(index + 2)}</div>'
+        f'<div class="case c{index}"><div class="badge">{_icon_svg_for_label(label, index + 2)}</div>'
         f"<b>{_escape(label)}</b></div>"
         for index, label in enumerate(labels[:4])
     )
@@ -1062,7 +1090,7 @@ def _sk_item_html(
         f'display:flex;align-items:center;justify-content:center;color:#fff;'
         f'background:linear-gradient(160deg,@@ACCENT_LIGHT@@,@@ACCENT@@)">'
         f'<span style="width:{int(badge * 0.56)}px;height:{int(badge * 0.56)}px;display:flex">'
-        f'{_icon_svg(index)}</span></div>'
+        f'{_icon_svg_for_label(label, index)}</span></div>'
         f'<b style="font-size:{label_size}px;text-transform:uppercase;line-height:1.05">{label}</b></div>'
     )
 
@@ -1233,13 +1261,13 @@ def _promo_title_block(
     )
 
 
-def _promo_badge(index: int, size: int = 48) -> str:
+def _promo_badge(index: int, size: int = 48, label: str = "") -> str:
     clip = "clip-path:polygon(0 0,100% 0,100% 72%,72% 100%,0 100%);"
     return (
         f'<span style="width:{size}px;height:{size}px;flex:none;display:flex;'
         f'align-items:center;justify-content:center;{clip}'
         f'background:linear-gradient(145deg,var(--acc-light),var(--acc2));color:#fff">'
-        f'<span style="width:60%;height:60%;display:flex">{_icon_svg(index)}</span></span>'
+        f'<span style="width:60%;height:60%;display:flex">{_icon_svg_for_label(label, index)}</span></span>'
     )
 
 
@@ -1264,7 +1292,7 @@ def _promo_card(item: dict[str, Any], index: int, *, height: int = 360) -> str:
             f'justify-content:center;background:radial-gradient(62% 62% at 50% 45%,'
             f'rgba(0,0,0,.55),var(--acc-soft))">'
             f'<span style="width:{int(height * 0.24)}px;height:{int(height * 0.24)}px;'
-            f'display:flex">{_icon_svg(index)}</span></div>'
+            f'display:flex">{_icon_svg_for_label(label, index)}</span></div>'
         )
     # 编号标注（callouts）带 number：徽章画编号圆而不是图标，否则 1./2./3. 丢失。
     number = item.get("number")
@@ -1276,7 +1304,7 @@ def _promo_card(item: dict[str, Any], index: int, *, height: int = 360) -> str:
             f'{int(number)}</span>'
         )
     else:
-        badge = _promo_badge(index, 42)
+        badge = _promo_badge(index, 42, str(item.get("label") or ""))
     return (
         f'<div style="flex:1;min-width:0;display:flex;flex-direction:column;'
         f'background:linear-gradient(180deg,#1a1b1f,#0a0b0d);'
@@ -1309,7 +1337,7 @@ def _promo_row(item: dict[str, Any], index: int) -> str:
             f'{int(number)}</span>'
         )
     else:
-        lead = _promo_badge(index, 64)
+        lead = _promo_badge(index, 64, str(item.get("label") or ""))
     return (
         f'<div style="display:flex;align-items:center;gap:16px;padding:16px 0;'
         f'border-bottom:1px solid var(--acc-line)">{lead}'
@@ -1336,7 +1364,7 @@ def _promo_callout(
             f'box-shadow:0 12px 30px rgba(0,0,0,.55)">'
         )
     else:
-        lead = _promo_badge(index, 132)
+        lead = _promo_badge(index, 132, str(item.get("label") or ""))
     clip = (
         "polygon(0 0,92% 0,100% 100%,8% 100%)"
         if reverse
