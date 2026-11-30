@@ -1069,11 +1069,18 @@ def build_set_scene_prompt(set_count: int, pieces: Sequence[str] = ()) -> str:
     named = ""
     if len(names) == count:
         named = f" ({', '.join(names[:8])})"
+    arrangement = (
+        "grouped into tidy clusters"
+        if count >= 6
+        else "gently staggered like just unboxed"
+    )
     return (
         f"Recreate the product set from the reference image as a premium studio photograph. "
-        f"Keep EXACTLY {count} separate pieces{named}: same pieces, same colours, same "
-        "relative arrangement and sizes as the reference. Do NOT add, omit, merge, "
-        "restyle or redraw any piece. Clean seamless soft backdrop, professional studio "
-        "lighting, gentle natural shadows, photorealistic. The whole group centred with "
-        "generous even empty margins on all four sides. No text, no props, no watermark."
+        f"Keep EXACTLY {count} separate pieces{named}: same pieces, same colours and "
+        "faithful shapes as the reference. Do NOT add, omit, merge, restyle or redraw "
+        "any piece. Compose the group with a clear visual hierarchy: the main piece "
+        f"slightly dominant in the middle, the others a little smaller around it, {arrangement}. "
+        "Clean seamless soft backdrop, professional studio lighting, gentle natural "
+        "shadows, photorealistic. The whole group centred with generous even empty "
+        "margins on all four sides. No text, no props, no watermark."
     )

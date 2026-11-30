@@ -253,10 +253,27 @@ _CARD_GRID_FALLBACKS = ("infographic_details", "headline_hero")
 # 为坐标多花视觉调用。
 _CALLOUT_TEMPLATES = ("callout_ring", "infographic_details")
 
-# 套装专属版式：全家福编号引线（清单）与件件一卡。仅套装模式提供。
+# 套装专属版式：按套装买家的 5 个问题各司其职（全家福 / 套装清单 / 件件一卡 /
+# 组合价值 / 协同流程）。仅套装模式提供，合成失败降级成单件孪生版式。
+_SET_FAMILY_TEMPLATE = "set_family"
 _SET_LINEUP_TEMPLATE = "set_lineup"
 _SET_CARDS_TEMPLATE = "set_cards"
-_SET_TEMPLATES = (_SET_LINEUP_TEMPLATE, _SET_CARDS_TEMPLATE)
+_SET_VALUE_TEMPLATE = "set_value"
+_SET_FLOW_TEMPLATE = "set_flow"
+_SET_TEMPLATES = (
+    _SET_FAMILY_TEMPLATE,
+    _SET_LINEUP_TEMPLATE,
+    _SET_CARDS_TEMPLATE,
+    _SET_VALUE_TEMPLATE,
+    _SET_FLOW_TEMPLATE,
+)
+_SET_FALLBACK_TEMPLATES = {
+    _SET_FAMILY_TEMPLATE: "headline_hero",
+    _SET_LINEUP_TEMPLATE: "infographic_details",
+    _SET_CARDS_TEMPLATE: "feature_cards",
+    _SET_VALUE_TEMPLATE: "headline_hero",
+    _SET_FLOW_TEMPLATE: "feature_cards",
+}
 
 
 def _title_set_count(title: str) -> int:
@@ -4434,11 +4451,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             item for item in (templates or []) if item in PLANS and item != "white_main"
         ] or (
             [
-                # 套装默认：全家福清单 / 件件一卡 / 大字卖点 / 卖点场景。
+                # 套装默认 4 个：全家福 / 套装清单 / 件件一卡 / 组合价值
+                # （协同流程可选替换，对应买家的第 6 个问题）。
+                _SET_FAMILY_TEMPLATE,
                 _SET_LINEUP_TEMPLATE,
                 _SET_CARDS_TEMPLATE,
-                "headline_hero",
-                "infographic_hero",
+                _SET_VALUE_TEMPLATE,
             ]
             if (is_set_mode and set_count > 1 and set_hero)
             else [
@@ -4448,13 +4466,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         if not set_hero:
             # 套装专属版式依赖本地合成 hero 的件数据；合成失败/单件模式降级成
-            # 对应的单件孪生版式（细节标注 / 功能细节卡），版式不出空洞。
+            # 对应的单件孪生版式，版式不出空洞。
             selected = [
-                {
-                    _SET_LINEUP_TEMPLATE: "infographic_details",
-                    _SET_CARDS_TEMPLATE: "feature_cards",
-                }.get(item, item)
-                for item in selected
+                _SET_FALLBACK_TEMPLATES.get(item, item) for item in selected
             ]
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
@@ -4545,7 +4559,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         skeletons: dict[str, str] = {}
         skeleton_index = 0
         for template in selected:
-            # 信息图与套装版式有自己的构图，不参与 S1-S4 轮换，也不白占结构名额。
+            if template == _SET_FAMILY_TEMPLATE:
+                # 全家福固定「满版叠加」：照片铺满 + 大标题 + 件数角标，像海报。
+                skeletons[template] = "S3"
+                continue
+            # 信息图与其余套装版式有自己的构图，不参与 S1-S4 轮换，也不白占名额。
             if template.startswith("infographic_") or template in _SET_TEMPLATES:
                 continue
             skeletons[template] = pick_variant(template, skeleton_order, skeleton_index)
@@ -4758,6 +4776,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         or None
                     ),
                 )
+                blocks["set_count"] = set_count
                 if blocks.get("hero"):
                     blocks["hero"] = _marketing_lift_hero(blocks["hero"])
                 if not derived_hero and blocks.get("hero"):
@@ -6351,10 +6370,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         )
         if not set_hero:
             # 套装专属版式依赖本地合成 hero 的件数据；没有就降级成单件孪生版式。
-            template = {
-                _SET_LINEUP_TEMPLATE: "infographic_details",
-                _SET_CARDS_TEMPLATE: "feature_cards",
-            }.get(template, template)
+            template = _SET_FALLBACK_TEMPLATES.get(template, template)
         copy = self._marketing_copy(
             title, category, template, set_count=set_count, set_pieces=set_pieces
         )
@@ -6475,6 +6491,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 or None
             ),
         )
+        blocks["set_count"] = set_count
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
         # 编号引线：只用精修成功的视觉坐标（粗锚点会乱指），失败退化成编号列表。

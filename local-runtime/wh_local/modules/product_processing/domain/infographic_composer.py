@@ -420,8 +420,9 @@ def _details_document(
     size: int,
     style_template: str = "auto",
     kind: str = "infographic_details",
+    badge: str = "",
 ) -> str:
-    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .html_composer import _badge_pill, _promo_palette, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
 
     palette = _promo_palette(category_id, hero)
@@ -456,6 +457,12 @@ def _details_document(
     rows = _details_html(details)
     # 6 件以上用紧凑行：行高缩一圈，8 件清单也能装进左栏不溢出画布。
     dlist_class = "dlist is-compact" if len(details) > 5 else "dlist"
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.30)",
+    )
     marker_svg = _callout_svg(callout_parts, size=size, accent=accent, accent_light=accent_light)
     pane_bg_html = f'<img class="bg" src="{_data_url(hero)}" alt="">'
     headline = _escape(getattr(copy, "headline", ""))
@@ -513,6 +520,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   letter-spacing:3px;color:{brand_ink};text-transform:uppercase}}
 </style></head><body><div class="stage">
 <div class="grain"></div>
+{badge_html}
 <div class="left">
   {head_html}
   <div class="{dlist_class}">{rows}</div>
@@ -536,6 +544,7 @@ def build_infographic_html(
     category_id: str = "",
     size: int = 1600,
     style_template: str = "auto",
+    badge: str = "",
 ) -> str:
     """拼出信息图 HTML（纯字符串，不启动浏览器，便于单测）。"""
 
@@ -559,6 +568,7 @@ def build_infographic_html(
             size=int(size),
             style_template=style_template,
             kind=key,
+            badge=badge,
         )
     raise ValueError(f"未知信息图版式: {kind}")
 
@@ -574,6 +584,7 @@ def render_infographic(
     size: int = 1600,
     scale: float = 2.0,
     style_template: str = "auto",
+    badge: str = "",
 ) -> bytes:
     """渲染信息图；浏览器不可用时抛异常，由调用方降级/跳过。"""
 
@@ -597,6 +608,7 @@ def render_infographic(
         category_id=category_id,
         size=int(size),
         style_template=style_template,
+        badge=badge,
     )
     content = render_html(document, width=int(size), height=int(size), scale=factor)
     if factor > 1:

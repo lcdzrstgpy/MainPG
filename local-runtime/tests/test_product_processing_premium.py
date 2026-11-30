@@ -2304,6 +2304,93 @@ def test_title_set_count_cross_checks_visual(monkeypatch) -> None:
     assert names == [] and meta == []
 
 
+def test_set_value_and_flow_composers_render() -> None:
+    """组合价值对比图与协同流程带：2-5 件都成图，空卡片报错。"""
+    from wh_local.modules.product_processing.domain.marketing_pipeline import (
+        compose,
+        plan_for,
+    )
+    from wh_local.modules.product_processing.domain.premium_composer import (
+        compose_set_flow,
+        compose_set_value,
+    )
+
+    copy = MarketingCopy(headline="ONE COMPLETE TOOL SET", subline="Ready to work together")
+    hero = _photo_bytes(500, (180, 170, 150))
+    for count in (2, 3, 4, 5):
+        cards = [(_photo_bytes(200), f"Piece {index + 1}") for index in range(count)]
+        for out in (
+            compose_set_value(hero, cards, copy, count),
+            compose_set_flow(cards, copy),
+        ):
+            assert out[:2] == b"\xff\xd8"
+            assert Image.open(BytesIO(out)).size == (1600, 1600)
+    for fn in (compose_set_flow,):
+        try:
+            fn([], copy)
+        except ValueError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError("空卡片必须报错")
+
+    # 管线路由：set_value/set_flow 出图并留痕
+    notes: list[str] = []
+    out = compose(
+        plan=plan_for("set_value"),
+        copy=copy,
+        blocks={
+            "hero": hero,
+            "details": [(_photo_bytes(200), "Piece 1")],
+            "category_id": "hand_tools",
+            "set_count": 3,
+        },
+        engine_notes=notes,
+        skeleton="S1",
+    )
+    assert out and out[:2] == b"\xff\xd8"
+    assert notes[-1] == "set_value:pil"
+
+
+def test_set_badges_and_scene_anchor_hierarchy() -> None:
+    """件数角标落全家福/套装清单；场景化提示词带 anchor 主次构图规则。"""
+    from wh_local.modules.product_processing.domain.html_composer import (
+        build_skeleton_html,
+    )
+    from wh_local.modules.product_processing.domain.infographic_composer import (
+        build_infographic_html,
+    )
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        build_set_scene_prompt,
+    )
+
+    html = build_infographic_html(
+        "set_lineup",
+        hero=_photo_bytes(400),
+        copy=MarketingCopy(headline="COMPLETE SET", subline=""),
+        details=[(_photo_bytes(120), "Piece 1")],
+        callout_parts=[],
+        category_id="hand_tools",
+        badge="3-PIECE SET",
+    )
+    assert "3-PIECE SET" in html
+
+    sk = build_skeleton_html(
+        template="set_family",
+        skeleton="S3",
+        hero=_photo_bytes(400),
+        headline="THE COMPLETE SET",
+        subline="",
+        category_id="hand_tools",
+        badge="5-PIECE SET",
+    )
+    assert "5-PIECE SET" in sk
+
+    prompt = build_set_scene_prompt(3, ["Jaws", "Grip", "Blade"])
+    assert "visual hierarchy" in prompt
+    assert "gently staggered" in prompt
+    assert "tidy clusters" in build_set_scene_prompt(7)
+
+
 def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:
     """真件清单提取只认显式枚举、只作提示喂给数件数；件标签升级只匹配不编造。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (

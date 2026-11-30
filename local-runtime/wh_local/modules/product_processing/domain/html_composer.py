@@ -987,6 +987,7 @@ _SKELETON_CONTENT_STYLE: dict[str, str] = {
     "feature_cards": "cards",
     "feature_strip": "circles",
     "callout_ring": "callouts",
+    "set_family": "none",
     "white_main": "none",
 }
 
@@ -1461,6 +1462,7 @@ def _promo_document(
     size: int,
     category_id: str,
     contain: bool = False,
+    badge: str = "",
 ) -> str:
     head_font, body_font = font_pair(category_id)
     palette = _promo_palette(category_id, hero)
@@ -1638,6 +1640,12 @@ def _promo_document(
             f'color:#fff;text-transform:uppercase">{_escape(tagline)}</span></div>'
         )
 
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        "linear-gradient(90deg,var(--acc),var(--acc2))",
+        "0 12px 28px rgba(0,0,0,.45)",
+    )
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f"*{{margin:0;padding:0;box-sizing:border-box}}"
@@ -1648,8 +1656,21 @@ def _promo_document(
         f'--acc-light:{palette["light"]};--acc-soft:{palette["soft"]};'
         f'--acc-border:{palette["border"]};--acc-line:{palette["line"]};'
         f'--acc-tint:{palette["tint"]};--acc-glow:{palette["glow"]}}}'
-        f"</style></head><body><div class=\"stage\">{body}"
+        f"</style></head><body><div class=\"stage\">{badge_html}{body}"
         f'<div style="{grain}"></div></div></body></html>'
+    )
+
+
+def _badge_pill(text: str, body_font: str, background: str, shadow: str) -> str:
+    """右上角件数角标（如 3-PIECE SET）：缩略图下也能一眼看清件数。"""
+    label = str(text or "").strip()
+    if not label:
+        return ""
+    return (
+        f'<div style="position:absolute;right:3.5%;top:3.2%;z-index:9;padding:13px 28px;'
+        f"border-radius:999px;background:{background};"
+        f"color:#fff;font-family:{body_font};font-size:26px;font-weight:800;"
+        f'letter-spacing:2.5px;box-shadow:{shadow}">{_escape(label)}</div>'
     )
 
 
@@ -1667,6 +1688,7 @@ def build_skeleton_html(
     category_id: str = "",
     contain: bool = False,
     style_template: str = "auto",
+    badge: str = "",
 ) -> str:
     """按结构骨架拼出完整 HTML（纯字符串，不启动浏览器）。"""
 
@@ -1696,6 +1718,7 @@ def build_skeleton_html(
             size=int(size),
             category_id=category_id,
             contain=contain,
+            badge=badge,
         )
 
     spec = _SKELETON_SPEC[sk]
@@ -1875,13 +1898,19 @@ def build_skeleton_html(
             f'<div style="position:absolute;left:7%;right:7%;bottom:4%">{content}</div>'
         )
 
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.28)",
+    )
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f"*{{margin:0;padding:0;box-sizing:border-box}}"
         f"html,body{{width:{int(size)}px;height:{int(size)}px;overflow:hidden;background:#fff}}"
         f'.stage{{position:relative;width:{int(size)}px;height:{int(size)}px;overflow:hidden;'
         f'background:#fff;font-family:{head_font};color:#1c1e22}}'
-        f"</style></head><body><div class=\"stage\">{body}</div></body></html>"
+        f"</style></head><body><div class=\"stage\">{body}{badge_html}</div></body></html>"
     )
 
 
@@ -1900,6 +1929,7 @@ def render_skeleton(
     scale: float = 2.0,
     contain: bool = False,
     style_template: str = "auto",
+    badge: str = "",
 ) -> bytes:
     """渲染结构骨架版式；浏览器不可用时抛异常，调用方回退 PIL。
 
@@ -1923,6 +1953,7 @@ def render_skeleton(
         category_id=category_id,
         contain=contain,
         style_template=style_template,
+        badge=badge,
     )
     content = render_html(document, width=int(size), height=int(size), scale=factor)
     if factor > 1:

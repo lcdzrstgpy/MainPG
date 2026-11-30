@@ -1186,6 +1186,337 @@ def compose_set_cards(
     return buffer.getvalue()
 
 
+def _draw_cross(draw: ImageDraw.ImageDraw, x: int, y: int, size: int, color) -> None:
+    width = max(3, size // 8)
+    draw.line([(x, y), (x + size, y + size)], fill=color, width=width)
+    draw.line([(x + size, y), (x, y + size)], fill=color, width=width)
+
+
+def _draw_check(draw: ImageDraw.ImageDraw, x: int, y: int, size: int, color) -> None:
+    width = max(3, size // 8)
+    draw.line(
+        [(x, y + size // 2), (x + size // 3, y + size), (x + size, y)],
+        fill=color,
+        width=width,
+    )
+
+
+def compose_set_value(
+    hero_bytes: bytes,
+    cards: list[tuple[bytes, str]],
+    copy: MarketingCopy,
+    set_count: int = 0,
+    *,
+    canvas_size: int = CANVAS_SIZE,
+) -> bytes:
+    """套装「组合价值」：左边「东拼西凑」vs 右边「一单配齐」对比图。
+
+    无价格数据，比的是确定性与省事（官方推荐的 bundle 对比模块思路）；
+    左侧散落的是同一批真实抠图（淡化处理），右侧是全家福——不编任何事实。
+    """
+    if not cards:
+        raise ValueError("组合价值没有卡片")
+    canvas = int(canvas_size)
+    image = Image.new("RGB", (canvas, canvas), (252, 250, 246))
+    draw = ImageDraw.Draw(image)
+    copy = MarketingCopy(
+        headline=filter_copy(copy.headline),
+        subline=filter_copy(copy.subline),
+    )
+    title_lines, title_font = _fit_lines(
+        draw,
+        copy.headline,
+        base_size=int(canvas * 0.043),
+        bold=True,
+        max_width=int(canvas * 0.92),
+        max_lines=2,
+    )
+    y = int(canvas * 0.042)
+    for line in title_lines:
+        draw.text((int(canvas * 0.035), y), line, font=title_font, fill=(28, 30, 34))
+        y += int(canvas * 0.05)
+    draw.rounded_rectangle(
+        [int(canvas * 0.035), y + int(canvas * 0.008),
+         int(canvas * 0.035) + int(canvas * 0.07), y + int(canvas * 0.015)],
+        radius=int(canvas * 0.0035),
+        fill=(255, 106, 0),
+    )
+    panels_top = max(y + int(canvas * 0.035), int(canvas * 0.18))
+    panels_bottom = canvas - int(canvas * 0.12)
+    margin = int(canvas * 0.035)
+    gap = int(canvas * 0.022)
+    panel_w = (canvas - margin * 2 - gap) // 2
+    panel_h = panels_bottom - panels_top
+    header_font = _font(int(canvas * 0.021), bold=True)
+    item_font = _font(int(canvas * 0.0175), bold=True)
+
+    def _panel(x0: int, fill, outline, width: int) -> None:
+        draw.rounded_rectangle(
+            [x0, panels_top, x0 + panel_w, panels_top + panel_h],
+            radius=int(canvas * 0.014),
+            fill=fill,
+            outline=outline,
+            width=width,
+        )
+
+    left_x = margin
+    right_x = margin + panel_w + gap
+    _panel(left_x, (243, 240, 233), (224, 218, 206), 2)
+    _panel(right_x, (255, 255, 255), (255, 106, 0), 4)
+
+    draw.text(
+        (left_x + int(canvas * 0.024), panels_top + int(canvas * 0.022)),
+        "BUY SEPARATELY",
+        font=header_font,
+        fill=(130, 124, 114),
+    )
+    draw.text(
+        (right_x + int(canvas * 0.024), panels_top + int(canvas * 0.022)),
+        "ONE COMPLETE SET",
+        font=header_font,
+        fill=(214, 92, 0),
+    )
+
+    # 左：真实抠图淡化散落（同一批件，不摆拍任何不存在的东西）
+    scatter_zone_top = panels_top + int(canvas * 0.075)
+    scatter_h = int(panel_h * 0.52)
+    spots = [
+        (0.10, 0.05), (0.52, 0.00), (0.28, 0.38), (0.62, 0.42),
+    ]
+    for index, (content, _label) in enumerate(list(cards)[:4]):
+        try:
+            piece = Image.open(BytesIO(content)).convert("RGBA")
+        except Exception:  # noqa: BLE001
+            continue
+        side = int(canvas * 0.115)
+        scale = side / max(1, min(piece.width, piece.height))
+        piece = piece.resize(
+            (max(1, int(piece.width * scale)), max(1, int(piece.height * scale))),
+            Image.LANCZOS,
+        )
+        piece = piece.rotate(-8 + index * 5, expand=True, resample=Image.BICUBIC)
+        piece.putalpha(piece.getchannel("A").point(lambda a: int(a * 0.55)))
+        px = left_x + int(panel_w * spots[index][0])
+        py = scatter_zone_top + int(scatter_h * spots[index][1])
+        image.paste(piece, (px, py), piece)
+
+    marks = ["Separate orders", "Separate shipments", "No guaranteed match"]
+    marks_top = scatter_zone_top + scatter_h + int(canvas * 0.015)
+    for index, text in enumerate(marks):
+        row_y = marks_top + index * int(canvas * 0.052)
+        _draw_cross(
+            draw,
+            left_x + int(canvas * 0.026),
+            row_y,
+            int(canvas * 0.018),
+            (168, 96, 90),
+        )
+        draw.text(
+            (left_x + int(canvas * 0.026) + int(canvas * 0.034), row_y),
+            text,
+            font=item_font,
+            fill=(110, 104, 96),
+        )
+
+    # 右：全家福 + 确定性清单
+    hero_zone = (
+        right_x + int(canvas * 0.022),
+        panels_top + int(canvas * 0.072),
+        right_x + panel_w - int(canvas * 0.022),
+        panels_top + int(panel_h * 0.62),
+    )
+    try:
+        hero = Image.open(BytesIO(hero_bytes)).convert("RGB")
+        zone_w = hero_zone[2] - hero_zone[0]
+        zone_h = hero_zone[3] - hero_zone[1]
+        scale = min(zone_w / hero.width, zone_h / hero.height) * 0.98
+        hero = hero.resize(
+            (max(1, int(hero.width * scale)), max(1, int(hero.height * scale))),
+            Image.LANCZOS,
+        )
+        image.paste(
+            hero,
+            (
+                hero_zone[0] + (zone_w - hero.width) // 2,
+                hero_zone[1] + (zone_h - hero.height) // 2,
+            ),
+        )
+    except Exception:  # noqa: BLE001 - 全家福坏了不毁对比图
+        pass
+    count_text = f"All {set_count} pieces in one set" if set_count > 1 else "Every piece included"
+    checks = [count_text, "Matched to work together", "One order, ready to go"]
+    checks_top = panels_top + int(panel_h * 0.66)
+    for index, text in enumerate(checks):
+        row_y = checks_top + index * int(canvas * 0.052)
+        _draw_check(
+            draw,
+            right_x + int(canvas * 0.026),
+            row_y,
+            int(canvas * 0.018),
+            (46, 140, 88),
+        )
+        draw.text(
+            (right_x + int(canvas * 0.026) + int(canvas * 0.034), row_y),
+            text,
+            font=item_font,
+            fill=(40, 42, 48),
+        )
+
+    tagline = str(copy.subline or "").strip() or "COMPLETE SET IN ONE ORDER"
+    draw.rectangle([0, canvas - int(canvas * 0.075), canvas, canvas], fill=(255, 106, 0))
+    tag_text, tag_font = _fit_label_to_cell(
+        draw,
+        tagline.upper(),
+        base_size=int(canvas * 0.019),
+        max_width=int(canvas * 0.9),
+        min_size=int(canvas * 0.013),
+    )
+    draw.text(
+        (canvas // 2, canvas - int(canvas * 0.0375)),
+        tag_text,
+        font=tag_font if tag_font is not None else item_font,
+        fill=(255, 255, 255),
+        anchor="mm",
+    )
+
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def compose_set_flow(
+    cards: list[tuple[bytes, str]],
+    copy: MarketingCopy,
+    *,
+    canvas_size: int = CANVAS_SIZE,
+) -> bytes:
+    """套装「协同流程」：件件各司其职的步骤带（圆形真实抠图 + 箭头衔接）。
+
+    步骤标签只用文案里匹配到的真实短词（enrich_piece_label），不编造动作。
+    """
+    if not cards:
+        raise ValueError("协同流程没有卡片")
+    canvas = int(canvas_size)
+    image = Image.new("RGB", (canvas, canvas), (252, 250, 246))
+    draw = ImageDraw.Draw(image)
+    copy = MarketingCopy(
+        headline=filter_copy(copy.headline),
+        subline=filter_copy(copy.subline),
+    )
+    title_lines, title_font = _fit_lines(
+        draw,
+        copy.headline,
+        base_size=int(canvas * 0.043),
+        bold=True,
+        max_width=int(canvas * 0.92),
+        max_lines=2,
+    )
+    y = int(canvas * 0.05)
+    for line in title_lines:
+        draw.text((int(canvas * 0.035), y), line, font=title_font, fill=(28, 30, 34))
+        y += int(canvas * 0.05)
+    draw.rounded_rectangle(
+        [int(canvas * 0.035), y + int(canvas * 0.008),
+         int(canvas * 0.035) + int(canvas * 0.07), y + int(canvas * 0.015)],
+        radius=int(canvas * 0.0035),
+        fill=(255, 106, 0),
+    )
+
+    shown = list(cards)[:4]
+    count = len(shown)
+    margin = int(canvas * 0.045)
+    inner = canvas - margin * 2
+    circle_d = int(min(canvas * 0.19, inner // max(1, count) * 0.72))
+    cell_w = inner // count
+    circle_top = max(y + int(canvas * 0.06), int(canvas * 0.30))
+    num_font = _font(int(canvas * 0.022), bold=True)
+
+    for index, (content, label) in enumerate(shown):
+        cx = margin + index * cell_w + cell_w // 2
+        cy = circle_top + circle_d // 2
+        try:
+            piece = Image.open(BytesIO(content)).convert("RGB")
+            scale_c = circle_d / min(piece.size)
+            piece = piece.resize(
+                (max(circle_d, int(piece.width * scale_c)),
+                 max(circle_d, int(piece.height * scale_c))),
+                Image.LANCZOS,
+            )
+            left_c = (piece.width - circle_d) // 2
+            top_c = (piece.height - circle_d) // 2
+            tile = piece.crop((left_c, top_c, left_c + circle_d, top_c + circle_d))
+            mask = Image.new("L", (circle_d, circle_d), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, circle_d, circle_d], fill=255)
+            image.paste(tile, (cx - circle_d // 2, circle_top), mask)
+        except Exception:  # noqa: BLE001
+            pass
+        draw.ellipse(
+            [cx - circle_d // 2 - 4, circle_top - 4,
+             cx + circle_d // 2 + 4, circle_top + circle_d + 4],
+            outline=(255, 106, 0),
+            width=5,
+        )
+        badge = int(canvas * 0.038)
+        draw.ellipse(
+            [cx - circle_d // 2 - 4, circle_top - 4,
+             cx - circle_d // 2 - 4 + badge, circle_top - 4 + badge],
+            fill=(255, 106, 0),
+        )
+        draw.text(
+            (cx - circle_d // 2 - 4 + badge / 2, circle_top - 4 + badge / 2),
+            str(index + 1),
+            font=num_font,
+            fill=(255, 255, 255),
+            anchor="mm",
+        )
+        text, text_font = _fit_label_to_cell(
+            draw,
+            enrich_piece_label(str(label or f"Piece {index + 1}"), copy.bullets or []),
+            base_size=int(canvas * 0.02),
+            max_width=int(cell_w * 0.88),
+            min_size=int(canvas * 0.013),
+        )
+        draw.text(
+            (cx, circle_top + circle_d + int(canvas * 0.03)),
+            text,
+            font=text_font if text_font is not None else num_font,
+            fill=(40, 42, 48),
+            anchor="mt",
+        )
+        if index < count - 1:
+            ax = cx + circle_d // 2 + int(canvas * 0.012)
+            bx = margin + (index + 1) * cell_w + cell_w // 2 - circle_d // 2 - int(canvas * 0.012)
+            mid_y = cy
+            chev = int(canvas * 0.016)
+            draw.line([(ax, mid_y), (bx, mid_y)], fill=(196, 188, 176), width=6)
+            draw.line(
+                [(bx - chev, mid_y - chev), (bx, mid_y), (bx - chev, mid_y + chev)],
+                fill=(255, 106, 0),
+                width=8,
+            )
+
+    tagline = str(copy.subline or "").strip() or "EVERY PIECE DOES ITS JOB"
+    draw.rectangle([0, canvas - int(canvas * 0.075), canvas, canvas], fill=(255, 106, 0))
+    tag_text, tag_font = _fit_label_to_cell(
+        draw,
+        tagline.upper(),
+        base_size=int(canvas * 0.019),
+        max_width=int(canvas * 0.9),
+        min_size=int(canvas * 0.013),
+    )
+    draw.text(
+        (canvas // 2, canvas - int(canvas * 0.0375)),
+        tag_text,
+        font=tag_font if tag_font is not None else num_font,
+        fill=(255, 255, 255),
+        anchor="mm",
+    )
+
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
 def compose_callout_ring(
     hero_bytes: bytes,
     parts: list[dict],

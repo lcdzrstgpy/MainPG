@@ -31,8 +31,11 @@ type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
 type ImageTier = 'standard' | 'highest';
 type TemplateKey =
+  | 'set_family'
   | 'set_lineup'
   | 'set_cards'
+  | 'set_value'
+  | 'set_flow'
   | 'infographic_hero'
   | 'infographic_details'
   | 'headline_hero'
@@ -47,17 +50,19 @@ const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }>
   { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号（对标样图）' },
 ];
 
-// 套装专属版式：件清单引线与件件一卡依赖本地合成 hero 的件数据，只在套装模式提供。
+// 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；
+// 依赖本地合成 hero 的件数据，只在套装模式提供。
 const SET_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
-  { key: 'set_lineup', label: '套装清单', hint: '全家福 + 编号引线 + 件名清单（对标 What\'s In The Box）' },
-  { key: 'set_cards', label: '件件一卡', hint: '每件一张卡：真实抠图 + 件名 + 编号' },
-  { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 套装主视觉' },
-  { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
+  { key: 'set_family', label: '全家福', hint: '所有件 + 主件主导 + N-PIECE SET 角标（里面有什么）' },
+  { key: 'set_lineup', label: '套装清单', hint: 'What\'s in the box：编号引线 + 件名（具体都有啥）' },
+  { key: 'set_cards', label: '件件一卡', hint: '每件一格：抠图 + 件名 + 卖点（每件干什么）' },
+  { key: 'set_value', label: '组合价值', hint: '一单配齐 vs 东拼西凑对比（为什么一起买）' },
+  { key: 'set_flow', label: '协同流程', hint: '件件各司其职的步骤带（怎么配合用）' },
 ];
 
 const TEMPLATE_KEYS = new Set<string>([...SINGLE_TEMPLATES, ...SET_TEMPLATES].map((item) => item.key));
 const DEFAULT_TEMPLATES: TemplateKey[] = ['infographic_hero', 'infographic_details'];
-const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_lineup', 'set_cards', 'headline_hero', 'infographic_hero'];
+const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_family', 'set_lineup', 'set_cards', 'set_value'];
 
 function templatesForMode(mode?: 'single' | 'set'): Array<{ key: TemplateKey; label: string; hint: string }> {
   return mode === 'set' ? SET_TEMPLATES : SINGLE_TEMPLATES;
@@ -419,17 +424,28 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const toggleTemplate = (key: TemplateKey) => {
+    // 清掉不属于当前模式的残留版式（热更/切模式后可能悄悄占着名额），
+    // 超限时给出提示而不是静默不响应。
+    const allowed = new Set<string>(templatesForMode(mode).map((item) => item.key));
+    const templates = activeScheme.templates.filter((item) => allowed.has(item));
+    if (!templates.includes(key) && templates.length >= 4) {
+      setNotice('最多选 4 个版式：先取消一个再选');
+      return;
+    }
+    setNotice('');
     updateActiveScheme((scheme) => {
-      if (scheme.templates.includes(key)) {
-        return { ...scheme, templates: scheme.templates.filter((item) => item !== key) };
-      }
-      if (scheme.templates.length >= 4) return scheme;
-      return { ...scheme, templates: [...scheme.templates, key] };
+      const cleaned = scheme.templates.filter((item) => allowed.has(item));
+      return cleaned.includes(key)
+        ? { ...scheme, templates: cleaned.filter((item) => item !== key) }
+        : { ...scheme, templates: [...cleaned, key] };
     });
   };
 
   const addScheme = () => {
-    if (schemes.length >= MAX_SCHEMES) return;
+    if (schemes.length >= MAX_SCHEMES) {
+      setNotice(`最多 ${MAX_SCHEMES} 个方案，先删一个再新增`);
+      return;
+    }
     const key = SCHEME_KEYS[schemes.length];
     setSchemes((current) => [...current, defaultScheme(key, mode)]);
     setActiveKey(key);

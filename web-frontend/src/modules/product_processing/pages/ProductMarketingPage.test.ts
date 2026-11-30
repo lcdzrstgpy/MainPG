@@ -65,11 +65,17 @@ test("精选版式收敛到 5 个（同构/重复版式已下架，形态各不�
   assert.ok(task.includes("['infographic_hero', 'infographic_details', 'headline_hero']"));
 });
 
-test("套装专属版式只在套装模式提供（清单引线 / 件件一卡）", () => {
+test("套装专属版式只在套装模式提供（5 个各司其职）", () => {
   const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
   assert.match(page, /const SET_TEMPLATES/);
-  assert.match(page, /'set_lineup'/);
-  assert.match(page, /'set_cards'/);
+  // 套装买家的 5 个问题各一个版式：全家福/清单/件卡/组合价值/协同流程
+  for (const key of ["set_family", "set_lineup", "set_cards", "set_value", "set_flow"]) {
+    assert.ok(page.includes(`'${key}'`), `${key} 应在套装清单`);
+  }
+  // 套装清单不再混单件版式（大字卖点/卖点场景已撤下）
+  const setBlock = page.slice(page.indexOf("const SET_TEMPLATES"), page.indexOf("const TEMPLATE_KEYS"));
+  assert.ok(!setBlock.includes("'headline_hero'"));
+  assert.ok(!setBlock.includes("'infographic_hero'"));
   // 选卡按 mode 分流；保存的方案按当前模式过滤（套装版式不漏进单件）
   assert.match(page, /templatesForMode\(mode\)\.map/);
   assert.match(page, /sanitizeScheme\(item, SCHEME_KEYS\[index\], mode\)/);

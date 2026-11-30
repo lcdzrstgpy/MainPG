@@ -24,6 +24,8 @@ from .premium_composer import (
     compose_feature_strip,
     compose_marketing_image,
     compose_set_cards,
+    compose_set_flow,
+    compose_set_value,
     enrich_piece_label,
 )
 from .detail_specs import (
@@ -85,10 +87,14 @@ PLANS: dict[str, BlockPlan] = {
     # A+ 信息图：图 A 卖点+利益点+2×2 场景卡；图 B 细节清单+编号引线+尺寸。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=4, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=5, label="信息图·细节标注"),
-    # 套装专属版式：全家福编号引线（件清单）+ 件件一卡。依赖本地合成 hero 的
-    # 件数据；服务层在合成失败时会降级成对应的单件孪生版式。
+    # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
+    # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
+    # 会降级成对应的单件孪生版式。
+    "set_family": BlockPlan("set_family", hero=True, details=0, label="全家福"),
     "set_lineup": BlockPlan("set_lineup", hero=True, details=8, label="套装清单"),
     "set_cards": BlockPlan("set_cards", hero=False, details=8, label="件件一卡"),
+    "set_value": BlockPlan("set_value", hero=True, details=8, label="组合价值"),
+    "set_flow": BlockPlan("set_flow", hero=False, details=8, label="协同流程"),
     # 白底主图：不叠任何文字，生成后本地抠图 → 纯白 1:1，兼作尺寸画布底图。
     "white_main": BlockPlan("white_main", hero=True, details=0, label="白底主图", candidates=1),
 }
@@ -288,6 +294,9 @@ def compose(
     details: list[tuple[bytes, str]] = list(blocks.get("details") or [])
     detail_source = str(blocks.get("detail_source") or "")
     category_id = str(blocks.get("category_id") or "")
+    # 件数角标（如 3-PIECE SET）：全家福与套装清单右上角，缩略图下件数一眼可辨。
+    set_count = int(blocks.get("set_count") or 0)
+    badge = f"{set_count}-PIECE SET" if set_count > 1 else ""
 
     if plan.template in {"infographic_hero", "infographic_details"}:
         # 信息图是独立的多区块版式，不参与 S1-S4 骨架与「细节缺坐标就跳过」的规则。
@@ -331,6 +340,7 @@ def compose(
             category_id=category_id,
             engine_notes=engine_notes,
             style_template=style_template,
+            badge=badge,
         )
 
     if plan.template == "set_cards":
@@ -342,6 +352,28 @@ def compose(
             return None
         if engine_notes is not None:
             engine_notes.append("set_cards:pil")
+        return rendered
+
+    if plan.template == "set_value":
+        if not hero or not details:
+            return None
+        try:
+            rendered = compose_set_value(hero, details, copy, set_count)
+        except Exception:  # noqa: BLE001 - 排版问题不能阻断整批出图
+            return None
+        if engine_notes is not None:
+            engine_notes.append("set_value:pil")
+        return rendered
+
+    if plan.template == "set_flow":
+        if not details:
+            return None
+        try:
+            rendered = compose_set_flow(details, copy)
+        except Exception:  # noqa: BLE001 - 排版问题不能阻断整批出图
+            return None
+        if engine_notes is not None:
+            engine_notes.append("set_flow:pil")
         return rendered
 
     if plan.details and detail_source == "label" and not skeleton:
@@ -365,6 +397,7 @@ def compose(
             category_id=category_id,
             contain=contain,
             style_template=style_template,
+            badge=badge if plan.template == "set_family" else "",
         )
         if rendered:
             if engine_notes is not None:
@@ -475,6 +508,7 @@ def _compose_infographic(
     category_id: str = "",
     engine_notes: list[str] | None = None,
     style_template: str = "auto",
+    badge: str = "",
 ) -> bytes:
     """信息图（A+ 风格）渲染；浏览器不可用时降级 PIL 版式，不让整张不出。"""
 
@@ -499,6 +533,7 @@ def _compose_infographic(
             callout_parts=callout_parts,
             category_id=category_id,
             style_template=style_template,
+            badge=badge,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""
@@ -533,6 +568,7 @@ def _compose_skeleton_html(
     category_id: str = "",
     contain: bool = False,
     style_template: str = "auto",
+    badge: str = "",
 ) -> bytes:
     """HTML/CSS 版多结构骨架；任何失败返回空 bytes 让调用方回退 PIL。"""
     try:
@@ -551,6 +587,7 @@ def _compose_skeleton_html(
             category_id=category_id,
             contain=contain,
             style_template=style_template,
+            badge=badge,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题绝不能阻断出图
         return b""
