@@ -1813,6 +1813,17 @@ def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) ->
     # 兜底标签是中性 Detail N，不编造部位名
     assert all(str(label).startswith("Detail") for _content, label in images)
 
+    # 源图太小（360px）切出的碎图必须丢弃：糊成色块不如没有小图。
+    small_notes: list[str] = []
+    service._marketing_reference_bytes = lambda _value: _photo_bytes(360)
+    small_images = service._marketing_detail_images(
+        ["https://img.example/a.jpg"],
+        reference_bytes=_photo_bytes(360),
+        ai_notes=small_notes,
+    )
+    assert small_images == [], "小于最小边的糊图不得充数"
+    assert "marketing:detail:none" in small_notes
+
 
 def test_set_mode_degrades_to_single_when_vision_says_one(monkeypatch) -> None:
     """套装入口跑单件商品：视觉数出 1 件必须降级为单件，绝不硬合成套装 hero。

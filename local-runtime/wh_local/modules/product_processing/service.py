@@ -232,6 +232,11 @@ _DETAIL_COLOR_MAX_DISTANCE = 118.0
 # （黄柄画成红柄），直接回退原图裁切；光影明暗差异（约 50-90）不受影响。
 _DETAIL_STYLE_MAX_DISTANCE = 150.0
 
+# 兜底细节切段的最小边（像素）：源图本身太小（如 360px 缩略图）时切出的
+# 局部只有几十像素，拼进 1600 画布会糊成色块——宁可不放这张小图。
+# 阈值不能太高：800px 源图沿长轴切 3 段后短边约 160-190，这些是可用图。
+_DETAIL_FALLBACK_MIN_EDGE = 150
+
 # 「底部图片卡带」型版式（hero + 2×2/1×4 图片小卡）：同批最多保留 1 个，
 # 否则 4 张轮播图全是「上图下卡」，看起来像同一张图的 4 个版本。
 _CARD_GRID_TEMPLATES = ("feature_cards", "infographic_hero")
@@ -5127,6 +5132,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 中性「Detail N」，不编造部位名。
         if not images and reference_bytes:
             try:
+                from io import BytesIO  # noqa: PLC0415
+
+                from PIL import Image  # noqa: PLC0415
+
                 from .domain.detail_specs import fallback_detail_specs  # noqa: PLC0415
 
                 bbox = _product_bbox_ratios(reference_bytes)
@@ -5136,10 +5145,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if not spec.crop:
                         continue
                     cropped = crop_reference_bytes(reference_bytes, spec.crop)
-                    if cropped and detail_crop_usable(cropped):
-                        images.append(
-                            (lift_detail_exposure(cropped), spec.display_label)
-                        )
+                    if not cropped or not detail_crop_usable(cropped):
+                        continue
+                    # 源图太小时切出来的碎图拼进 1600 画布会糊成色块（实测 360px
+                    # 源图切出 84×120）：宁可少一张，不放糊图。
+                    try:
+                        with Image.open(BytesIO(cropped)) as opened:
+                            if min(opened.size) < _DETAIL_FALLBACK_MIN_EDGE:
+                                continue
+                    except Exception:  # noqa: BLE001 - 读尺寸失败按可用处理
+                        pass
+                    images.append(
+                        (lift_detail_exposure(cropped), spec.display_label)
+                    )
                 if images and ai_notes is not None:
                     ai_notes.append(f"marketing:detail:fallback-crop:{len(images)}")
             except Exception:  # noqa: BLE001 - 兜底失败就是没有小图，不阻断出图
