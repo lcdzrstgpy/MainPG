@@ -2348,7 +2348,7 @@ def test_set_value_and_flow_composers_render() -> None:
         skeleton="S1",
     )
     assert out and out[:2] == b"\xff\xd8"
-    assert notes[-1] == "set_value:pil"
+    assert notes[-1].startswith("set_value:"), notes[-1]
 
 
 def test_set_badges_and_scene_anchor_hierarchy() -> None:
@@ -2389,6 +2389,32 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "visual hierarchy" in prompt
     assert "gently staggered" in prompt
     assert "tidy clusters" in build_set_scene_prompt(7)
+
+    # 打样组件（信息图同款语言）：全家福海报与组合价值对比
+    from wh_local.modules.product_processing.domain.infographic_composer import (
+        _set_family_html,
+        _set_value_html,
+    )
+
+    family = _set_family_html(
+        hero=_photo_bytes(400),
+        copy=MarketingCopy(headline="THE COMPLETE SET", subline=""),
+        category_id="hand_tools",
+        size=1600,
+        badge="3-PIECE SET",
+    )
+    assert "THE COMPLETE SET" in family and "3-PIECE SET" in family
+    value = _set_value_html(
+        hero=_photo_bytes(400),
+        details=[(_photo_bytes(120), "Piece 1")],
+        copy=MarketingCopy(headline="WHY BUY THE SET", subline="One order"),
+        category_id="hand_tools",
+        size=1600,
+        set_count=3,
+    )
+    assert "BUY SEPARATELY" in value
+    assert "ONE COMPLETE SET" in value
+    assert "All 3 pieces included" in value
 
 
 def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:

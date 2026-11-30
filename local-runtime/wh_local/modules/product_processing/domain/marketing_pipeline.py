@@ -317,6 +317,32 @@ def compose(
             style_template=style_template,
         )
 
+    if plan.template == "set_family" and hero:
+        # 全家福海报：新 HTML 组件（米白/衬线斜体/品类强调色，信息克制）优先；
+        # 浏览器不可用回退 S3 骨架海报（继续往下走骨架分支）。
+        from .premium_composer import filter_copy  # noqa: PLC0415
+
+        safe = MarketingCopy(
+            headline=filter_copy(copy.headline),
+            subline=filter_copy(copy.subline),
+        )
+        try:
+            from .infographic_composer import render_set_family  # noqa: PLC0415
+
+            rendered = render_set_family(
+                hero=hero,
+                copy=safe,
+                category_id=category_id,
+                style_template=style_template,
+                badge=badge,
+            )
+        except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
+            rendered = b""
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append("set_family:html")
+            return rendered
+
     if plan.template == "set_lineup":
         # 套装清单 = A+ 风格「件清单 + 全家福编号引线」；件坐标来自本地合成
         # 的抠图变换映射，引线绝对准。渲染复用信息图细节标注的版式引擎。
@@ -357,6 +383,29 @@ def compose(
     if plan.template == "set_value":
         if not hero or not details:
             return None
+        from .premium_composer import filter_copy  # noqa: PLC0415
+
+        safe = MarketingCopy(
+            headline=filter_copy(copy.headline),
+            subline=filter_copy(copy.subline),
+        )
+        try:
+            from .infographic_composer import render_set_value  # noqa: PLC0415
+
+            rendered = render_set_value(
+                hero=hero,
+                details=details,
+                copy=safe,
+                category_id=category_id,
+                set_count=set_count,
+                style_template=style_template,
+            )
+        except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
+            rendered = b""
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append("set_value:html")
+            return rendered
         try:
             rendered = compose_set_value(hero, details, copy, set_count)
         except Exception:  # noqa: BLE001 - 排版问题不能阻断整批出图

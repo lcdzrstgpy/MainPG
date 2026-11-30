@@ -573,6 +573,254 @@ def build_infographic_html(
     raise ValueError(f"未知信息图版式: {kind}")
 
 
+def _set_family_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+    badge: str = "",
+) -> str:
+    """全家福海报（对标 Premium Full Image + 真实 listing 白/浅底结构）。
+
+    信息克制（官方指南：图讲故事、字要少）：1 个大标题 + ≤4 个短词 + 1 个角标，
+    无正文、无副标题。米白底 + 衬线斜体标题 + 品类强调色 = 与信息图同款语言。
+    """
+    from .html_composer import _badge_pill, _promo_palette, font_pair  # noqa: PLC0415
+    from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
+
+    palette = _promo_palette(category_id, hero)
+    accent = palette["accent"]
+    accent_light = palette["light"]
+    head_font, body_font = font_pair(category_id)
+    style = resolve_style_template(style_template, category_id)
+    bright = style_is_bright(style)
+    page = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#0c0e12")
+    ink = "#1c1e22" if bright else "#f6f3ee"
+    sub_ink = "rgba(31,35,40,.60)" if bright else "rgba(246,243,238,.62)"
+    kicker_ink = accent if bright else accent_light
+    headline = _escape(str(getattr(copy, "headline", "") or "").replace("\n", "<br>"))
+    words = [
+        _escape(str(item).strip())
+        for item in (getattr(copy, "bullets", None) or [])
+        if str(item or "").strip()
+    ][:4]
+    chips = " · ".join(words)
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.30)",
+    )
+    kicker = _escape(str(badge or "").strip()) or "COMPLETE SET"
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:{ink}}}
+.hero-wrap{{position:absolute;left:8%;right:8%;top:20.5%;bottom:13%;
+  display:flex;align-items:center;justify-content:center}}
+.hero-wrap img{{max-width:100%;max-height:100%;object-fit:contain;
+  filter:drop-shadow(0 {size * 0.02:.0f}px {size * 0.045:.0f}px rgba(60,48,32,.22))}}
+.kicker{{position:absolute;left:4.5%;top:4.2%;font-family:{body_font};
+  font-size:{size * 0.016:.0f}px;letter-spacing:{size * 0.005:.0f}px;
+  font-weight:700;color:{kicker_ink};text-transform:uppercase}}
+.dtitle{{position:absolute;left:4.5%;top:8.2%;width:74%;
+  font-size:{size * 0.056:.0f}px;line-height:.98;font-style:italic;
+  letter-spacing:-1px;text-transform:uppercase}}
+.dtitle span{{color:{accent}}}
+.chips{{position:absolute;left:0;right:0;bottom:5.2%;text-align:center;
+  font-family:{body_font};font-size:{size * 0.018:.0f}px;letter-spacing:2px;
+  color:{sub_ink};text-transform:uppercase}}
+.rule{{position:absolute;left:42%;right:42%;bottom:11%;height:3px;
+  background:linear-gradient(90deg,{accent_light},{accent});border-radius:99px}}
+</style></head><body><div class="stage">
+{kicker and f'<div class="kicker">{kicker}</div>' or ''}
+<div class="dtitle">{headline}</div>
+<div class="hero-wrap"><img src="{_data_url(hero)}" alt=""></div>
+{badge_html}
+{f'<div class="rule"></div><div class="chips">{chips}</div>' if chips else ''}
+</div></body></html>"""
+
+
+def _set_value_html(
+    *,
+    hero: bytes,
+    details: Sequence[tuple[bytes, str]],
+    copy: Any,
+    category_id: str,
+    size: int,
+    set_count: int = 0,
+    style_template: str = "auto",
+) -> str:
+    """组合价值对比（对标 Premium Dual Images / 官方 bundle 对比模块）。
+
+    左「东拼西凑」（灰卡+散件+✗清单）vs 右「一单配齐」（白卡+全家福+✓清单）；
+    无价格、无正文，短句全部 ≤4 词。
+    """
+    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
+
+    palette = _promo_palette(category_id, hero)
+    accent = palette["accent"]
+    accent_light = palette["light"]
+    head_font, body_font = font_pair(category_id)
+    style = resolve_style_template(style_template, category_id)
+    bright = style_is_bright(style)
+    page = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#0c0e12")
+    ink = "#1c1e22" if bright else "#f6f3ee"
+    headline = _escape(str(getattr(copy, "headline", "") or "").replace("\n", "<br>"))
+    subline = _escape(str(getattr(copy, "subline", "") or "").strip())
+    count = max(2, int(set_count or 0) or 2)
+    scatter = "".join(
+        f'<img src="{_data_url(content)}" style="width:{size * 0.105:.0f}px;'
+        f'height:{size * 0.105:.0f}px;object-fit:cover;border-radius:{size * 0.012:.0f}px;'
+        f'opacity:.55;transform:rotate({(-7 + index * 5)}deg);'
+        f'box-shadow:0 {size * 0.006:.0f}px {size * 0.014:.0f}px rgba(60,48,32,.18)">'
+        for index, (content, _label) in enumerate(list(details)[:4])
+    )
+    cross_items = "".join(
+        f'<div style="display:flex;align-items:center;gap:{size * 0.012:.0f}px;'
+        f'margin-top:{size * 0.016:.0f}px">'
+        f'<span style="width:{size * 0.028:.0f}px;height:{size * 0.028:.0f}px;'
+        f'border-radius:50%;background:#b06a62;color:#fff;display:flex;'
+        f'align-items:center;justify-content:center;font-size:{size * 0.018:.0f}px">✕</span>'
+        f'<b style="font-family:{body_font};font-size:{size * 0.019:.0f}px;'
+        f'color:rgba(31,35,40,.62);text-transform:uppercase;letter-spacing:1px">{text}</b></div>'
+        for text in ("Separate orders", "Separate shipments", "No guaranteed match")
+    )
+    check_items = "".join(
+        f'<div style="display:flex;align-items:center;gap:{size * 0.012:.0f}px;'
+        f'margin-top:{size * 0.016:.0f}px">'
+        f'<span style="width:{size * 0.028:.0f}px;height:{size * 0.028:.0f}px;'
+        f'border-radius:50%;background:#2e8c58;color:#fff;display:flex;'
+        f'align-items:center;justify-content:center;font-size:{size * 0.018:.0f}px">✓</span>'
+        f'<b style="font-family:{body_font};font-size:{size * 0.019:.0f}px;'
+        f'color:#1c1e22;text-transform:uppercase;letter-spacing:1px">{text}</b></div>'
+        for text in (
+            f"All {count} pieces included",
+            "Matched to work together",
+            "One order, ready to go",
+        )
+    )
+    tagline = subline.upper() or "COMPLETE SET IN ONE ORDER"
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:{ink}}}
+.dtitle{{position:absolute;left:4.5%;top:5%;width:91%;
+  font-size:{size * 0.048:.0f}px;line-height:1;font-style:italic;
+  letter-spacing:-1px;text-transform:uppercase}}
+.dtitle span{{color:{accent}}}
+.panel{{position:absolute;top:20.5%;height:66%;border-radius:{size * 0.016:.0f}px;
+  overflow:hidden}}
+.panel-head{{font-family:{body_font};font-size:{size * 0.019:.0f}px;font-weight:800;
+  letter-spacing:3px;text-transform:uppercase}}
+.tag{{position:absolute;left:0;right:0;bottom:0;height:{size * 0.075:.0f}px;
+  background:linear-gradient(90deg,{accent_light},{accent});color:#fff;
+  display:flex;align-items:center;justify-content:center;
+  font-family:{body_font};font-size:{size * 0.019:.0f}px;font-weight:800;
+  letter-spacing:3px;text-transform:uppercase}}
+</style></head><body><div class="stage">
+<div class="dtitle">{headline}</div>
+<div class="panel" style="left:4.5%;width:43.5%;background:#ece7dd;
+  border:2px solid rgba(31,35,40,.10)">
+  <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
+    color:rgba(31,35,40,.55)">BUY SEPARATELY</div>
+  <div style="margin:{size * 0.03:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.155:.0f}px;
+    display:flex;align-items:center;gap:{size * 0.012:.0f}px">{scatter}</div>
+  <div style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0">{cross_items}</div>
+</div>
+<div class="panel" style="right:4.5%;width:43.5%;background:#ffffff;
+  border:3px solid {accent}">
+  <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
+    color:{accent}">ONE COMPLETE SET</div>
+  <div style="margin:{size * 0.02:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.30:.0f}px;
+    display:flex;align-items:center;justify-content:center">
+    <img src="{_data_url(hero)}" style="max-width:100%;max-height:100%;object-fit:contain">
+  </div>
+  <div style="margin:{size * 0.018:.0f}px {size * 0.026:.0f}px 0">{check_items}</div>
+</div>
+<div class="tag">{tagline}</div>
+</div></body></html>"""
+
+
+def render_set_family(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+    badge: str = "",
+) -> bytes:
+    """渲染全家福海报；浏览器不可用时抛异常，由调用方降级。"""
+    from .html_composer import (  # noqa: PLC0415
+        _downscale_jpeg,
+        html_layout_enabled,
+        render_html,
+    )
+
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    if not hero:
+        raise ValueError("family poster needs a hero image")
+    factor = max(1, int(round(float(scale or 1.0))))
+    document = _set_family_html(
+        hero=hero,
+        copy=copy,
+        category_id=category_id,
+        size=int(size),
+        style_template=style_template,
+        badge=badge,
+    )
+    content = render_html(document, width=int(size), height=int(size), scale=factor)
+    if factor > 1:
+        content = _downscale_jpeg(content, int(size))
+    return content
+
+
+def render_set_value(
+    *,
+    hero: bytes,
+    details: Sequence[tuple[bytes, str]],
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    set_count: int = 0,
+    style_template: str = "auto",
+) -> bytes:
+    """渲染组合价值对比图；浏览器不可用时抛异常，由调用方降级。"""
+    from .html_composer import (  # noqa: PLC0415
+        _downscale_jpeg,
+        html_layout_enabled,
+        render_html,
+    )
+
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    if not hero:
+        raise ValueError("value compare needs a hero image")
+    factor = max(1, int(round(float(scale or 1.0))))
+    document = _set_value_html(
+        hero=hero,
+        details=details,
+        copy=copy,
+        category_id=category_id,
+        size=int(size),
+        set_count=set_count,
+        style_template=style_template,
+    )
+    content = render_html(document, width=int(size), height=int(size), scale=factor)
+    if factor > 1:
+        content = _downscale_jpeg(content, int(size))
+    return content
+
+
 def render_infographic(
     kind: str,
     *,
