@@ -49,6 +49,8 @@ _LAYOUT_HINTS = {
     "feature_cards": "hero photo with four close-up cards; bullets name the key parts",
     "feature_strip": "hero photo with four round detail thumbnails; bullets name the parts",
     "callout_ring": "annotated hero photo; bullets name the annotatable parts",
+    "set_lineup": "set inventory sheet: family photo with numbered pieces and a piece-name list; bullets name the pieces or set benefits",
+    "set_cards": "one card per piece of the set with its name; bullets name the pieces",
     "white_main": "no copy is rendered; only a plain white-background product portrait",
 }
 
@@ -138,6 +140,10 @@ def build_copy_set_messages(
         facts += (
             f"\nSet size: {count} pieces. One of the headlines or sublines must make it "
             f"clear this is a {count}-piece set."
+            "\nVary the angle across copies: some sell the complete set (the value of "
+            "owning everything at once), some spotlight individual pieces and what each "
+            "one does, some show the pieces working together. Never repeat the same "
+            "angle twice."
         )
     pieces = _set_piece_names(set_pieces)
     if count > 1 and pieces:
@@ -145,7 +151,9 @@ def build_copy_set_messages(
             f"\nSet pieces (from the product photos): {', '.join(pieces)}. "
             "Use these exact piece names as the first bullets (one bullet per piece, "
             "never invent pieces that are not listed here), then use any remaining "
-            "bullets for benefits."
+            "bullets for benefits. When a piece has an obvious benefit, prefer writing "
+            "its bullet as '<benefit word> <PieceName>' (e.g. 'Sharp Jaws') — still 1 "
+            "to 3 words; otherwise use the bare piece name."
         )
     bullets = max(2, min(6, int(bullet_count or 6)))
     return [

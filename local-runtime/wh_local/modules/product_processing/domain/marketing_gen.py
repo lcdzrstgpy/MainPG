@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import base64
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 CANDIDATE_COUNT = 3
 
@@ -961,11 +961,21 @@ _SET_COUNT_SYSTEM = "You count the separate tools in a product listing image."
 _SET_COUNT_USER = """Count the separate tools/pieces shown in these product photos.
 Ignore text, hands and props. A single product = 1. A set of three pliers = 3.
 If the pieces are distinguishable, also name each piece with a short English label
-(2-4 words, no brand names, no invented parts).
-Return ONLY JSON: {"count": <integer 1-8>, "pieces": ["<short English piece name>", ...]}"""
+(2-4 words, no brand names, no invented parts) and give the centre of each piece.
+{listing_line}
+Return ONLY JSON: {{"count": <integer 1-8>, "pieces": [{{"name": "<short English piece name>", "x": <0-1000>, "y": <0-1000>}}, ...]}}
+x and y are the piece centre on the first photo, normalised 0-1000 from its top-left."""
+
+_LISTING_NAMES_LINE = (
+    "The listing text names these pieces: {names}. When they match what you see, use "
+    "these EXACT names (one per piece); count the pieces independently of the list and "
+    "never invent pieces to fill it."
+)
 
 
-def build_set_count_messages(image_data_urls: str | list[str]) -> list[dict[str, Any]]:
+def build_set_count_messages(
+    image_data_urls: str | list[str], listing_names: Sequence[str] = ()
+) -> list[dict[str, Any]]:
     """数件数消息。支持多张参考图：套件的不同件可能分散在不同角度的图里，
     单看一张容易数少；多喂几张（最多 3 张）由视觉综合判断。
 
@@ -975,19 +985,29 @@ def build_set_count_messages(image_data_urls: str | list[str]) -> list[dict[str,
         if isinstance(image_data_urls, str)
         else [str(url or "") for url in (image_data_urls or []) if str(url or "").strip()]
     )
+    names = [
+        str(item or "").strip()[:40]
+        for item in (listing_names or ())
+        if str(item or "").strip() and str(item).strip().isascii()
+    ]
+    listing_line = ""
+    if 2 <= len(names) <= 8:
+        listing_line = _LISTING_NAMES_LINE.format(names=", ".join(names))
     content: list[dict[str, Any]] = [
         {"type": "image_url", "image_url": {"url": url}} for url in urls[:3]
     ]
-    content.append({"type": "text", "text": _SET_COUNT_USER})
+    content.append({"type": "text", "text": _SET_COUNT_USER.format(listing_line=listing_line)})
     return [
         {"role": "system", "content": _SET_COUNT_SYSTEM},
         {"role": "user", "content": content},
     ]
 
 
-def parse_set_count_details(text: str) -> tuple[int, list[str]]:
-    """解析套件件数与各件英文名；非法件数返回 1。
+def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
+    """解析套件件数与各件信息；非法件数返回 1。
 
+    每件返回 ``{"name": str, "x": float|None, "y": float|None}``（坐标 0-1000，
+    是各件在主图上的中心，供套装清单版式画编号引线）。兼容旧格式的纯名字列表。
     件名只收 ASCII 短词（会作为短词画进图里，中文必废）；只有件名数量与件数
     一致时才采用——数量对不上说明视觉没数准，宁可按件数出图、不点名。
     """
@@ -1008,15 +1028,25 @@ def parse_set_count_details(text: str) -> tuple[int, list[str]]:
     except (TypeError, ValueError):
         return 1, []
     raw_pieces = data.get("pieces")
-    pieces: list[str] = []
+    pieces: list[dict] = []
+    seen_names: list[str] = []
     if isinstance(raw_pieces, list):
         for item in raw_pieces:
-            label = str(item or "").strip()
-            if not label or not label.isascii():
+            if isinstance(item, dict):
+                label = str(item.get("name") or "").strip()
+                raw_x, raw_y = item.get("x"), item.get("y")
+            else:
+                label = str(item or "").strip()
+                raw_x = raw_y = None
+            if not label or not label.isascii() or label in seen_names:
                 continue
-            if label in pieces:
-                continue
-            pieces.append(label[:40])
+            try:
+                x = max(0.0, min(1000.0, float(raw_x)))
+                y = max(0.0, min(1000.0, float(raw_y)))
+            except (TypeError, ValueError):
+                x = y = None
+            seen_names.append(label[:40])
+            pieces.append({"name": label[:40], "x": x, "y": y})
     if count > 1 and len(pieces) != count:
         pieces = []
     return count, (pieces if count > 1 else [])
@@ -1025,3 +1055,25 @@ def parse_set_count_details(text: str) -> tuple[int, list[str]]:
 def parse_set_count_response(text: str) -> int:
     """解析套件件数；非法返回 1（按单件处理）。"""
     return parse_set_count_details(text)[0]
+
+
+def build_set_scene_prompt(set_count: int, pieces: Sequence[str] = ()) -> str:
+    """套装全家福「场景化升级」提示词：以本地合成图为参考重绘成真实影棚照。
+
+    硬约束是件数与各件的形状/颜色/相对摆位不得变——升级只为去掉本地合成的
+    拼贴感，绝不能增删/合并/改造任何一件。``pieces`` 是各件英文名：点名比泛泛
+    说「N 件」更防漏件/并件。
+    """
+    count = max(2, int(set_count or 2))
+    names = [str(item or "").strip() for item in (pieces or ()) if str(item or "").strip()]
+    named = ""
+    if len(names) == count:
+        named = f" ({', '.join(names[:8])})"
+    return (
+        f"Recreate the product set from the reference image as a premium studio photograph. "
+        f"Keep EXACTLY {count} separate pieces{named}: same pieces, same colours, same "
+        "relative arrangement and sizes as the reference. Do NOT add, omit, merge, "
+        "restyle or redraw any piece. Clean seamless soft backdrop, professional studio "
+        "lighting, gentle natural shadows, photorealistic. The whole group centred with "
+        "generous even empty margins on all four sides. No text, no props, no watermark."
+    )

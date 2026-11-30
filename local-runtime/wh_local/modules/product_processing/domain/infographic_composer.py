@@ -174,7 +174,7 @@ def _cards_html(
 
 def _details_html(details: Sequence[tuple[bytes, str]]) -> str:
     rows = []
-    for index, (content, label) in enumerate(details[:5]):
+    for index, (content, label) in enumerate(details[:8]):
         rows.append(
             f'<div class="drow"><div class="dthumb"><img src="{_data_url(content)}" alt=""></div>'
             f'<div class="dcopy"><b>{_escape(label)}</b></div>'
@@ -203,7 +203,7 @@ def _callout_svg(
     dot_r = size * 0.008
     num_r = size * 0.021
     entries: list[tuple[int, float, float]] = []
-    for index, part in enumerate(list(parts)[:5]):
+    for index, part in enumerate(list(parts)[:8]):
         try:
             x = float(part.get("x")) / 1000.0
             y = float(part.get("y")) / 1000.0
@@ -211,11 +211,13 @@ def _callout_svg(
             continue
         entries.append((index, offset_x + x * side, offset_y + y * side))
     # 编号按原顺序；右侧槽位按部位的实际高度排序分配，引线不会互相交叉。
+    # 槽距自适应：件多时压缩间距但不越出画布（8 件也全部有编号）。
+    slot_step = min(0.14, 0.72 / max(1, len(entries) - 1)) if len(entries) > 1 else 0.14
     slot_order = sorted(range(len(entries)), key=lambda item: entries[item][2])
     marks: list[str] = []
     for slot_index, entry_index in enumerate(slot_order):
         number, px, py = entries[entry_index]
-        slot_y = 0.16 * size + slot_index * 0.14 * size
+        slot_y = 0.16 * size + slot_index * slot_step * size
         elbow_x = label_x - num_r * 3.4
         marks.append(
             f'<path d="M{px:.1f},{py:.1f} L{elbow_x:.1f},{slot_y:.1f} L{label_x - num_r:.1f},{slot_y:.1f}" '
@@ -417,6 +419,7 @@ def _details_document(
     category_id: str,
     size: int,
     style_template: str = "auto",
+    kind: str = "infographic_details",
 ) -> str:
     from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
@@ -451,16 +454,23 @@ def _details_document(
     )
     brand_ink = "rgba(31,35,40,.45)" if bright else "rgba(255,255,255,.55)"
     rows = _details_html(details)
+    # 6 件以上用紧凑行：行高缩一圈，8 件清单也能装进左栏不溢出画布。
+    dlist_class = "dlist is-compact" if len(details) > 5 else "dlist"
     marker_svg = _callout_svg(callout_parts, size=size, accent=accent, accent_light=accent_light)
     pane_bg_html = f'<img class="bg" src="{_data_url(hero)}" alt="">'
     headline = _escape(getattr(copy, "headline", ""))
     subline = _escape(getattr(copy, "subline", ""))
+    title_html = (
+        '<div class="dtitle">IN THE <span>BOX</span></div>'
+        if kind == "set_lineup"
+        else '<div class="dtitle">PRODUCT <span>DETAILS</span></div>'
+    )
     head_html = (
-        f'<div class="dtitle">PRODUCT <span>DETAILS</span></div>'
+        f'{title_html}'
         f'<p class="dsub" data-max-height="{size * 0.075:.0f}" '
         f'data-min-height="{size * 0.013:.0f}">{subline}</p>'
         if subline
-        else '<div class="dtitle">PRODUCT <span>DETAILS</span></div>'
+        else title_html
     )
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
@@ -476,6 +486,11 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .dsub{{margin-top:{size * 0.012}px;font-family:{body_font};font-size:{size * 0.0155}px;
   line-height:1.4;color:{sub_ink}}}
 .dlist{{margin-top:{size * 0.026}px;display:flex;flex-direction:column;gap:{size * 0.016}px}}
+.dlist.is-compact{{margin-top:{size * 0.016}px;gap:{size * 0.008}px}}
+.dlist.is-compact .drow{{padding:{size * 0.008}px {size * 0.010}px;gap:{size * 0.009}px}}
+.dlist.is-compact .dthumb{{width:{size * 0.075}px;height:{size * 0.075}px;flex-basis:{size * 0.075}px}}
+.dlist.is-compact .dcopy b{{font-size:{size * 0.0135}px}}
+.dlist.is-compact .dnum{{width:{size * 0.022}px;height:{size * 0.022}px;font-size:{size * 0.0135}px}}
 .drow{{position:relative;display:flex;align-items:center;gap:{size * 0.012}px;
   padding:{size * 0.012}px {size * 0.012}px;border-radius:{size * 0.008}px;
   background:{row_bg};border:1px solid {row_border}}}
@@ -500,7 +515,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 <div class="grain"></div>
 <div class="left">
   {head_html}
-  <div class="dlist">{rows}</div>
+  <div class="{dlist_class}">{rows}</div>
 </div>
 <div class="pane">
   {pane_bg_html}
@@ -534,7 +549,7 @@ def build_infographic_html(
             size=int(size),
             style_template=style_template,
         )
-    if key == "infographic_details":
+    if key in {"infographic_details", "set_lineup"}:
         return _details_document(
             hero=hero,
             copy=copy,
@@ -543,6 +558,7 @@ def build_infographic_html(
             category_id=category_id,
             size=int(size),
             style_template=style_template,
+            kind=key,
         )
     raise ValueError(f"未知信息图版式: {kind}")
 

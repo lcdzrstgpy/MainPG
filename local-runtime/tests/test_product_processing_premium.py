@@ -2081,6 +2081,273 @@ def test_set_mode_reads_reference_bytes_when_cache_is_empty(monkeypatch) -> None
     assert "marketing:set-hero:local" in notes
 
 
+def test_compose_set_cards_adapts_to_piece_count() -> None:
+    """件件一卡：2/3/4/5 件都能铺满画布，每件有编号与件名。"""
+    from wh_local.modules.product_processing.domain.premium_composer import compose_set_cards
+
+    copy = MarketingCopy(headline="COMPLETE 5-PIECE SET", subline="", bullets=[])
+    for count in (2, 3, 4, 5):
+        cards = [(_photo_bytes(300), f"Piece {index + 1}") for index in range(count)]
+        out = compose_set_cards(cards, copy)
+        image = Image.open(BytesIO(out))
+        assert image.size == (1600, 1600)
+        assert out[:2] == b"\xff\xd8"
+    try:
+        compose_set_cards([], copy)
+    except ValueError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("空卡片必须报错")
+
+
+def test_set_lineup_reuses_infographic_engine_with_local_parts(monkeypatch) -> None:
+    """套装清单复用信息图引擎：件坐标（本地合成映射）必须传进引线渲染。"""
+    from wh_local.modules.product_processing.domain import infographic_composer
+    from wh_local.modules.product_processing.domain.marketing_pipeline import (
+        compose,
+        plan_for,
+    )
+
+    seen: dict[str, object] = {}
+
+    def fake_render(kind, **kwargs):
+        seen["kind"] = kind
+        seen["callout_parts"] = kwargs.get("callout_parts")
+        seen["details"] = kwargs.get("details")
+        return b"jpeg"
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", fake_render)
+    parts = [{"label": "Jaws", "x": 400.0, "y": 300.0}]
+    details = [(_photo_bytes(200), "Jaws")]
+    out = compose(
+        plan=plan_for("set_lineup"),
+        copy=MarketingCopy(headline="COMPLETE 3-PIECE SET", subline=""),
+        blocks={"hero": _photo_bytes(400), "details": details, "category_id": "hand_tools"},
+        callout_parts=parts,
+        skeleton="S1",
+    )
+    assert out == b"jpeg"
+    assert seen["kind"] == "set_lineup"
+    assert seen["callout_parts"] == parts
+    assert seen["details"] == details
+
+
+def test_set_lineup_title_and_eight_piece_capacity() -> None:
+    """套装清单标题差异化（IN THE BOX），8 件套引线/清单一个不丢。"""
+    from wh_local.modules.product_processing.domain.infographic_composer import (
+        _callout_svg,
+        build_infographic_html,
+    )
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        build_set_scene_prompt,
+    )
+
+    html = build_infographic_html(
+        "set_lineup",
+        hero=_photo_bytes(400),
+        copy=MarketingCopy(headline="COMPLETE 8-PIECE SET", subline="Every tool in one kit"),
+        details=[(_photo_bytes(120), f"Piece {index + 1}") for index in range(8)],
+        callout_parts=[
+            {"label": f"Piece {index + 1}", "x": 200.0 + index * 80, "y": 300.0 + index * 50}
+            for index in range(8)
+        ],
+        category_id="hand_tools",
+    )
+    assert "IN THE" in html and "BOX" in html
+    assert html.count('class="drow"') == 8
+    assert "is-compact" in html
+
+    svg = _callout_svg(
+        [
+            {"label": f"Piece {index + 1}", "x": 200.0 + index * 80, "y": 300.0 + index * 50}
+            for index in range(8)
+        ],
+        size=1600,
+        accent="#ff6a00",
+        accent_light="#ffb27a",
+    )
+    # 8 个编号全画出来，且槽位不越出画布（槽距自适应压缩）
+    import re
+
+    assert svg.count("</text>") == 8
+    slot_ys = [float(part) for part in re.findall(r'<text x="\d+\.?\d*" y="(\d+\.?\d*)"', svg)]
+    assert len(slot_ys) == 8 and max(slot_ys) < 1600
+
+    # 场景化提示词点名件名（防漏件/并件）
+    prompt = build_set_scene_prompt(3, ["Jaws", "Grip", "Blade"])
+    assert "EXACTLY 3 separate pieces (Jaws, Grip, Blade)" in prompt
+    # 件名数量与件数不符就不点名（不给模型混乱信息）
+    assert "(" not in build_set_scene_prompt(3, ["Jaws"])
+
+
+def test_marketing_set_hero_maps_piece_coords_through_compose(monkeypatch) -> None:
+    """合成保留原图摆位：件坐标经 裁剪→缩放→粘贴 变换后必须落在画布内且带抠图。"""
+    from wh_local.modules.product_processing import service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+
+    monkeypatch.setattr(
+        dimension_source_reuse,
+        "_subject_mask",
+        lambda _image, model_name=None: Image.new("L", (400, 400), 255),
+    )
+    service = object.__new__(service_module.ProductProcessingService)
+    pieces: list[dict] = []
+    hero = service._marketing_set_hero(
+        _photo_bytes(400),
+        pieces_meta=[
+            {"name": "Jaws", "x": 300.0, "y": 300.0},
+            {"name": "Grip", "x": 700.0, "y": 700.0},
+        ],
+        pieces_out=pieces,
+    )
+    assert hero
+    assert [item["name"] for item in pieces] == ["Jaws", "Grip"]
+    for item in pieces:
+        assert 0.0 <= item["x"] <= 1000.0 and 0.0 <= item["y"] <= 1000.0
+    # 件坐标在画布中心附近（源图居中粘贴），且互相分开
+    assert abs(pieces[0]["x"] - pieces[1]["x"]) >= 100
+    assert all(item["crop"] for item in pieces)
+
+
+def test_marketing_set_scene_hero_falls_back_and_rejects_bad_count(monkeypatch) -> None:
+    """双轨 hero：AI 通道任何失败都回退本地合成；件数不一致的重绘必须拒绝。"""
+    from wh_local.modules.product_processing import service as service_module
+    from wh_local.modules.product_processing.domain import marketing_gen
+
+    service = object.__new__(service_module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda data: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+
+    # 渲染层炸掉：返回空（调用方回退本地合成）
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("down")
+
+    service._marketing_render = _boom
+    assert (
+        service._marketing_set_scene_hero(
+            object(), b"hero", ["ref"], set_count=3,
+            judge=None, judge_refs=[], ai_notes=notes, pro_state={},
+        )
+        == b""
+    )
+
+    # 重绘成功但件数对不上：拒绝并留痕
+    monkeypatch.setattr(
+        marketing_gen, "generate_best", lambda **_kwargs: b"scene-jpeg"
+    )
+    service._marketing_set_count = lambda *_args, **_kwargs: 2
+    out = service._marketing_set_scene_hero(
+        object(), b"hero", ["ref"], set_count=3,
+        judge=None, judge_refs=[], ai_notes=notes, pro_state={},
+    )
+    assert out == b""
+    assert "marketing:set-hero:scene-rejected" in notes
+
+    # 件数一致：升级图生效
+    service._marketing_set_count = lambda *_args, **_kwargs: 3
+    out = service._marketing_set_scene_hero(
+        object(), b"hero", ["ref"], set_count=3,
+        judge=None, judge_refs=[], ai_notes=notes, pro_state={},
+    )
+    assert out == b"scene-jpeg"
+    assert "marketing:set-hero:scene" in notes
+
+
+def test_title_set_count_cross_checks_visual(monkeypatch) -> None:
+    """件数三方交叉：标题线索与视觉冲突时取保守值（少件优先）并留痕。"""
+    from wh_local.modules.product_processing import service as service_module
+
+    assert service_module._title_set_count("3pcs Wire Pliers Set") == 3
+    assert service_module._title_set_count("3-Piece Kitchen Knife Set") == 3
+    assert service_module._title_set_count("6 Inch Cutter") == 0
+
+    from wh_local.modules.product_processing import doubao_ark
+
+    service = object.__new__(service_module.ProductProcessingService)
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return '{"count": 5, "pieces": []}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    service._marketing_vision_data_url = lambda data: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+    count = service._marketing_set_count(
+        _photo_bytes(400), title="3pcs Pliers Set", force=True, ai_notes=notes
+    )
+    assert count == 3
+    assert any(note.startswith("marketing:set-count:conflict:visual5-title3") for note in notes)
+
+    # 交叉修正后件名数量对不上：名字整体丢弃（5 个名字不得配 3 件套）
+    class _FakeArkWithNames(_FakeArk):
+        def complete(self, *_args, **_kwargs) -> str:
+            return (
+                '{"count": 5, "pieces": [{"name": "A", "x": 100, "y": 100},'
+                ' {"name": "B", "x": 300, "y": 100}, {"name": "C", "x": 500, "y": 100},'
+                ' {"name": "D", "x": 700, "y": 100}, {"name": "E", "x": 900, "y": 100}]}'
+            )
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArkWithNames)
+    names: list[str] = []
+    meta: list[dict] = []
+    count = service._marketing_set_count(
+        _photo_bytes(400),
+        title="3pcs Pliers Set",
+        force=True,
+        pieces_out=names,
+        pieces_meta_out=meta,
+    )
+    assert count == 3
+    assert names == [] and meta == []
+
+
+def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:
+    """真件清单提取只认显式枚举、只作提示喂给数件数；件标签升级只匹配不编造。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        build_set_count_messages,
+    )
+    from wh_local.modules.product_processing.domain.premium_composer import (
+        enrich_piece_label,
+    )
+    from wh_local.modules.product_processing.service import _extract_title_piece_names
+
+    names = _extract_title_piece_names(
+        "3-Piece Pliers Set Includes: Long Nose Pliers, Diagonal Cutters, Combination Pliers"
+    )
+    assert names == [
+        "Long Nose Pliers",
+        "Diagonal Cutters",
+        "Combination Pliers",
+    ]
+    # 中文件名不收（画进图里必废）；没有显式枚举不猜
+    assert _extract_title_piece_names("工具套装（含钳子、扳手、螺丝刀）") == []
+    assert _extract_title_piece_names("8 in 1 Ratchet Socket Wrench Set") == []
+    # 补充文本（重要信息）里的清单也认
+    assert _extract_title_piece_names("", "Set Includes: Hammer, Tape Measure") == [
+        "Hammer",
+        "Tape Measure",
+    ]
+
+    messages = build_set_count_messages(
+        "data:image/jpeg;base64,AAAA", listing_names=["Jaws", "Grip"]
+    )
+    text = messages[1]["content"][-1]["text"]
+    assert "The listing text names these pieces: Jaws, Grip" in text
+    assert "count the pieces independently" in text
+    # 不给清单时不出现提示行
+    plain = build_set_count_messages("data:image/jpeg;base64,AAAA")
+    assert "names these pieces" not in plain[1]["content"][-1]["text"]
+
+    # 件标签升级：含件名的更长卖点短词胜出；裸名/匹配不上就用件名，绝不编
+    assert enrich_piece_label("Jaws", ["Sharp Jaws", "Rust Proof"]) == "Sharp Jaws"
+    assert enrich_piece_label("Jaws", ["Jaws", "Rust Proof"]) == "Jaws"
+    assert enrich_piece_label("Pivot", ["Sharp Jaws"]) == "Pivot"
+    assert enrich_piece_label("Pivot", []) == "Pivot"
+
+
 def test_marketing_set_hero_composes_and_fails_closed(monkeypatch) -> None:
     """套装 hero 本地合成：mask 正常出 1600 JPEG；抠图失败/空输入返回 b''（调用方回退 AI hero）。"""
     from io import BytesIO
@@ -2202,7 +2469,7 @@ def test_generate_marketing_image_api_set_mode_forwarding(monkeypatch) -> None:
     service._marketing_set_count = fake_set_count
     hero_inputs: list[bytes] = []
 
-    def fake_set_hero(data):
+    def fake_set_hero(data, **_kwargs):
         hero_inputs.append(data)
         return b"set-hero"
 
@@ -2266,11 +2533,20 @@ def test_set_piece_names_parsed_and_forwarded_to_prompts() -> None:
         '{"count": 3, "pieces": ["Long Nose Pliers", "Diagonal Cutters", '
         '"Combination Pliers"]}'
     )
-    assert count == 3 and pieces == [
+    assert count == 3 and [item["name"] for item in pieces] == [
         "Long Nose Pliers",
         "Diagonal Cutters",
         "Combination Pliers",
     ]
+
+    # 新格式带件坐标（套装清单引线用）；旧纯名字格式仍兼容（坐标为空）
+    count, pieces = parse_set_count_details(
+        '{"count": 2, "pieces": [{"name": "Jaws", "x": 300, "y": 500},'
+        ' {"name": "Grip", "x": 700, "y": 820}]}'
+    )
+    assert count == 2
+    assert pieces[0] == {"name": "Jaws", "x": 300.0, "y": 500.0}
+    assert pieces[1]["y"] == 820.0
 
     # 件名数量与件数不符：整体丢弃（宁可不点名，也不点错名）
     count, pieces = parse_set_count_details('{"count": 3, "pieces": ["A", "B"]}')

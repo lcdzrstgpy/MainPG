@@ -23,6 +23,8 @@ from .premium_composer import (
     compose_feature_cards,
     compose_feature_strip,
     compose_marketing_image,
+    compose_set_cards,
+    enrich_piece_label,
 )
 from .detail_specs import (
     DetailSpec,
@@ -83,6 +85,10 @@ PLANS: dict[str, BlockPlan] = {
     # A+ 信息图：图 A 卖点+利益点+2×2 场景卡；图 B 细节清单+编号引线+尺寸。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=4, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=5, label="信息图·细节标注"),
+    # 套装专属版式：全家福编号引线（件清单）+ 件件一卡。依赖本地合成 hero 的
+    # 件数据；服务层在合成失败时会降级成对应的单件孪生版式。
+    "set_lineup": BlockPlan("set_lineup", hero=True, details=8, label="套装清单"),
+    "set_cards": BlockPlan("set_cards", hero=False, details=8, label="件件一卡"),
     # 白底主图：不叠任何文字，生成后本地抠图 → 纯白 1:1，兼作尺寸画布底图。
     "white_main": BlockPlan("white_main", hero=True, details=0, label="白底主图", candidates=1),
 }
@@ -301,6 +307,42 @@ def compose(
             engine_notes=engine_notes,
             style_template=style_template,
         )
+
+    if plan.template == "set_lineup":
+        # 套装清单 = A+ 风格「件清单 + 全家福编号引线」；件坐标来自本地合成
+        # 的抠图变换映射，引线绝对准。渲染复用信息图细节标注的版式引擎。
+        # 件标签能从文案短词匹配到更长卖点就升级（只匹配不编造）。
+        if not hero:
+            return None
+        bullets = list(getattr(copy, "bullets", None) or [])
+        lineup_details = [
+            (content, enrich_piece_label(label, bullets)) for content, label in details
+        ]
+        lineup_parts = [
+            {**part, "label": enrich_piece_label(str(part.get("label") or ""), bullets)}
+            for part in (callout_parts or [])
+        ]
+        return _compose_infographic(
+            kind="set_lineup",
+            hero=hero,
+            copy=copy,
+            details=lineup_details,
+            callout_parts=lineup_parts,
+            category_id=category_id,
+            engine_notes=engine_notes,
+            style_template=style_template,
+        )
+
+    if plan.template == "set_cards":
+        if not details:
+            return None
+        try:
+            rendered = compose_set_cards(details, copy)
+        except Exception:  # noqa: BLE001 - 排版问题不能阻断整批出图
+            return None
+        if engine_notes is not None:
+            engine_notes.append("set_cards:pil")
+        return rendered
 
     if plan.details and detail_source == "label" and not skeleton:
         # 视觉模型没标出部位坐标、也没有骨架可补内容时，细节块是模型按短词自由

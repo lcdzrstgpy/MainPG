@@ -253,6 +253,65 @@ _CARD_GRID_FALLBACKS = ("infographic_details", "headline_hero")
 # 为坐标多花视觉调用。
 _CALLOUT_TEMPLATES = ("callout_ring", "infographic_details")
 
+# 套装专属版式：全家福编号引线（清单）与件件一卡。仅套装模式提供。
+_SET_LINEUP_TEMPLATE = "set_lineup"
+_SET_CARDS_TEMPLATE = "set_cards"
+_SET_TEMPLATES = (_SET_LINEUP_TEMPLATE, _SET_CARDS_TEMPLATE)
+
+
+def _title_set_count(title: str) -> int:
+    """从标题提取件数线索（3pcs / 3-Piece / 3 件套）；没有线索返回 0。"""
+    import re  # noqa: PLC0415
+
+    text = str(title or "")
+    match = re.search(r"\b(\d{1,2})\s*-?\s*(?:pcs?|pieces?|sets?|件套|件装)\b", text, re.I)
+    if not match:
+        match = re.search(r"(\d{1,2})\s*(?:件套|件装)", text)
+    try:
+        value = int(match.group(1)) if match else 0
+    except (TypeError, ValueError):
+        return 0
+    return value if 2 <= value <= 8 else 0
+
+
+def _extract_title_piece_names(title: str, extra_text: str = "") -> list[str]:
+    """从标题/补充文本提取真件清单（只认显式枚举「Includes: A, B, C / 含 A、B」）。
+
+    只收 ASCII 2-4 词短名（会画进图里的标签，中文必废）。提取结果只作为**提示**
+    喂给数件数的视觉调用（由它对着图对号入座），绝不直接当标签用——拿不准就不给。
+    """
+    import re  # noqa: PLC0415
+
+    marker = re.compile(
+        r"(?:includes?|contains?|packed\s+with|comes\s+with|含|包括|內含|内含)"
+        r"[:：]?\s*([^;；。]+)",
+        re.IGNORECASE,
+    )
+    junk = {
+        "set", "kit", "pcs", "pieces", "piece", "and", "with", "free",
+        "shipping", "new", "for", "the", "red", "black", "blue", "green",
+        "white", "silver", "gold", "pink", "grey", "gray", "hot", "sale",
+        "quality", "durable", "portable",
+    }
+    found: list[str] = []
+    for source in (str(title or ""), str(extra_text or "")):
+        for match in marker.finditer(source):
+            tail = match.group(1)
+            for chunk in re.split(r"[,，、/+&]|\band\b", tail):
+                name = " ".join(str(chunk or "").split())
+                if len(name) < 2 or not name.isascii() or len(name) > 32:
+                    continue
+                if len(name.split()) > 4:
+                    continue
+                if name.lower().strip(".,") in junk:
+                    continue
+                cleaned = name.strip("., ")
+                if cleaned and cleaned not in found:
+                    found.append(cleaned)
+        if found:
+            break
+    return found[:8]
+
 
 def _dedupe_card_grid_templates(templates: Sequence[str]) -> tuple[list[str], list[str]]:
     """版式互斥：图卡型同批最多 1 个，「照片+底部带」家族同批最多 2 个。
@@ -4336,24 +4395,67 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     break
         set_count = 1
         set_pieces: list[str] = []
+        set_pieces_meta: list[dict] = []
         if is_set_mode or self._marketing_title_has_set_cue(title):
             # 只数主图（reference_bytes 已兜底读过）：详情展示图会把「多件摆拍」
             # 误算成套件件数，实测会把单把钳子数成 5 件套导致整套出图报废。
             set_count = self._marketing_set_count(
                 reference_bytes,
                 title=title,
+                extra_text=str(key_info or ""),
                 ai_notes=ai_notes,
                 force=is_set_mode,
                 pieces_out=set_pieces,
+                pieces_meta_out=set_pieces_meta,
             )
+        # 套装 hero：原图抠图本地合成（件数/颜色 100% 保真）；顺带拿到各件的
+        # 画布坐标与真实抠图，供「套装清单 / 件件一卡」两个专属版式使用。
+        set_hero = b""
+        set_piece_cards: list[tuple[bytes, str]] = []
+        set_piece_centers: list[dict] = []
+        if is_set_mode and set_count > 1:
+            hero_pieces: list[dict] = []
+            set_hero = self._marketing_set_hero(
+                reference_bytes,
+                pieces_meta=set_pieces_meta,
+                pieces_out=hero_pieces,
+            )
+            for item in hero_pieces:
+                name = str(item.get("name") or "").strip()
+                if item.get("crop"):
+                    set_piece_cards.append((item["crop"], name))
+                if item.get("x") is not None:
+                    set_piece_centers.append(
+                        {"label": name, "x": item["x"], "y": item["y"]}
+                    )
         # 白底主图不占用户选的版式名额，也不在这里排：循环结束后优先从已生成的
         # hero 本地派生（0 次生图），失败才回退专用白底生成。
         selected = [
             item for item in (templates or []) if item in PLANS and item != "white_main"
-        ] or [
-            # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
-            "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
-        ]
+        ] or (
+            [
+                # 套装默认：全家福清单 / 件件一卡 / 大字卖点 / 卖点场景。
+                _SET_LINEUP_TEMPLATE,
+                _SET_CARDS_TEMPLATE,
+                "headline_hero",
+                "infographic_hero",
+            ]
+            if (is_set_mode and set_count > 1 and set_hero)
+            else [
+                # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
+                "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
+            ]
+        )
+        if not set_hero:
+            # 套装专属版式依赖本地合成 hero 的件数据；合成失败/单件模式降级成
+            # 对应的单件孪生版式（细节标注 / 功能细节卡），版式不出空洞。
+            selected = [
+                {
+                    _SET_LINEUP_TEMPLATE: "infographic_details",
+                    _SET_CARDS_TEMPLATE: "feature_cards",
+                }.get(item, item)
+                for item in selected
+            ]
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
@@ -4443,7 +4545,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         skeletons: dict[str, str] = {}
         skeleton_index = 0
         for template in selected:
-            if template.startswith("infographic_"):
+            # 信息图与套装版式有自己的构图，不参与 S1-S4 轮换，也不白占结构名额。
+            if template.startswith("infographic_") or template in _SET_TEMPLATES:
                 continue
             skeletons[template] = pick_variant(template, skeleton_order, skeleton_index)
             skeleton_index += 1
@@ -4574,19 +4677,30 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
             return _render
 
-        # 套装模式：原图抠图本地合成 hero（件数/颜色 100% 保真），4 个版式共用，
-        # 不交给 AI 重绘；合成失败（返回空）时各版式自动回退 AI hero。
-        set_hero = b""
-        if is_set_mode and set_count > 1:
-            set_hero = self._marketing_set_hero(reference_bytes)
+        # 双轨 hero：本地合成保底（上面提前生成），可选「场景化升级」去掉拼贴感。
+        # 升级图件数 QC 不过关自动回退本地合成——绝不丢件。套装清单版式固定用
+        # 本地合成图（件坐标与它一一对应，编号引线才指得准）。
+        set_scene_hero = b""
+        if set_hero:
+            set_scene_hero = self._marketing_set_scene_hero(
+                processor,
+                set_hero,
+                refs,
+                set_count=set_count,
+                pieces=set_pieces,
+                judge=judge,
+                judge_refs=judge_refs,
+                ai_notes=ai_notes,
+                pro_state=pro_state,
+                tier=image_tier,
+            )
             if ai_notes is not None:
                 # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
                 # 排查必须能看出来（否则「件数不对」无从定位）。
-                ai_notes.append(
-                    "marketing:set-hero:local"
-                    if set_hero
-                    else "marketing:set-hero:fallback-ai"
-                )
+                ai_notes.append("marketing:set-hero:local")
+        elif is_set_mode and set_count > 1 and ai_notes is not None:
+            # 真套装但本地合成失败：各版式回退 AI hero，必须留痕。
+            ai_notes.append("marketing:set-hero:fallback-ai")
         elif is_set_mode and ai_notes is not None:
             # 视觉确认只有 1 件：按单件出图（AI 场景 hero + 单件文案 + 不做件数判据），
             # 绝不硬套「套装合成 hero」把单件商品做成拼装图。
@@ -4629,9 +4743,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     skeleton=skeleton,
                     set_count=set_count,
                     pose=pose,
-                    detail_images=detail_images or None,
+                    detail_images=(
+                        list(set_piece_cards)
+                        if template in _SET_TEMPLATES and set_piece_cards
+                        else detail_images or None
+                    ),
                     style_template=style_template,
-                    hero_override=set_hero or None,
+                    hero_override=(
+                        (
+                            set_hero
+                            if template == _SET_LINEUP_TEMPLATE
+                            else (set_scene_hero or set_hero)
+                        )
+                        or None
+                    ),
                 )
                 if blocks.get("hero"):
                     blocks["hero"] = _marketing_lift_hero(blocks["hero"])
@@ -4647,7 +4772,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 # 坐标（粗锚点会乱指），精修全挂自动退化成编号列表。只有标注型
                 # 版式花这次视觉调用。
                 callout_parts: list[dict] | None = None
-                if blocks.get("hero") and template in _CALLOUT_TEMPLATES:
+                if template == _SET_LINEUP_TEMPLATE and set_piece_centers:
+                    # 套装清单：件坐标来自本地合成的抠图变换映射，零视觉调用且绝对准。
+                    callout_parts = list(set_piece_centers)
+                elif blocks.get("hero") and template in _CALLOUT_TEMPLATES:
                     callout_parts = (
                         self._marketing_callout_parts(blocks["hero"], ai_notes) or None
                     )
@@ -4679,7 +4807,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         set_count=set_count,
                     )
                     if not qc_ok:
-                        is_infographic = template.startswith("infographic_")
+                        is_infographic = template.startswith("infographic_") or (
+                            template in _SET_TEMPLATES
+                        )
                         contained = None
                         if _qc_issues_look_cropped(qc_issues) and not is_infographic:
                             # 商品被裁：同一结构用 contain 重排（整图完整缩放），
@@ -5599,9 +5729,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         reference_bytes: bytes | Sequence[bytes],
         *,
         title: str = "",
+        extra_text: str = "",
         ai_notes: list[str] | None = None,
         force: bool = False,
         pieces_out: list[str] | None = None,
+        pieces_meta_out: list[dict] | None = None,
     ) -> int:
         """判断是否多件套：标题有套件线索/套装模式时才花一次视觉调用数件数。
 
@@ -5630,9 +5762,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
+            # 标题/说明里的真件清单只作提示喂给视觉（由它对着图对号入座用真名），
+            # 不直接当标签——拿不准就不给，绝不编。
+            listing_names = _extract_title_piece_names(title, extra_text)
+            if listing_names and ai_notes is not None:
+                ai_notes.append(
+                    "marketing:set-names:listing-hint:" + "|".join(listing_names)[:160]
+                )
             response = DoubaoArkClient(usage_kind="vision").complete(
                 build_set_count_messages(
-                    [self._marketing_vision_data_url(item) for item in images]
+                    [self._marketing_vision_data_url(item) for item in images],
+                    listing_names=listing_names,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -5641,21 +5781,49 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             count, pieces = 1, []
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-count:error:{str(exc)[:120]}")
-        if pieces_out is not None and pieces:
-            pieces_out.extend(pieces)
+        # 三方交叉：标题里的件数线索（3pcs / 3 件套）与视觉结果不一致时取保守值
+        # （少件优先——误把单件判成套件比少算一件更安全），并留痕差异。
+        title_count = _title_set_count(title)
+        if count > 1 and title_count and title_count != count:
+            if ai_notes is not None:
+                ai_notes.append(
+                    f"marketing:set-count:conflict:visual{count}-title{title_count}"
+                )
+            count = min(count, title_count)
+        # 件名/坐标只有与最终件数一致才采用：交叉修正后数量对不上说明点名不可信，
+        # 宁可按件数出图、不点名（同 parse 的门槛，防 5 个名字配 3 件套）。
+        if count > 1 and pieces and len(pieces) == count:
+            if pieces_out is not None:
+                pieces_out.extend(str(item.get("name") or "") for item in pieces)
+            if pieces_meta_out is not None:
+                pieces_meta_out.extend(dict(item) for item in pieces)
+        else:
+            pieces = []
         if ai_notes is not None:
             ai_notes.append(f"marketing:set-count:{count}")
             if count > 1 and pieces:
                 ai_notes.append(
-                    "marketing:set-pieces:" + "|".join(pieces)[:180]
+                    "marketing:set-pieces:"
+                    + "|".join(str(item.get("name") or "") for item in pieces)[:180]
                 )
         return count
 
-    def _marketing_set_hero(self, reference_bytes: bytes) -> bytes:
+    def _marketing_set_hero(
+        self,
+        reference_bytes: bytes,
+        *,
+        pieces_meta: Sequence[Mapping[str, Any]] | None = None,
+        pieces_out: list[dict] | None = None,
+    ) -> bytes:
         """多件套 hero：原始商品图抠图 → 深色渐变画布，保留每一件，不交给 AI 重绘。
 
         AI 生图对「3 把钳子一套」经常只画 1–2 把或把件合并；直接抠原始图再合成
         能保证件数和颜色都对，代价是背景是本地合成的深色渐变（仍是促销风格）。
+
+        ``pieces_meta``（数件数视觉给出的各件名+主图坐标）非空时回填 ``pieces_out``：
+        合成保留原图摆位，源图坐标经「裁剪→缩放→居中粘贴」变换后与画布坐标一一
+        对应（零视觉调用、绝对准确），供套装清单版式画编号引线；顺带裁出各件
+        真实抠图（源图局部），供件件一卡版式用。
         """
         if not reference_bytes:
             return b""
@@ -5710,12 +5878,137 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 alpha,
             )
             canvas = Image.alpha_composite(canvas.convert("RGBA"), shadow).convert("RGB")
-            canvas.paste(cut, ((side - cut.width) // 2, (side - cut.height) // 2), cut)
+            paste_x = (side - cut.width) // 2
+            paste_y = (side - cut.height) // 2
+            canvas.paste(cut, (paste_x, paste_y), cut)
+
+            if pieces_out is not None and pieces_meta:
+                try:
+                    self._fill_set_pieces(
+                        reference_bytes,
+                        pieces_meta,
+                        pieces_out,
+                        source_size=source.size,
+                        crop_box=bbox,
+                        scale=cut.width / max(1, bbox[2] - bbox[0]),
+                        paste_at=(paste_x, paste_y),
+                        side=side,
+                    )
+                except Exception:  # noqa: BLE001 - 件信息失败不影响 hero
+                    pass
 
             buffer = BytesIO()
             canvas.save(buffer, format="JPEG", quality=92)
             return buffer.getvalue()
         except Exception:  # noqa: BLE001 - 合成失败退回 AI hero
+            return b""
+
+    def _fill_set_pieces(
+        self,
+        reference_bytes: bytes,
+        pieces_meta: Sequence[Mapping[str, Any]],
+        pieces_out: list[dict],
+        *,
+        source_size: tuple[int, int],
+        crop_box: tuple[int, int, int, int],
+        scale: float,
+        paste_at: tuple[int, int],
+        side: int,
+    ) -> None:
+        """把件名+源图坐标映射成合成画布坐标，并裁出各件真实抠图。"""
+        from .domain.detail_specs import (  # noqa: PLC0415
+            crop_reference_bytes,
+            specs_from_callout_parts,
+        )
+
+        spec_inputs = []
+        for item in pieces_meta:
+            try:
+                x = float(item.get("x"))
+                y = float(item.get("y"))
+            except (TypeError, ValueError):
+                continue
+            spec_inputs.append(
+                {"label": str(item.get("name") or ""), "x": x, "y": y}
+            )
+        crops: dict[str, bytes] = {}
+        for spec in specs_from_callout_parts(spec_inputs, limit=8, crop_side=0.30):
+            content = crop_reference_bytes(reference_bytes, spec.crop)
+            if content and str(spec.display_label or "").strip():
+                crops[str(spec.display_label).strip()] = content
+        width, height = source_size
+        for item in spec_inputs:
+            src_x = item["x"] / 1000.0 * width
+            src_y = item["y"] / 1000.0 * height
+            canvas_x = (src_x - crop_box[0]) * scale + paste_at[0]
+            canvas_y = (src_y - crop_box[1]) * scale + paste_at[1]
+            name = str(item.get("label") or "").strip()
+            pieces_out.append(
+                {
+                    "name": name,
+                    "x": round(max(0.0, min(1000.0, canvas_x / side * 1000)), 1),
+                    "y": round(max(0.0, min(1000.0, canvas_y / side * 1000)), 1),
+                    "crop": crops.get(name, b""),
+                }
+            )
+
+    def _marketing_set_scene_hero(
+        self,
+        processor: Any,
+        set_hero: bytes,
+        refs: Sequence[str],
+        *,
+        set_count: int,
+        pieces: Sequence[str] = (),
+        judge: Any,
+        judge_refs: list[str],
+        ai_notes: list[str] | None,
+        pro_state: dict[str, Any],
+        tier: str = "highest",
+    ) -> bytes:
+        """套装全家福「场景化升级」：本地合成图作参考让模型重绘成影棚照。
+
+        双轨策略的 AI 通道：升级只为去掉本地合成的拼贴感。硬闸是重绘后再数
+        一次件数，不等于原件数一律回退本地合成图——**绝不丢件**。
+        """
+        if not set_hero or int(set_count or 0) < 2:
+            return b""
+        try:
+            from .domain.marketing_gen import (  # noqa: PLC0415
+                build_set_scene_prompt,
+                generate_best,
+            )
+            from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+            def _one(text: str, refs_in: list[str]) -> bytes:
+                photo = self._marketing_render(
+                    processor, text, refs_in, ai_notes, pro_state, tier=tier
+                )
+                return bytes(getattr(photo, "content", b"") or b"")
+
+            scene = generate_best(
+                prompt=build_set_scene_prompt(set_count, pieces),
+                refs=[self._marketing_vision_data_url(set_hero), *[str(r) for r in refs[:2]]],
+                render=_one,
+                complete=lambda messages: judge.complete(
+                    messages, timeout=VISION_TIMEOUT_SECONDS
+                ),
+                count=2,
+                reference_data_urls=judge_refs,
+                set_count=set_count,
+            )
+            if not scene:
+                return b""
+            if self._marketing_set_count(scene, force=True, ai_notes=ai_notes) != set_count:
+                if ai_notes is not None:
+                    ai_notes.append("marketing:set-hero:scene-rejected")
+                return b""
+            if ai_notes is not None:
+                ai_notes.append("marketing:set-hero:scene")
+            return scene
+        except Exception as exc:  # noqa: BLE001 - 升级失败保底本地合成
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:set-hero:scene-error:{str(exc)[:120]}")
             return b""
 
     # ── 原图版式分析（轮播 + 详情，逐图蓝图 → 排版计划）───────────────────
@@ -6027,15 +6320,41 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_hero = b""
         set_count = 1
         set_pieces: list[str] = []
+        set_pieces_meta: list[dict] = []
+        set_piece_cards: list[tuple[bytes, str]] = []
+        set_piece_centers: list[dict] = []
         reference_bytes = b""
         if is_set_mode:
             reference_bytes = self._marketing_reference_bytes(refs[0])
             if reference_bytes:
                 set_count = self._marketing_set_count(
-                    reference_bytes, title=title, force=True, pieces_out=set_pieces
+                    reference_bytes,
+                    title=title,
+                    force=True,
+                    pieces_out=set_pieces,
+                    pieces_meta_out=set_pieces_meta,
                 )
             if set_count > 1:
-                set_hero = self._marketing_set_hero(reference_bytes)
+                hero_pieces: list[dict] = []
+                set_hero = self._marketing_set_hero(
+                    reference_bytes,
+                    pieces_meta=set_pieces_meta,
+                    pieces_out=hero_pieces,
+                )
+                for item in hero_pieces:
+                    name = str(item.get("name") or "").strip()
+                    if item.get("crop"):
+                        set_piece_cards.append((item["crop"], name))
+                    if item.get("x") is not None:
+                        set_piece_centers.append(
+                            {"label": name, "x": item["x"], "y": item["y"]}
+                        )
+        if not set_hero:
+            # 套装专属版式依赖本地合成 hero 的件数据；没有就降级成单件孪生版式。
+            template = {
+                _SET_LINEUP_TEMPLATE: "infographic_details",
+                _SET_CARDS_TEMPLATE: "feature_cards",
+            }.get(template, template)
         copy = self._marketing_copy(
             title, category, template, set_count=set_count, set_pieces=set_pieces
         )
@@ -6123,20 +6442,49 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if plan.details
             else []
         )
+        # 双轨 hero：本地合成保底，场景化升级失败/件数不对自动回退（绝不丢件）。
+        set_scene_hero = b""
+        if set_hero:
+            set_scene_hero = self._marketing_set_scene_hero(
+                processor,
+                set_hero,
+                refs,
+                set_count=set_count,
+                pieces=set_pieces,
+                judge=judge,
+                judge_refs=judge_refs,
+                ai_notes=None,
+                pro_state=pro_state,
+            )
         blocks = render_blocks(
             plan=plan, copy=copy, refs=refs, render=_render, category_id=category_id,
             instructions=str(layout_plan.get("prompt_fragment") or ""),
             skeleton=skeleton,
             set_count=set_count,
-            detail_images=detail_images or None,
-            hero_override=set_hero or None,
+            detail_images=(
+                list(set_piece_cards)
+                if template in _SET_TEMPLATES and set_piece_cards
+                else detail_images or None
+            ),
+            hero_override=(
+                (
+                    set_hero
+                    if template == _SET_LINEUP_TEMPLATE
+                    else (set_scene_hero or set_hero)
+                )
+                or None
+            ),
         )
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
         # 编号引线：只用精修成功的视觉坐标（粗锚点会乱指），失败退化成编号列表。
-        callout_parts = (
-            self._marketing_callout_parts(blocks["hero"], None) or None
-        ) if blocks.get("hero") and template in _CALLOUT_TEMPLATES else None
+        # 套装清单用本地合成的件坐标（零视觉调用、绝对准）。
+        if template == _SET_LINEUP_TEMPLATE and set_piece_centers:
+            callout_parts = list(set_piece_centers)
+        else:
+            callout_parts = (
+                self._marketing_callout_parts(blocks["hero"], None) or None
+            ) if blocks.get("hero") and template in _CALLOUT_TEMPLATES else None
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )

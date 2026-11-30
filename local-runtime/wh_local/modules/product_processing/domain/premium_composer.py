@@ -1042,6 +1042,150 @@ def compose_feature_cards(
     return buffer.getvalue()
 
 
+def enrich_piece_label(name: str, bullets: Sequence[str]) -> str:
+    """件标签升级：文案短词里有「含件名的更长卖点」（如 Sharp Jaws ← Jaws）就用它。
+
+    只做匹配、绝不编造：匹配不上或只有裸件名时原样返回件名。
+    """
+    clean = str(name or "").strip()
+    if not clean:
+        return clean
+    lowered = clean.lower()
+    for bullet in bullets or ():
+        text = str(bullet or "").strip()
+        if not text or text.lower() == lowered:
+            continue
+        compare = text.lower()
+        if lowered in compare.split() or lowered in compare:
+            return text
+    return clean
+
+
+def compose_set_cards(
+    cards: list[tuple[bytes, str]],
+    copy: MarketingCopy,
+    *,
+    canvas_size: int = CANVAS_SIZE,
+) -> bytes:
+    """套装「件件一卡」：标题带 + 每件一张卡（真实抠图 + 件名），件数自适应格。
+
+    2 件=并排大卡 / 3 件=一排 / 4 件=2×2 / 5 件以上=两行居中——多件套在 1:1
+    画布里每件都看得清，不和「hero + 底部小卡」的功能细节卡撞脸。
+    """
+    if not cards:
+        raise ValueError("件件一卡没有卡片")
+    canvas = int(canvas_size)
+    image = Image.new("RGB", (canvas, canvas), (252, 250, 246))
+    draw = ImageDraw.Draw(image)
+
+    copy = MarketingCopy(
+        headline=filter_copy(copy.headline),
+        subline=filter_copy(copy.subline),
+    )
+    title_lines, title_font = _fit_lines(
+        draw,
+        copy.headline,
+        base_size=int(canvas * 0.045),
+        bold=True,
+        max_width=int(canvas * 0.92),
+        max_lines=2,
+    )
+    y = int(canvas * 0.045)
+    for line in title_lines:
+        draw.text((int(canvas * 0.04), y), line, font=title_font, fill=(28, 30, 34))
+        y += int(canvas * 0.052)
+    draw.rounded_rectangle(
+        [int(canvas * 0.04), y + int(canvas * 0.008),
+         int(canvas * 0.04) + int(canvas * 0.07), y + int(canvas * 0.015)],
+        radius=int(canvas * 0.0035),
+        fill=(255, 106, 0),
+    )
+
+    count = len(cards)
+    if count == 1:
+        cols = 1
+    elif count == 2:
+        cols = 2
+    elif count == 3:
+        cols = 3
+    elif count == 4:
+        cols = 2
+    else:
+        cols = (count + 1) // 2
+    rows = max(1, -(-count // cols))
+    margin = int(canvas * 0.035)
+    gap = int(canvas * 0.018)
+    grid_top = max(y + int(canvas * 0.035), int(canvas * 0.19))
+    inner_w = canvas - margin * 2 - gap * (cols - 1)
+    cell_w = inner_w // cols
+    cell_h = (canvas - grid_top - margin - gap * (rows - 1)) // rows
+    label_font = _font(int(canvas * 0.022), bold=True)
+    num_font = _font(int(canvas * 0.020), bold=True)
+
+    for index, (content, label) in enumerate(list(cards)[: cols * rows]):
+        row = index // cols
+        col = index % cols
+        row_cols = cols if row < rows - 1 or count % cols == 0 else count % cols
+        row_w = cell_w * row_cols + gap * (row_cols - 1)
+        x0 = margin + (canvas - margin * 2 - row_w) // 2 + col * (cell_w + gap)
+        y0 = grid_top + row * (cell_h + gap)
+        radius = int(cell_h * 0.06)
+        draw.rounded_rectangle(
+            [x0, y0, x0 + cell_w, y0 + cell_h],
+            radius=radius,
+            fill=(255, 255, 255),
+            outline=(232, 225, 214),
+            width=2,
+        )
+        photo_h = int(cell_h * 0.72)
+        photo_zone = (x0 + 2, y0 + 2, x0 + cell_w - 2, y0 + photo_h)
+        try:
+            piece = Image.open(BytesIO(content)).convert("RGB")
+            zone_w = photo_zone[2] - photo_zone[0]
+            zone_h = photo_zone[3] - photo_zone[1]
+            scale = min(zone_w / piece.width, zone_h / piece.height) * 0.94
+            piece = piece.resize(
+                (max(1, int(piece.width * scale)), max(1, int(piece.height * scale))),
+                Image.LANCZOS,
+            )
+            image.paste(
+                piece,
+                (
+                    photo_zone[0] + (zone_w - piece.width) // 2,
+                    photo_zone[1] + (zone_h - piece.height) // 2,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - 一张抠图坏了不毁整版
+            pass
+        text, text_font = _fit_label_to_cell(
+            draw,
+            enrich_piece_label(str(label or f"Piece {index + 1}"), copy.bullets or []),
+            base_size=int(canvas * 0.022),
+            max_width=cell_w - int(canvas * 0.04),
+            min_size=int(canvas * 0.014),
+        )
+        draw.text(
+            (x0 + cell_w // 2, y0 + photo_h + (cell_h - photo_h) // 2),
+            text,
+            font=text_font if text_font is not None else label_font,
+            fill=(40, 42, 48),
+            anchor="mm",
+        )
+        badge = int(canvas * 0.034)
+        draw.ellipse([x0 + 8, y0 + 8, x0 + 8 + badge, y0 + 8 + badge], fill=(255, 106, 0))
+        draw.text(
+            (x0 + 8 + badge / 2, y0 + 8 + badge / 2),
+            str(index + 1),
+            font=num_font,
+            fill=(255, 255, 255),
+            anchor="mm",
+        )
+
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
 def compose_callout_ring(
     hero_bytes: bytes,
     parts: list[dict],
@@ -1088,8 +1232,12 @@ def compose_callout_ring(
     label_font = _font(int(canvas * 0.024), bold=True)
     num_font = _font(int(canvas * 0.026), bold=True)
     badge_r = int(canvas * 0.021)
+    # 槽距自适应：件多时压缩行距但全部保留（8 件也一个不丢）。
+    anchor_step = (
+        min(0.085, 0.62 / max(1, min(8, len(parts)) - 1)) if len(parts) > 1 else 0.085
+    )
     placed: list[tuple[int, int, int]] = []
-    for index, part in enumerate(parts[:5], start=1):
+    for index, part in enumerate(parts[:8], start=1):
         label = str(part.get("label") or "").strip()[:28] or f"Detail {index}"
         try:
             px = int(float(part.get("x", -1)) / 1000 * canvas)
@@ -1100,7 +1248,7 @@ def compose_callout_ring(
         if 0 <= px < canvas and 0 <= py < canvas:
             # 编号点 + 引线到右侧标注列
             anchor_x = canvas - int(canvas * 0.30)
-            anchor_y = int(canvas * 0.20) + (index - 1) * int(canvas * 0.085)
+            anchor_y = int(canvas * 0.20) + (index - 1) * int(anchor_step * canvas)
             draw.line([(px, py), (anchor_x, anchor_y)], fill=(255, 122, 47, 255), width=3)
             draw.ellipse([px - badge_r, py - badge_r, px + badge_r, py + badge_r], fill=(255, 122, 47))
             draw.text((px, py), str(index), font=num_font, fill=(20, 20, 20), anchor="mm")

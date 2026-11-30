@@ -30,9 +30,16 @@ const PAGE_SIZES = [24, 48, 96] as const;
 type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
 type ImageTier = 'standard' | 'highest';
-type TemplateKey = 'infographic_hero' | 'infographic_details' | 'headline_hero' | 'feature_cards' | 'callout_ring';
+type TemplateKey =
+  | 'set_lineup'
+  | 'set_cards'
+  | 'infographic_hero'
+  | 'infographic_details'
+  | 'headline_hero'
+  | 'feature_cards'
+  | 'callout_ring';
 
-const TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
+const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
   { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
   { key: 'infographic_details', label: '信息图·细节标注', hint: '5 条细节清单 + 大图编号引线 + 尺寸标注' },
   { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 产品主视觉' },
@@ -40,8 +47,25 @@ const TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
   { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号（对标样图）' },
 ];
 
-const TEMPLATE_KEYS = new Set<string>(TEMPLATES.map((item) => item.key));
+// 套装专属版式：件清单引线与件件一卡依赖本地合成 hero 的件数据，只在套装模式提供。
+const SET_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
+  { key: 'set_lineup', label: '套装清单', hint: '全家福 + 编号引线 + 件名清单（对标 What\'s In The Box）' },
+  { key: 'set_cards', label: '件件一卡', hint: '每件一张卡：真实抠图 + 件名 + 编号' },
+  { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 套装主视觉' },
+  { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
+];
+
+const TEMPLATE_KEYS = new Set<string>([...SINGLE_TEMPLATES, ...SET_TEMPLATES].map((item) => item.key));
 const DEFAULT_TEMPLATES: TemplateKey[] = ['infographic_hero', 'infographic_details'];
+const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_lineup', 'set_cards', 'headline_hero', 'infographic_hero'];
+
+function templatesForMode(mode?: 'single' | 'set'): Array<{ key: TemplateKey; label: string; hint: string }> {
+  return mode === 'set' ? SET_TEMPLATES : SINGLE_TEMPLATES;
+}
+
+function defaultTemplatesForMode(mode?: 'single' | 'set'): TemplateKey[] {
+  return [...(mode === 'set' ? DEFAULT_SET_TEMPLATES : DEFAULT_TEMPLATES)];
+}
 
 type StyleTemplate = 'auto' | 'bright' | 'dark' | 'white' | 'lifestyle';
 
@@ -106,11 +130,11 @@ type SubmitResult = {
 
 type SubmitResponse = { task_id: number; message?: string };
 
-function defaultScheme(key: SchemeKey): Scheme {
+function defaultScheme(key: SchemeKey, mode?: 'single' | 'set'): Scheme {
   return {
     key,
     site: 'US',
-    templates: [...DEFAULT_TEMPLATES],
+    templates: defaultTemplatesForMode(mode),
     imageTier: 'highest',
     styleTemplate: 'auto',
     keyInfo: '',
@@ -118,16 +142,17 @@ function defaultScheme(key: SchemeKey): Scheme {
 }
 
 /** 本地记忆只存方案配置：商品选择、筛选、页码都不持久化，避免恢复出陈旧草稿。 */
-function sanitizeScheme(raw: unknown, key: SchemeKey): Scheme {
+function sanitizeScheme(raw: unknown, key: SchemeKey, mode?: 'single' | 'set'): Scheme {
   const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const allowed = new Set<string>(templatesForMode(mode).map((item) => item.key));
   const templates = Array.isArray(value.templates)
-    ? value.templates.filter((item): item is TemplateKey => typeof item === 'string' && TEMPLATE_KEYS.has(item))
+    ? value.templates.filter((item): item is TemplateKey => typeof item === 'string' && allowed.has(item))
     : [];
   const uniqueTemplates = [...new Set(templates)].slice(0, 4);
   return {
     key,
     site: value.site === 'MX' ? 'MX' : 'US',
-    templates: uniqueTemplates.length ? uniqueTemplates : [...DEFAULT_TEMPLATES],
+    templates: uniqueTemplates.length ? uniqueTemplates : defaultTemplatesForMode(mode),
     imageTier: value.imageTier === 'standard' ? 'standard' : 'highest',
     styleTemplate:
       typeof value.styleTemplate === 'string' && STYLE_TEMPLATE_KEYS.has(value.styleTemplate)
@@ -137,15 +162,15 @@ function sanitizeScheme(raw: unknown, key: SchemeKey): Scheme {
   };
 }
 
-function loadSchemes(): Scheme[] {
+function loadSchemes(mode?: 'single' | 'set'): Scheme[] {
   try {
     const text = window.localStorage.getItem(SCHEMES_STORAGE_KEY);
-    if (!text) return [defaultScheme('A')];
+    if (!text) return [defaultScheme('A', mode)];
     const raw: unknown = JSON.parse(text);
-    if (!Array.isArray(raw) || !raw.length) return [defaultScheme('A')];
-    return raw.slice(0, MAX_SCHEMES).map((item, index) => sanitizeScheme(item, SCHEME_KEYS[index]));
+    if (!Array.isArray(raw) || !raw.length) return [defaultScheme('A', mode)];
+    return raw.slice(0, MAX_SCHEMES).map((item, index) => sanitizeScheme(item, SCHEME_KEYS[index], mode));
   } catch {
-    return [defaultScheme('A')];
+    return [defaultScheme('A', mode)];
   }
 }
 
@@ -239,7 +264,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   const ctx: ApiContext = productProcessingApiContext();
   const [drafts, setDrafts] = useState<PoolDraft[]>([]);
   const [batches, setBatches] = useState<DraftCollectionBatch[]>([]);
-  const [schemes, setSchemes] = useState<Scheme[]>(() => loadSchemes());
+  const [schemes, setSchemes] = useState<Scheme[]>(() => loadSchemes(mode));
   const [activeKey, setActiveKey] = useState<SchemeKey>('A');
   // 商品归属的唯一数据源：一个商品只能属于一个方案。
   const [assignments, setAssignments] = useState<Record<number, SchemeKey>>({});
@@ -290,7 +315,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   }, []);
 
   const activeScheme = useMemo(
-    () => schemes.find((scheme) => scheme.key === activeKey) || schemes[0] || defaultScheme('A'),
+    () => schemes.find((scheme) => scheme.key === activeKey) || schemes[0] || defaultScheme('A', mode),
     [schemes, activeKey],
   );
 
@@ -406,7 +431,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   const addScheme = () => {
     if (schemes.length >= MAX_SCHEMES) return;
     const key = SCHEME_KEYS[schemes.length];
-    setSchemes((current) => [...current, defaultScheme(key)]);
+    setSchemes((current) => [...current, defaultScheme(key, mode)]);
     setActiveKey(key);
   };
 
@@ -758,7 +783,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
           <div className="pm-field">
             <span>精选版式（选 1–4 个，另自动产出 1 张纯白底主图）</span>
             <div className="pm-templates">
-              {TEMPLATES.map((item) => {
+              {templatesForMode(mode).map((item) => {
                 const picked = activeScheme.templates.includes(item.key);
                 return (
                   <button
