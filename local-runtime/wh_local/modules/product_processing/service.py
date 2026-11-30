@@ -5834,10 +5834,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         pieces_meta: Sequence[Mapping[str, Any]] | None = None,
         pieces_out: list[dict] | None = None,
     ) -> bytes:
-        """多件套 hero：原始商品图抠图 → 深色渐变画布，保留每一件，不交给 AI 重绘。
+        """多件套 hero：原始商品图抠图 → 浅色影棚画布，保留每一件，不交给 AI 重绘。
 
         AI 生图对「3 把钳子一套」经常只画 1–2 把或把件合并；直接抠原始图再合成
-        能保证件数和颜色都对，代价是背景是本地合成的深色渐变（仍是促销风格）。
+        能保证件数和颜色都对，背景是本地合成的浅色影棚底（对标真实 listing 的
+        白/浅底全家福；深色底曾把浅色商品压成黑图）。
 
         ``pieces_meta``（数件数视觉给出的各件名+主图坐标）非空时回填 ``pieces_out``：
         合成保留原图摆位，源图坐标经「裁剪→缩放→居中粘贴」变换后与画布坐标一一
@@ -5868,31 +5869,32 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             side = int(CANVAS_SIZE)
             cut.thumbnail((int(side * 0.78), int(side * 0.78)), Image.LANCZOS)
 
-            # 深色渐变底 + 一点暖光
+            # 浅色影棚底（对标真实 listing 的白/浅底全家福；深色底曾把浅色商品
+            # 压成一团黑）。坐标映射不依赖底色，摆位保持不变。
             column = Image.new("RGB", (1, side))
             for y in range(side):
                 ratio = y / max(1, side - 1)
                 column.putpixel(
                     (0, y),
                     (
-                        int(22 - 12 * ratio),
-                        int(24 - 13 * ratio),
-                        int(30 - 16 * ratio),
+                        int(247 - 14 * ratio),
+                        int(244 - 15 * ratio),
+                        int(238 - 16 * ratio),
                     ),
                 )
             canvas = column.resize((side, side))
             glow = Image.new("RGBA", (side, side), (0, 0, 0, 0))
             ImageDraw.Draw(glow).ellipse(
                 (int(side * 0.45), int(side * 0.05), int(side * 1.05), int(side * 0.62)),
-                fill=(201, 162, 39, 26),
+                fill=(255, 252, 244, 70),
             )
             canvas = Image.alpha_composite(canvas.convert("RGBA"), glow).convert("RGB")
 
-            # 柔和阴影
+            # 柔和落地阴影（浅底上用淡灰影，商品才立得住）
             alpha = cut.getchannel("A").filter(ImageFilter.GaussianBlur(18))
             shadow = Image.new("RGBA", (side, side), (0, 0, 0, 0))
             shadow.paste(
-                (0, 0, 0, 120),
+                (94, 84, 68, 95),
                 ((side - cut.width) // 2 + 10, (side - cut.height) // 2 + 18),
                 alpha,
             )
