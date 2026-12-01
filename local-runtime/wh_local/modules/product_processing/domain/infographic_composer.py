@@ -81,6 +81,31 @@ def _data_url(content: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(bytes(content or b"")).decode()
 
 
+def _edge_tint(content: bytes, fallback: str = "#f3eee5") -> str:
+    """取图片边缘主色：contain 留白用同色铺台面，看不出图片矩形边界。
+
+    白底 hero 直接铺页面会露出硬白块，模糊回声又有亮度差接缝；采样边缘色
+    是最稳的「无台面」做法，白底/场景/抠图合成图都适用。
+    """
+    try:
+        from PIL import Image  # noqa: PLC0415
+
+        with Image.open(BytesIO(bytes(content or b""))) as opened:
+            small = opened.convert("RGB").resize((16, 16), Image.BILINEAR)
+        pixels = list(small.getdata())
+        edge = [
+            pixel
+            for index, pixel in enumerate(pixels)
+            if index // 16 in (0, 1, 14, 15) or index % 16 in (0, 1, 14, 15)
+        ]
+        red = sum(p[0] for p in edge) // len(edge)
+        green = sum(p[1] for p in edge) // len(edge)
+        blue = sum(p[2] for p in edge) // len(edge)
+        return f"#{red:02x}{green:02x}{blue:02x}"
+    except Exception:  # noqa: BLE001 - 采样失败用通用暖底
+        return fallback
+
+
 def crop_region(content: bytes, box: tuple[float, float, float, float]) -> bytes:
     """按归一化坐标从 hero 裁一块 JPEG（场景卡占位用）。"""
 
@@ -442,16 +467,11 @@ def _details_document(
         else ("rgba(255,255,255,.72)" if bright else "rgba(255,255,255,.035)")
     )
     row_border = "rgba(31,35,40,.08)" if bright else "rgba(255,255,255,.07)"
-    pane_bg = "#ffffff" if bright else "#101216"
+    # 台面色采样 hero 边缘主色：contain 留白与图同色，无接缝（模糊回声会因
+    # 亮度差在 hero 边缘留下白带）。
+    pane_bg = _edge_tint(hero, "#ffffff" if style == "white" else ("#f3eee5" if bright else "#101216"))
     pane_shadow = (
         "0 26px 60px rgba(60,48,32,.16)" if bright else "0 26px 60px rgba(0,0,0,.5)"
-    )
-    # contain 留下的白条很生硬，统一用同一张照片的模糊放大版铺满，商品卡看起来
-    # 是满幅照片而不是贴在白纸上；亮色调亮压暖，避免旧暗滤镜的「模糊红斑」。
-    pane_filter = (
-        "blur(60px) brightness(.42)"
-        if not bright
-        else "blur(64px) brightness(1.1) saturate(.92)"
     )
     brand_ink = "rgba(31,35,40,.45)" if bright else "rgba(255,255,255,.55)"
     rows = _details_html(details)
@@ -464,7 +484,6 @@ def _details_document(
         "0 12px 28px rgba(60,48,32,.30)",
     )
     marker_svg = _callout_svg(callout_parts, size=size, accent=accent, accent_light=accent_light)
-    pane_bg_html = f'<img class="bg" src="{_data_url(hero)}" alt="">'
     headline = _escape(getattr(copy, "headline", ""))
     subline = _escape(getattr(copy, "subline", ""))
     title_html = (
@@ -486,13 +505,15 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:2;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 32px)}}
-.left{{position:absolute;left:4%;top:5%;width:30%}}
+.left{{position:absolute;left:4%;top:5%;width:30%;height:89%;
+  display:flex;flex-direction:column}}
 .dtitle{{font-size:{size * 0.045}px;line-height:.94;font-style:italic;text-transform:uppercase;
   letter-spacing:-1px}}
 .dtitle span{{color:var(--acc)}}
 .dsub{{margin-top:{size * 0.012}px;font-family:{body_font};font-size:{size * 0.0155}px;
   line-height:1.4;color:{sub_ink}}}
-.dlist{{margin-top:{size * 0.026}px;display:flex;flex-direction:column;gap:{size * 0.016}px}}
+.dlist{{margin-top:{size * 0.026}px;flex:1;display:flex;flex-direction:column;
+  justify-content:space-evenly;gap:{size * 0.016}px}}
 .dlist.is-compact{{margin-top:{size * 0.016}px;gap:{size * 0.008}px}}
 .dlist.is-compact .drow{{padding:{size * 0.008}px {size * 0.010}px;gap:{size * 0.009}px}}
 .dlist.is-compact .dthumb{{width:{size * 0.075}px;height:{size * 0.075}px;flex-basis:{size * 0.075}px}}
@@ -511,10 +532,9 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   display:flex;align-items:center;justify-content:center;font-size:{size * 0.016}px;
   font-family:{body_font};font-weight:800;color:#fff}}
 .pane{{position:absolute;left:36.5%;top:8%;width:59.5%;height:84%;border-radius:{size * 0.014}px;
-  overflow:hidden;border:2px solid var(--acc);background:{pane_bg};
+  overflow:hidden;border:2px solid var(--acc);
+  background:radial-gradient(circle at 50% 36%,rgba(255,255,255,.42),rgba(255,255,255,0) 64%),{pane_bg};
   box-shadow:{pane_shadow}}}
-.pane .bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
-  filter:{pane_filter};transform:scale(1.08)}}
 .pane .hero{{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}}
 .brand{{position:absolute;left:4%;bottom:3%;font-family:{body_font};font-size:{size * 0.014}px;
   letter-spacing:3px;color:{brand_ink};text-transform:uppercase}}
@@ -526,7 +546,6 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   <div class="{dlist_class}">{rows}</div>
 </div>
 <div class="pane">
-  {pane_bg_html}
   <img class="hero" src="{_data_url(hero)}" alt="">
 </div>
 {marker_svg}
@@ -606,7 +625,7 @@ def _set_family_html(
         for item in (getattr(copy, "bullets", None) or [])
         if str(item or "").strip()
     ][:4]
-    chips = " · ".join(words)
+    chips = "".join(f'<div class="chip">{word}</div>' for word in words)
     badge_html = _badge_pill(
         badge,
         body_font,
@@ -614,33 +633,49 @@ def _set_family_html(
         "0 12px 28px rgba(60,48,32,.30)",
     )
     kicker = "COMPLETE SET"
+    # 商品台：台面色采样 hero 边缘主色，contain 留白与图同色——白底 hero
+    # 不再露出硬白块，也不需要模糊回声（亮度差会留接缝）。
+    stage_bg = _edge_tint(hero, "#f6f2ea" if bright else "#171a20")
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
   font-family:{head_font};color:{ink}}}
-.hero-wrap{{position:absolute;left:6%;right:6%;top:19%;bottom:12%;
-  display:flex;align-items:center;justify-content:center}}
-.hero-wrap img{{max-width:100%;max-height:100%;object-fit:contain;
-  filter:drop-shadow(0 {size * 0.02:.0f}px {size * 0.045:.0f}px rgba(60,48,32,.22))}}
-.kicker{{position:absolute;left:4.5%;top:4.2%;font-family:{body_font};
-  font-size:{size * 0.016:.0f}px;letter-spacing:{size * 0.005:.0f}px;
-  font-weight:700;color:{kicker_ink};text-transform:uppercase}}
-.dtitle{{position:absolute;left:4.5%;top:8.2%;width:74%;
-  font-size:{size * 0.056:.0f}px;line-height:.98;font-style:italic;
+.kicker{{position:absolute;left:5%;top:4%;display:flex;align-items:center;
+  gap:{size * 0.010:.0f}px;font-family:{body_font};font-size:{size * 0.0155:.0f}px;
+  letter-spacing:{size * 0.005:.0f}px;font-weight:800;color:{kicker_ink};
+  text-transform:uppercase}}
+.kicker::before{{content:"";width:{size * 0.016:.0f}px;height:{size * 0.016:.0f}px;
+  border-radius:{size * 0.003:.0f}px;background:{accent}}}
+.dtitle{{position:absolute;left:5%;top:8.6%;width:78%;
+  font-size:{size * 0.052:.0f}px;line-height:.98;font-style:italic;
   letter-spacing:-1px;text-transform:uppercase}}
 .dtitle span{{color:{accent}}}
-.chips{{position:absolute;left:0;right:0;bottom:5.2%;text-align:center;
-  font-family:{body_font};font-size:{size * 0.018:.0f}px;letter-spacing:2px;
-  color:{sub_ink};text-transform:uppercase}}
-.rule{{position:absolute;left:42%;right:42%;bottom:11%;height:3px;
-  background:linear-gradient(90deg,{accent_light},{accent});border-radius:99px}}
+.t-rule{{position:absolute;left:5%;top:calc(8.6% + {size * 0.115:.0f}px);
+  width:{size * 0.075:.0f}px;height:{size * 0.006:.0f}px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+.hero-card{{position:absolute;left:6%;right:6%;top:22%;bottom:14.5%;
+  border-radius:{size * 0.022:.0f}px;overflow:hidden;background:{stage_bg};
+  border:1px solid rgba(31,35,40,.07);
+  box-shadow:0 {size * 0.02:.0f}px {size * 0.05:.0f}px rgba(60,48,32,.18),
+    0 {size * 0.004:.0f}px {size * 0.012:.0f}px rgba(60,48,32,.10)}}
+.hero-card .hero{{position:absolute;inset:3%;width:94%;height:94%;object-fit:contain;
+  filter:drop-shadow(0 {size * 0.014:.0f}px {size * 0.026:.0f}px rgba(60,48,32,.18))}}
+.chips{{position:absolute;left:0;right:0;bottom:4.6%;display:flex;
+  justify-content:center;gap:{size * 0.014:.0f}px}}
+.chip{{font-family:{body_font};font-size:{size * 0.0145:.0f}px;font-weight:700;
+  letter-spacing:1.5px;text-transform:uppercase;color:{sub_ink};
+  padding:{size * 0.008:.0f}px {size * 0.018:.0f}px;border-radius:99px;
+  border:1.5px solid rgba(31,35,40,.14);background:rgba(255,255,255,.55)}}
 </style></head><body><div class="stage">
-{kicker and f'<div class="kicker">{kicker}</div>' or ''}
+<div class="kicker">{kicker}</div>
 <div class="dtitle">{headline}</div>
-<div class="hero-wrap"><img src="{_data_url(hero)}" alt=""></div>
+<div class="t-rule"></div>
+<div class="hero-card">
+  <img class="hero" src="{_data_url(hero)}" alt="">
+</div>
 {badge_html}
-{f'<div class="rule"></div><div class="chips">{chips}</div>' if chips else ''}
+{f'<div class="chips">{chips}</div>' if chips else ''}
 </div></body></html>"""
 
 
@@ -673,30 +708,34 @@ def _set_value_html(
     headline = _escape(str(getattr(copy, "headline", "") or "").replace("\n", "<br>"))
     subline = _escape(str(getattr(copy, "subline", "") or "").strip())
     count = max(2, int(set_count or 0) or 2)
+    tagline = subline.upper() or "COMPLETE SET IN ONE ORDER"
+    stage_bg = _edge_tint(hero, "#ffffff")
     scatter = "".join(
-        f'<img src="{_data_url(content)}" style="width:{size * (0.14 if len(details) <= 3 else 0.105):.0f}px;'
-        f'height:{size * (0.14 if len(details) <= 3 else 0.105):.0f}px;object-fit:cover;border-radius:{size * 0.012:.0f}px;'
-        f'opacity:.82;transform:rotate({(-7 + index * 5)}deg);'
+        f'<img src="{_data_url(content)}" style="width:{size * (0.15 if len(details) <= 3 else 0.115):.0f}px;'
+        f'height:{size * (0.15 if len(details) <= 3 else 0.115):.0f}px;object-fit:cover;border-radius:{size * 0.012:.0f}px;'
+        f'transform:rotate({(-5 + index * 5)}deg);'
         f'box-shadow:0 {size * 0.006:.0f}px {size * 0.014:.0f}px rgba(60,48,32,.18)">'
         for index, (content, _label) in enumerate(list(details)[:4])
     )
     cross_items = "".join(
         f'<div style="display:flex;align-items:center;gap:{size * 0.012:.0f}px;'
-        f'margin-top:{size * 0.016:.0f}px">'
+        f'background:rgba(176,106,98,.10);border-radius:99px;'
+        f'padding:{size * 0.009:.0f}px {size * 0.018:.0f}px">'
         f'<span style="width:{size * 0.028:.0f}px;height:{size * 0.028:.0f}px;'
         f'border-radius:50%;background:#b06a62;color:#fff;display:flex;'
-        f'align-items:center;justify-content:center;font-size:{size * 0.018:.0f}px">✕</span>'
-        f'<b style="font-family:{body_font};font-size:{size * 0.019:.0f}px;'
-        f'color:rgba(31,35,40,.62);text-transform:uppercase;letter-spacing:1px">{text}</b></div>'
+        f'align-items:center;justify-content:center;font-size:{size * 0.017:.0f}px;flex:0 0 auto">✕</span>'
+        f'<b style="font-family:{body_font};font-size:{size * 0.018:.0f}px;'
+        f'color:rgba(31,35,40,.68);text-transform:uppercase;letter-spacing:1px">{text}</b></div>'
         for text in ("Separate orders", "Separate shipments", "No guaranteed match")
     )
     check_items = "".join(
         f'<div style="display:flex;align-items:center;gap:{size * 0.012:.0f}px;'
-        f'margin-top:{size * 0.016:.0f}px">'
+        f'background:rgba(46,140,88,.10);border-radius:99px;'
+        f'padding:{size * 0.009:.0f}px {size * 0.018:.0f}px">'
         f'<span style="width:{size * 0.028:.0f}px;height:{size * 0.028:.0f}px;'
         f'border-radius:50%;background:#2e8c58;color:#fff;display:flex;'
-        f'align-items:center;justify-content:center;font-size:{size * 0.018:.0f}px">✓</span>'
-        f'<b style="font-family:{body_font};font-size:{size * 0.019:.0f}px;'
+        f'align-items:center;justify-content:center;font-size:{size * 0.017:.0f}px;flex:0 0 auto">✓</span>'
+        f'<b style="font-family:{body_font};font-size:{size * 0.018:.0f}px;'
         f'color:#1c1e22;text-transform:uppercase;letter-spacing:1px">{text}</b></div>'
         for text in (
             f"All {count} pieces included",
@@ -704,44 +743,51 @@ def _set_value_html(
             "One order, ready to go",
         )
     )
-    tagline = subline.upper() or "COMPLETE SET IN ONE ORDER"
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
   font-family:{head_font};color:{ink}}}
-.dtitle{{position:absolute;left:4.5%;top:5%;width:91%;
-  font-size:{size * 0.048:.0f}px;line-height:1;font-style:italic;
+.dtitle{{position:absolute;left:5%;top:5%;width:88%;
+  font-size:{size * 0.046:.0f}px;line-height:1;font-style:italic;
   letter-spacing:-1px;text-transform:uppercase}}
 .dtitle span{{color:{accent}}}
-.panel{{position:absolute;top:20.5%;height:66%;border-radius:{size * 0.016:.0f}px;
-  overflow:hidden}}
+.t-rule{{position:absolute;left:5%;top:calc(5% + {size * 0.10:.0f}px);
+  width:{size * 0.075:.0f}px;height:{size * 0.006:.0f}px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+.panel{{position:absolute;top:19%;height:68%;border-radius:{size * 0.018:.0f}px;
+  overflow:hidden;display:flex;flex-direction:column;
+  padding:{size * 0.026:.0f}px;gap:{size * 0.018:.0f}px}}
 .panel-head{{font-family:{body_font};font-size:{size * 0.019:.0f}px;font-weight:800;
-  letter-spacing:3px;text-transform:uppercase}}
-.tag{{position:absolute;left:0;right:0;bottom:0;height:{size * 0.075:.0f}px;
+  letter-spacing:3px;text-transform:uppercase;flex:0 0 auto}}
+.scatter-row{{flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+  gap:{size * 0.016:.0f}px;height:{size * 0.19:.0f}px}}
+.items{{flex:1;display:flex;flex-direction:column;justify-content:center;
+  gap:{size * 0.014:.0f}px}}
+.stagebox{{flex:1;border-radius:{size * 0.012:.0f}px;overflow:hidden;position:relative;
+  background:{stage_bg};min-height:0}}
+.stagebox img.hero{{position:absolute;inset:2%;width:96%;height:96%;object-fit:contain}}
+.tag{{position:absolute;left:0;right:0;bottom:0;height:{size * 0.068:.0f}px;
   background:linear-gradient(90deg,{accent_light},{accent});color:#fff;
   display:flex;align-items:center;justify-content:center;
-  font-family:{body_font};font-size:{size * 0.019:.0f}px;font-weight:800;
+  font-family:{body_font};font-size:{size * 0.018:.0f}px;font-weight:800;
   letter-spacing:3px;text-transform:uppercase}}
 </style></head><body><div class="stage">
 <div class="dtitle">{headline}</div>
+<div class="t-rule"></div>
 <div class="panel" style="left:4.5%;width:43.5%;background:#ece7dd;
-  border:2px solid rgba(31,35,40,.10)">
-  <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
-    color:rgba(31,35,40,.55)">BUY SEPARATELY</div>
-  <div style="margin:{size * 0.03:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.155:.0f}px;
-    display:flex;align-items:center;gap:{size * 0.012:.0f}px">{scatter}</div>
-  <div style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0">{cross_items}</div>
+  border:2px solid rgba(31,35,40,.10);padding-bottom:{size * 0.085:.0f}px">
+  <div class="panel-head" style="color:rgba(31,35,40,.55)">BUY SEPARATELY</div>
+  <div class="scatter-row">{scatter}</div>
+  <div class="items">{cross_items}</div>
 </div>
 <div class="panel" style="right:4.5%;width:43.5%;background:#ffffff;
-  border:3px solid {accent}">
-  <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
-    color:{accent}">ONE COMPLETE SET</div>
-  <div style="margin:{size * 0.012:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.44:.0f}px;
-    display:flex;align-items:center;justify-content:center">
-    <img src="{_data_url(hero)}" style="max-width:100%;max-height:100%;object-fit:contain">
+  border:3px solid {accent};padding-bottom:{size * 0.085:.0f}px">
+  <div class="panel-head" style="color:{accent}">ONE COMPLETE SET</div>
+  <div class="stagebox">
+    <img class="hero" src="{_data_url(hero)}" alt="">
   </div>
-  <div style="margin:{size * 0.014:.0f}px {size * 0.026:.0f}px 0">{check_items}</div>
+  <div class="items">{check_items}</div>
 </div>
 <div class="tag">{tagline}</div>
 </div></body></html>"""

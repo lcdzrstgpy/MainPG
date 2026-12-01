@@ -1129,20 +1129,26 @@ def compose_set_cards(
         row_w = cell_w * row_cols + gap * (row_cols - 1)
         x0 = margin + (canvas - margin * 2 - row_w) // 2 + col * (cell_w + gap)
         y0 = grid_top + row * (cell_h + gap)
-        radius = int(cell_h * 0.06)
+        radius = int(cell_h * 0.05)
+        # 卡片：白卡 + 暖描边；图区是「影棚台」满铺（白底抠图贴白台看不出边界），
+        # 底部件名行改左对齐标签（居中大留白像缺内容）。
         draw.rounded_rectangle(
             [x0, y0, x0 + cell_w, y0 + cell_h],
             radius=radius,
             fill=(255, 255, 255),
-            outline=(232, 225, 214),
+            outline=(228, 220, 208),
             width=2,
         )
-        photo_h = int(cell_h * 0.72)
-        photo_zone = (x0 + 2, y0 + 2, x0 + cell_w - 2, y0 + photo_h)
+        photo_h = int(cell_h * 0.74)
+        inset = max(2, int(cell_w * 0.028))
+        stage = (x0 + inset, y0 + inset, x0 + cell_w - inset, y0 + photo_h)
+        draw.rounded_rectangle(
+            stage, radius=max(2, int(radius * 0.7)), fill=(247, 244, 238)
+        )
         try:
             piece = Image.open(BytesIO(content)).convert("RGB")
-            zone_w = photo_zone[2] - photo_zone[0]
-            zone_h = photo_zone[3] - photo_zone[1]
+            zone_w = stage[2] - stage[0]
+            zone_h = stage[3] - stage[1]
             scale = min(zone_w / piece.width, zone_h / piece.height) * 0.94
             piece = piece.resize(
                 (max(1, int(piece.width * scale)), max(1, int(piece.height * scale))),
@@ -1151,25 +1157,33 @@ def compose_set_cards(
             image.paste(
                 piece,
                 (
-                    photo_zone[0] + (zone_w - piece.width) // 2,
-                    photo_zone[1] + (zone_h - piece.height) // 2,
+                    stage[0] + (zone_w - piece.width) // 2,
+                    stage[1] + (zone_h - piece.height) // 2,
                 ),
             )
         except Exception:  # noqa: BLE001 - 一张抠图坏了不毁整版
             pass
+        label_y = y0 + photo_h + (cell_h - photo_h) // 2
+        bar_w = max(2, int(canvas * 0.007))
+        bar_h = int(canvas * 0.030)
+        draw.rounded_rectangle(
+            [x0 + inset, label_y - bar_h // 2, x0 + inset + bar_w, label_y + bar_h // 2],
+            radius=bar_w // 2,
+            fill=(255, 106, 0),
+        )
         text, text_font = _fit_label_to_cell(
             draw,
             enrich_piece_label(str(label or f"Piece {index + 1}"), copy.bullets or []),
-            base_size=int(canvas * 0.022),
-            max_width=cell_w - int(canvas * 0.04),
-            min_size=int(canvas * 0.014),
+            base_size=int(canvas * 0.021),
+            max_width=cell_w - inset * 2 - bar_w - int(canvas * 0.014),
+            min_size=int(canvas * 0.0135),
         )
         draw.text(
-            (x0 + cell_w // 2, y0 + photo_h + (cell_h - photo_h) // 2),
+            (x0 + inset + bar_w + int(canvas * 0.011), label_y),
             text,
             font=text_font if text_font is not None else label_font,
-            fill=(40, 42, 48),
-            anchor="mm",
+            fill=(32, 34, 40),
+            anchor="lm",
         )
         badge = int(canvas * 0.034)
         draw.ellipse([x0 + 8, y0 + 8, x0 + 8 + badge, y0 + 8 + badge], fill=(255, 106, 0))
