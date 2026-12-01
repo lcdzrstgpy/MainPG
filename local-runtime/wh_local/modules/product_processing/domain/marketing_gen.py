@@ -1150,18 +1150,68 @@ def parse_scene_check_response(text: str) -> bool | None:
     return bool(data.get("ok"))
 
 
+# 套装生活场景的环境：按品类写实（夹克套装放「工作台/台面」是错的——衣服
+# 不会摊在工作台上；工具才有工作台）。未命中品类用干净的家居角落。
+_SET_LIFESTYLE_SCENES: dict[str, str] = {
+    "apparel_accessories": (
+        "a bright modern bedroom or entryway, the pieces neatly laid out on a bed "
+        "or hanging against a clean wall"
+    ),
+    "hand_tools": "a clean workshop bench",
+    "auto_accessories": "a clean garage or driveway",
+    "garden_tools": "a sunlit garden patio",
+    "sports_outdoor": "an outdoor trail or a gym bench",
+    "home_kitchen": "a bright kitchen countertop",
+    "beauty_tools": "a clean bathroom vanity",
+    "passive_tech": "a tidy modern desk",
+    "office_stationery": "a clean office desk",
+    "pet_supplies": "a bright home corner with a pet bed",
+    "adult_games": "a cosy living-room table",
+}
+# 套装影棚摆法：服装用平铺/隐形模特，工具器械用整齐分组；都不是「堆在一起」。
+_SET_STUDIO_PRESENTATIONS: dict[str, str] = {
+    "apparel_accessories": (
+        "styled as a clean flat lay or on invisible ghost mannequins, every garment "
+        "fully shaped and wearable"
+    ),
+    "hand_tools": "laid out on a clean surface, neatly spaced",
+    "auto_accessories": "laid out on a clean surface, neatly spaced",
+    "garden_tools": "laid out on a clean surface, neatly spaced",
+    "home_kitchen": "arranged neatly on a clean surface",
+    "beauty_tools": "arranged neatly on a clean surface",
+}
+
+
+def _set_lifestyle_scene(category_id: str) -> str:
+    return _SET_LIFESTYLE_SCENES.get(
+        str(category_id or "").strip().lower(), "a clean bright home interior"
+    )
+
+
+def _set_studio_presentation(category_id: str) -> str:
+    return _SET_STUDIO_PRESENTATIONS.get(
+        str(category_id or "").strip().lower(),
+        "arranged as a tidy group with clear gaps between pieces",
+    )
+
+
 def build_set_scene_prompt(
-    set_count: int, pieces: Sequence[str] = (), *, lifestyle: bool = False
+    set_count: int,
+    pieces: Sequence[str] = (),
+    *,
+    lifestyle: bool = False,
+    category_id: str = "",
+    style_template: str = "auto",
 ) -> str:
     """套装「场景化升级」提示词：以本地合成图为参考重绘。
 
     ``lifestyle=False``（默认）：干净影棚全家福（件排布清晰、无道具）。
-    ``lifestyle=True``：真实生活/工作场景实拍——listing 里最抓人的一张，
-    允许环境与少量自然道具，但商品必须严格保持原样、件数一个不少。
+    ``lifestyle=True``：真实生活场景实拍——环境按 ``category_id`` 选（衣服进
+    卧室/玄关，工具进工作台），不再把所有品类硬塞到「工作台/台面/书桌」。
 
-    硬约束是件数与各件的形状/颜色不得变——重绘只为去掉本地合成的拼贴感，
-    绝不能增删/合并/改造任何一件。``pieces`` 是各件英文名：点名比泛泛
-    说「N 件」更防漏件/并件。
+    硬约束是件数与各件的形状/颜色不得变。**参考图只提供商品本身**：本地合成
+    图可能带供应商贴图（中文卖点、火焰图标、拼贴边），提示词必须显式要求
+    忽略且不要复刻参考图的背景/贴图/文字，否则模型会把它们一起重画出来。
     """
     count = max(2, int(set_count or 2))
     names = [str(item or "").strip() for item in (pieces or ()) if str(item or "").strip()]
@@ -1170,33 +1220,32 @@ def build_set_scene_prompt(
         named = f" ({', '.join(names[:8])})"
     if lifestyle:
         return (
-            f"Recreate the product set from the reference image as a real-life lifestyle "
-            f"photograph. Show EXACTLY {count} separate pieces{named} in a natural "
-            "environment where this product would actually be used (a clean workbench, "
-            "countertop or desk that fits the product), with soft daylight and only a "
-            "few subtle props to give context. The pieces are the ONLY product: keep "
-            "every piece exactly as in the reference (same shapes, colours, materials "
-            "and details), all pieces fully visible and clearly readable, arranged with "
-            "a clear hierarchy (the main piece in front). Do NOT add, omit, merge, "
-            "restyle or redraw any piece, and do not add other products of the same "
-            "kind. Remove any stickers, badges, flame graphics, promo icons, inset "
-            "photos and text that appear in the reference. Photorealistic, natural "
-            "shadows, shallow depth of field. "
-            "No text, no logo, no watermark."
+            f"Real-life lifestyle photograph of the exact product from the reference "
+            f"photos, set in {_set_lifestyle_scene(category_id)}: a natural environment "
+            f"with soft daylight and only a few subtle props. Show EXACTLY {count} "
+            f"separate pieces{named}, each with the same shape, colour, material and "
+            "details as the reference, all pieces fully visible and clearly readable, "
+            "arranged with a clear visual hierarchy (the main piece in front). The "
+            "reference is a product source only: ignore and do NOT reproduce its "
+            "background, collage, stickers, flame graphics, badges, inset photos or any "
+            "text. Do NOT add, omit, merge, restyle or redraw any piece, and do not add "
+            "other products of the same kind. Photorealistic, natural shadows."
         )
     arrangement = (
         "grouped into tidy clusters"
         if count >= 6
         else "gently staggered like just unboxed"
     )
+    lighting = _promo_lighting(category_id, style_template=style_template)
     return (
-        f"Recreate the product set from the reference image as a premium studio photograph. "
-        f"Keep EXACTLY {count} separate pieces{named}: same pieces, same colours and "
-        "faithful shapes as the reference. Do NOT add, omit, merge, restyle or redraw "
-        "any piece. Compose the group with a clear visual hierarchy: the main piece "
-        f"slightly dominant in the middle, the others a little smaller around it, {arrangement}. "
-        "Clean seamless soft backdrop, professional studio lighting, gentle natural "
-        "shadows, photorealistic. The whole group centred with generous even empty "
-        "margins on all four sides. Remove any stickers, badges, flame graphics, promo "
-        "icons, inset photos and text from the reference. No text, no props, no watermark."
+        f"Professional packshot photograph of the exact product from the reference "
+        f"photos: {_set_studio_presentation(category_id)}. Show EXACTLY {count} "
+        f"separate pieces{named}, each with the same shape, colour, material and details "
+        "as the reference. Do NOT add, omit, merge, restyle or redraw any piece. "
+        f"Compose the group with a clear visual hierarchy: the main piece slightly "
+        f"dominant, the others a little smaller around it, {arrangement}, with clear "
+        "gaps between pieces. The reference is a product source only: ignore and do NOT "
+        "reproduce its background, collage, stickers, flame graphics, badges, inset "
+        f"photos or any text. {lighting} The whole group centred with generous even "
+        "empty margins on all four sides. No text, no props, no watermark."
     )

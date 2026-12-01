@@ -4840,6 +4840,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes=ai_notes,
                 pro_state=pro_state,
                 tier=image_tier,
+                category_id=category_id,
+                style_template=style_template,
             )
             if _SET_SCENE_TEMPLATE in selected:
                 # 场景实拍单独升级一版：真实环境 + 环境光/少量道具；件数 QC 同样把关。
@@ -4855,6 +4857,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     pro_state=pro_state,
                     tier=image_tier,
                     lifestyle=True,
+                    category_id=category_id,
+                    style_template=style_template,
                 )
             if ai_notes is not None:
                 # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
@@ -6170,6 +6174,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         pro_state: dict[str, Any],
         tier: str = "highest",
         lifestyle: bool = False,
+        category_id: str = "",
+        style_template: str = "auto",
     ) -> bytes:
         """套装「场景化升级」：本地合成图作参考让模型重绘。
 
@@ -6186,7 +6192,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-            prompt = build_set_scene_prompt(set_count, pieces, lifestyle=lifestyle)
+            prompt = build_set_scene_prompt(
+                set_count,
+                pieces,
+                lifestyle=lifestyle,
+                category_id=category_id,
+                style_template=style_template,
+            )
             scene_refs = [
                 self._marketing_vision_data_url(set_hero),
                 *[str(r) for r in refs[:2]],
@@ -6776,6 +6788,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 judge_refs=judge_refs,
                 ai_notes=ai_notes,
                 pro_state=pro_state,
+                category_id=category_id,
             )
             if template == _SET_SCENE_TEMPLATE:
                 # 场景实拍单独升级一版（真实环境）。
@@ -6790,6 +6803,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes=ai_notes,
                     pro_state=pro_state,
                     lifestyle=True,
+                    category_id=category_id,
                 )
         blocks = render_blocks(
             plan=plan, copy=copy, refs=refs, render=_render, category_id=category_id,

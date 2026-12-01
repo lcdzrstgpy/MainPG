@@ -2195,7 +2195,7 @@ def test_set_lineup_title_and_eight_piece_capacity() -> None:
     prompt = build_set_scene_prompt(3, ["Jaws", "Grip", "Blade"])
     assert "EXACTLY 3 separate pieces (Jaws, Grip, Blade)" in prompt
     # 件名数量与件数不符就不点名（不给模型混乱信息）
-    assert "(" not in build_set_scene_prompt(3, ["Jaws"])
+    assert "Jaws" not in build_set_scene_prompt(3, ["Jaws"])
 
 
 def test_marketing_set_hero_maps_piece_coords_through_compose(monkeypatch) -> None:
@@ -2465,13 +2465,30 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "visual hierarchy" in prompt
     assert "gently staggered" in prompt
     assert "tidy clusters" in build_set_scene_prompt(7)
-    # 场景实拍：真实环境 + 允许环境道具，但商品件数/外观仍是硬约束
+    # 参考图只提供商品：必须显式要求忽略拼图/贴图/文字，否则模型会照抄
+    assert "ignore and do NOT reproduce" in prompt
+    assert "stickers" in prompt
+    # 场景实拍：环境按品类走（夹克套装放工作台是错的），件数/外观仍是硬约束
     life = build_set_scene_prompt(3, ["Jaws", "Grip", "Blade"], lifestyle=True)
-    assert "real-life lifestyle" in life
+    assert "lifestyle photograph" in life
     assert "natural environment" in life
     assert "only a few subtle props" in life
     assert "Do NOT add, omit, merge" in life
     assert "seamless soft backdrop" not in life
+    apparel_life = build_set_scene_prompt(
+        2, ["padded jacket", "track pants"], lifestyle=True,
+        category_id="apparel_accessories",
+    )
+    assert "bedroom or entryway" in apparel_life
+    assert "workbench" not in apparel_life
+    tools_life = build_set_scene_prompt(
+        3, ["Jaws", "Grip", "Blade"], lifestyle=True, category_id="hand_tools"
+    )
+    assert "workshop bench" in tools_life
+    apparel_studio = build_set_scene_prompt(
+        2, ["padded jacket", "track pants"], category_id="apparel_accessories"
+    )
+    assert "ghost mannequins" in apparel_studio
 
     # 打样组件（信息图同款语言）：全家福海报与组合价值对比
     from wh_local.modules.product_processing.domain.infographic_composer import (
