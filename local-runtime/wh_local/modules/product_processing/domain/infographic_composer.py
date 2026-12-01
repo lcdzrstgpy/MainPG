@@ -81,6 +81,40 @@ def _data_url(content: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(bytes(content or b"")).decode()
 
 
+def _tighten_hero(content: bytes, keep: float = 0.045) -> bytes:
+    """显示前把 hero 裁到商品内容包围盒（四周留 keep 边）。
+
+    AI 影棚图/合成图常带大量留白，contain 排版后商品显得很小（用户点名
+    「商品太小」）。只裁背景不动商品；bbox 覆盖整幅或裁不出来就原样返回。
+    引线坐标绑定原图的版式（清单/细节标注）不要调用本函数。
+    """
+    try:
+        from PIL import Image  # noqa: PLC0415
+
+        from .premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+        ratios = content_bbox_ratios(content)
+        if not ratios:
+            return content
+        left, top, right, bottom = ratios
+        if (right - left) >= 0.94 and (bottom - top) >= 0.94:
+            return content
+        with Image.open(BytesIO(bytes(content or b""))) as opened:
+            image = opened.convert("RGB")
+        width, height = image.size
+        box = (
+            max(0, int((left - keep) * width)),
+            max(0, int((top - keep) * height)),
+            min(width, int((right + keep) * width)),
+            min(height, int((bottom + keep) * height)),
+        )
+        buffer = BytesIO()
+        image.crop(box).save(buffer, format="JPEG", quality=92)
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 收紧失败用原图
+        return content
+
+
 def _edge_tint(content: bytes, fallback: str = "#f3eee5") -> str:
     """取图片边缘主色：contain 留白用同色铺台面，看不出图片矩形边界。
 
@@ -450,6 +484,11 @@ def _details_document(
     from .html_composer import _badge_pill, _promo_palette, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
 
+    # 引线坐标绑定原图构图，有引线时不能动 hero；没有引线（AI hero）就裁掉
+    # 多余留白把商品放大。
+    if not callout_parts:
+        hero = _tighten_hero(hero)
+
     palette = _promo_palette(category_id, hero)
     accent = palette["accent"]
     accent_dark = palette["dark"]
@@ -633,6 +672,8 @@ def _set_family_html(
         "0 12px 28px rgba(60,48,32,.30)",
     )
     kicker = "COMPLETE SET"
+    # 商品放大：显示前裁掉 hero 的多余留白（用户点名「商品太小」）。
+    hero = _tighten_hero(hero)
     # 商品台：台面色采样 hero 边缘主色，contain 留白与图同色——白底 hero
     # 不再露出硬白块，也不需要模糊回声（亮度差会留接缝）。
     stage_bg = _edge_tint(hero, "#f6f2ea" if bright else "#171a20")
@@ -708,6 +749,8 @@ def _set_value_html(
     subline = _escape(str(getattr(copy, "subline", "") or "").strip())
     count = max(2, int(set_count or 0) or 2)
     tagline = subline.upper() or "COMPLETE SET IN ONE ORDER"
+    # 商品放大：右图台面里的全家福裁掉多余留白，商品更大更聚焦。
+    hero = _tighten_hero(hero)
     stage_bg = _edge_tint(hero, "#ffffff")
     scatter = "".join(
         f'<img src="{_data_url(content)}" style="width:{size * (0.15 if len(details) <= 3 else 0.115):.0f}px;'

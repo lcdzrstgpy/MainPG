@@ -5645,17 +5645,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if not self._marketing_crop_has_subject(cropped):
                 crop_skipped += 1
                 continue
-            # 模特手臂/腿不能进细节卡（用户明确要求画面里不出现模特）：肤色像素
-            # 占比过高的裁切直接跳过，避免「商品特写」其实是一截胳膊。
             # 模特手臂/腿不能进细节卡（用户明确要求画面里不出现模特）：肤色
-            # 占比超「干净」上限的裁切让视觉定夺——米色商品放行，真模特跳过。
+            # 占比超「干净」上限的裁切让视觉定夺——米色商品放行；真模特不直接
+            # 弃图，改走「AI 去人重绘」（提示词禁人物，结果验人合格才用），
+            # 重绘不出宁可缺这张，也绝不把模特排进细节卡。
+            had_person = False
             if (
                 self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_CLEAN_MAX
                 and self._marketing_has_person_vision(cropped, ai_notes=ai_notes)
             ):
-                skin_skipped += 1
-                continue
-            if reference_blocks:
+                had_person = True
+            if reference_blocks and not had_person:
                 crop_blocks = self._marketing_subject_rgb_blocks(cropped)
                 if self._marketing_palette_mismatch(
                     crop_blocks, reference_blocks, _DETAIL_COLOR_MAX_DISTANCE
@@ -5681,7 +5681,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     chinese_skipped += 1
                     continue
             # 同风格重绘：白底/灰底供应商近景 → 主图同场景/光线的微距特写。
-            # 不合格（换色/换件/画出字/重绘失败）自动回退这张原图裁切。
+            # 不合格（换色/换件/画出字/重绘失败）自动回退这张原图裁切；
+            # 源裁切带模特时只认「重绘后无人」的结果，回退也不用带人的原图。
             styled = self._marketing_style_detail(
                 cropped,
                 label_text,
@@ -5692,7 +5693,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes=ai_notes,
                 pro_state=pro_state,
             )
-            if styled:
+            if had_person:
+                if styled and not self._marketing_has_person_vision(
+                    styled, ai_notes=ai_notes
+                ):
+                    images.append((styled, label_text))
+                    styled_count += 1
+                else:
+                    skin_skipped += 1
+                    continue
+            elif styled:
                 images.append((styled, label_text))
                 styled_count += 1
             else:
@@ -5722,8 +5732,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if chinese_skipped:
                 ai_notes.append(f"marketing:detail:chinese-skip:{chinese_skipped}")
         # 全部候选被闸门拦掉（多色款颜色闸/文字图/裁切不合格）时不能一张小图都不给：
-        # 从参考图商品区域沿长轴切段兜底。真实像素、不重绘、颜色必然一致；标签是
-        # 中性「Detail N」，不编造部位名。
+        # 从参考图商品区域沿长轴切段兜底。默认真实像素、不重绘、颜色必然一致；
+        # 标签是中性「Detail N」，不编造部位名（只有切到模特时才重绘去人）。
         if not images and reference_bytes:
             try:
                 from io import BytesIO  # noqa: PLC0415
@@ -5754,11 +5764,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         >= _DETAIL_SKIN_CLEAN_MAX
                         and self._marketing_has_person_vision(cropped, ai_notes=ai_notes)
                     ):
-                        skin_skipped += 1
-                        continue
-                    images.append(
-                        (lift_detail_exposure(cropped), spec.display_label)
-                    )
+                        # 切到模特（原图是穿拍图）：真实像素里有人就出不了干净图，
+                        # 只能现场重绘一张纯商品特写（提示词禁人物，验人后才用）。
+                        styled = self._marketing_style_detail(
+                            cropped,
+                            spec.display_label,
+                            category_id=category_id,
+                            style_template=style_template,
+                            image_tier=image_tier,
+                            reference_data_url=reference_url,
+                            ai_notes=ai_notes,
+                            pro_state=pro_state,
+                        )
+                        if styled and not self._marketing_has_person_vision(
+                            styled, ai_notes=ai_notes
+                        ):
+                            images.append((styled, spec.display_label))
+                        else:
+                            skin_skipped += 1
+                            continue
+                    else:
+                        images.append(
+                            (lift_detail_exposure(cropped), spec.display_label)
+                        )
                 if images and ai_notes is not None:
                     ai_notes.append(f"marketing:detail:fallback-crop:{len(images)}")
             except Exception:  # noqa: BLE001 - 兜底失败就是没有小图，不阻断出图
