@@ -5193,8 +5193,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 套装已有 AI 干净重绘时，白底主图从它派生（源图抠图可能带贴图痕迹）。
         if is_set_mode and set_scene_hero:
             derived_hero = set_scene_hero
+        # 源图不是干净商品图（模特/场景实拍、带贴图）时，本地抠图会留下一整块
+        # 矩形底或「小人」：直接交给专用白底生图，不要从这类 hero 派生。
+        source_is_clean_product = False
+        if reference_bytes:
+            try:
+                source_is_clean_product = (
+                    self._marketing_reference_score(reference_bytes) >= 0.55
+                )
+            except Exception:  # noqa: BLE001 - 打分失败按不干净处理
+                source_is_clean_product = False
+        allow_derived_white = not is_set_mode or (
+            source_is_clean_product and not set_source_had_text
+        )
         # 原始图不可用时，再从已生成的 hero 本地派生。
-        if derived_hero and not white_main_path:
+        if derived_hero and not white_main_path and allow_derived_white:
             white_bytes = b""
             white_source = ""
             try:
