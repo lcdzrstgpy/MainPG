@@ -2465,6 +2465,16 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "object-fit:cover" in scene
 
 
+def test_white_main_derives_from_clean_set_hero() -> None:
+    """白底主图派生源必须优先套装本地合成图：场景实拍带环境道具，抠图会夹带背景。"""
+    from pathlib import Path as _Path
+
+    import wh_local.modules.product_processing.service as service_module
+
+    source = _Path(service_module.__file__).read_text(encoding="utf-8")
+    assert "derived_hero = set_hero" in source
+
+
 def test_set_fallback_templates_dedupe() -> None:
     """套装降级映射后必须去重：否则同一张「大字卖点」会重复出 2-3 次。"""
     from wh_local.modules.product_processing.service import _set_fallback_templates

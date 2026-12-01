@@ -4602,7 +4602,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         white_copy = copies.get(selected[0]) if selected else None
         values: list[str] = []
         white_main_path = ""
-        derived_hero = b""
+        # 白底主图派生源优先用套装本地合成图：循环里第一张若是场景实拍（带环境
+        # 道具），抠出来的「白底主图」会夹带背景物；本地合成图是干净商品。
+        derived_hero = set_hero
         # 终检用的真实商品参考图（最多 1 张，压到视觉尺寸）。
         judge_refs = self._marketing_judge_reference_urls(refs)
         # Pro 熔断状态按商品维护：第一次「Pro 不可用」后，本商品剩余候选直接走默认档。
