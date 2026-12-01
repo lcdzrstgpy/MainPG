@@ -963,6 +963,8 @@ A single product = 1. A set of three pliers = 3.
 Count ONLY the actual sellable pieces a buyer receives (garments, tools, items).
 Never count hangers, mannequins, stands, racks, packaging, boxes, stickers, badges,
 decorative graphics, close-up insets or anything printed on the photo as a piece.
+Styling accessories placed for the photo (handbags, shoes, belts, jewellery, hats,
+sunglasses) are NOT pieces unless the listing text names them.
 Layers of one garment (lining, collar, hood, belt) are not separate pieces.
 If the pieces are distinguishable, also name each piece with a short English label
 (2-4 words, no brand names, no invented parts) and give the centre of each piece.

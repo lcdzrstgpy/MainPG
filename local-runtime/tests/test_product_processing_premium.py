@@ -692,6 +692,40 @@ def test_set_count_prompt_and_set_rule() -> None:
     assert "do not omit any" in prompt
 
 
+def test_accessory_pieces_dropped_unless_listed_in_title() -> None:
+    """搭配用的包/鞋不是套装件：标题没点名就剔除并校正件数（避免虚假随附声明）。"""
+    from wh_local.modules.product_processing.service import (
+        _drop_unlisted_accessory_pieces,
+    )
+
+    pieces = [
+        {"name": "sleeveless white top", "x": 200, "y": 200},
+        {"name": "white wide-leg trousers", "x": 500, "y": 400},
+        {"name": "metallic clutch", "x": 700, "y": 600},
+        {"name": "open-toe sandals", "x": 800, "y": 700},
+    ]
+    count, kept, dropped = _drop_unlisted_accessory_pieces(
+        4, pieces, "2026无袖长裤套装"
+    )
+    assert count == 2
+    assert [item["name"] for item in kept] == [
+        "sleeveless white top",
+        "white wide-leg trousers",
+    ]
+    assert dropped == ["metallic clutch", "open-toe sandals"]
+
+    # 标题真的点名了包/鞋（如「包鞋套装」）→ 视为随附，保留
+    count, kept, dropped = _drop_unlisted_accessory_pieces(
+        4, pieces, "度假沙滩包鞋套装"
+    )
+    assert count == 4 and not dropped
+
+    # "phone stand" 这类非配件商品不受影响；单件不处理
+    assert _drop_unlisted_accessory_pieces(
+        2, [{"name": "phone stand"}, {"name": "cable"}], "支架套装"
+    )[0] == 2
+
+
 def test_qc_prompt_ignores_brand_text() -> None:
     """AI 不应被要求复刻品牌刻字；QC 不能因此误杀好图。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (

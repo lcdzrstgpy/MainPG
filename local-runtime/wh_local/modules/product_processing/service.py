@@ -304,6 +304,68 @@ def _title_set_count(title: str) -> int:
     return value if 2 <= value <= 8 else 0
 
 
+# 搭配展示用的配件（包/鞋/腰带/首饰/帽/墨镜）：1688 套装图常把它们摆进画面，
+# 视觉会误当成套装件。英文件名 → 标题里出现这些中文词才说明是「真的随附」。
+_ACCESSORY_PIECE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "clutch": ("包",),
+    "handbag": ("包",),
+    "purse": ("包",),
+    "tote": ("包",),
+    "bag": ("包",),
+    "sandals": ("鞋",),
+    "shoes": ("鞋",),
+    "heels": ("鞋", "高跟"),
+    "sneakers": ("鞋", "运动鞋"),
+    "boots": ("靴",),
+    "loafers": ("鞋",),
+    "slippers": ("鞋", "拖鞋"),
+    "belt": ("腰带", "皮带"),
+    "hat": ("帽",),
+    "cap": ("帽",),
+    "beanie": ("帽",),
+    "scarf": ("围巾", "丝巾"),
+    "sunglasses": ("墨镜", "眼镜"),
+    "glasses": ("眼镜",),
+    "watch": ("手表", "腕表"),
+    "necklace": ("项链",),
+    "earrings": ("耳环", "耳钉"),
+    "bracelet": ("手链", "手镯"),
+    "ring": ("戒指",),
+    "jewelry": ("首饰", "饰品"),
+}
+
+
+def _drop_unlisted_accessory_pieces(
+    count: int, pieces: list[dict], listing_text: str
+) -> tuple[int, list[dict], list[str]]:
+    """剔除「仅作搭配展示」的配件，避免虚假的随附声明。
+
+    实测 2 件套（无袖上衣 + 阔腿裤）被视觉数成 4 件：画面里搭配的银色手包和
+    凉鞋被当成套装件，角标与 IN THE BOX 都声称「4 件套随附」。这里按标题/
+    说明兜底：件名是配件且标题完全没提（包/鞋/腰带/首饰/帽/墨镜）就剔除，
+    并把件数校正为真实件数（剩余 ≥2 才校正，否则保持原样不动）。
+    """
+    if count <= 2 or not pieces:
+        return count, list(pieces), []
+    text = str(listing_text or "")
+    kept: list[dict] = []
+    dropped: list[str] = []
+    for item in pieces:
+        name = str(item.get("name") or "").lower()
+        keywords: tuple[str, ...] | None = None
+        for english, zh_words in _ACCESSORY_PIECE_KEYWORDS.items():
+            if re.search(rf"\b{re.escape(english)}\b", name):
+                keywords = zh_words
+                break
+        if keywords and not any(word in text for word in keywords):
+            dropped.append(str(item.get("name") or ""))
+            continue
+        kept.append(item)
+    if not dropped or len(kept) < 2:
+        return count, list(pieces), []
+    return len(kept), kept, dropped
+
+
 def _extract_title_piece_names(title: str, extra_text: str = "") -> list[str]:
     """从标题/补充文本提取真件清单（只认显式枚举「Includes: A, B, C / 含 A、B」）。
 
@@ -5992,6 +6054,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             count, pieces = 1, []
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-count:error:{str(exc)[:120]}")
+        # 搭配配件（包/鞋/首饰…）不是套装件：标题没点名就剔除并校正件数，
+        # 否则角标和 IN THE BOX 会声称包含买家实际收不到的配件。
+        count, pieces, dropped_props = _drop_unlisted_accessory_pieces(
+            count, pieces, f"{title} {extra_text}"
+        )
+        if dropped_props and ai_notes is not None:
+            ai_notes.append(
+                "marketing:set-pieces:prop-dropped:" + "|".join(dropped_props)[:140]
+            )
         # 件数以「主图视觉结果」为准：合成 hero 直接来自主图，标题写错（漏件/虚标）
         # 时若按标题取小，会出现「图上 5 件、角标写 3-PIECE」的自相矛盾。标题线索
         # 只用于留痕，不覆盖视觉件数。
