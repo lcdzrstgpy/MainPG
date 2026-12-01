@@ -4555,6 +4555,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 pieces_out=set_pieces,
                 pieces_meta_out=set_pieces_meta,
             )
+        # 品类只判断一次：整批版式共用同一个大类片段（每商品 +1 次视觉调用）。
+        # 先判品类再挑细节：细节特写重绘要和 hero 用同一套场景/光线。
+        # （上移到件卡构建前：带模特的件卡要现场生成纯商品件图，同样要用品类/熔断。）
+        category_id = self._marketing_category_id(
+            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
+        )
+        pro_state: dict[str, Any] = {"enabled": True}
         # 套装 hero：原图抠图本地合成（件数/颜色 100% 保真）；顺带拿到各件的
         # 画布坐标与真实抠图，供「套装清单 / 件件一卡」两个专属版式使用。
         set_hero = b""
@@ -4577,17 +4584,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if not set_hero:
                     break
                 name = str(item.get("name") or "").strip()
-                # 件卡优先从合成后的干净影棚图裁：原图是模特穿拍，按坐标直接裁
-                # 会把手臂/小腿带进缩略图（用户明确不要模特）；合成图上只有抠
-                # 出来的商品本体。裁失败再回退原图件裁切。
-                card = (
-                    self._marketing_piece_card_from_hero(
-                        set_hero, item.get("x"), item.get("y")
-                    )
-                    if item.get("x") is not None
-                    else b""
+                # 件卡只出不含模特的图：干净裁切直接用，出现模特就现场生成纯
+                # 商品件图，生成不出宁可弃卡（版式按件卡缺失降级）。
+                card = self._marketing_piece_card(
+                    set_hero,
+                    item,
+                    category_id=category_id,
+                    style_template=style_template,
+                    image_tier=image_tier,
+                    ai_notes=ai_notes,
+                    pro_state=pro_state,
                 )
-                card = card or item.get("crop") or b""
                 if card:
                     set_piece_cards.append((card, name))
                 if item.get("x") is not None:
@@ -4676,16 +4683,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
         if ai_notes is not None and dedupe_notes:
             ai_notes.append("marketing:layout-mix:" + "|".join(dedupe_notes))
-        # 品类只判断一次：整批版式共用同一个大类片段（每商品 +1 次视觉调用）。
-        # 先判品类再挑细节：细节特写重绘要和 hero 用同一套场景/光线。
-        category_id = self._marketing_category_id(
-            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
-        )
         # 细节卡用原始商品图的真实近景做锚（视觉挑图 + 按图给标签），再重绘成与
         # hero 同风格的特写：主图一旦被模型改件，从主图裁的「细节」必然也是错的。
         # 只有选中的版式真的需要细节卡时才挑图，纯 hero 版式不花这次视觉调用。
         # Pro 熔断状态按商品维护：细节重绘也要共用，否则 Pro 不可用时每张细节都白试。
-        pro_state: dict[str, Any] = {"enabled": True}
         detail_images: list[tuple[bytes, str]] = []
         if any(plan_for(item).details for item in selected):
             detail_images = self._marketing_detail_images(
@@ -6457,8 +6458,55 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 buffer, format="JPEG", quality=92
             )
             return buffer.getvalue()
-        except Exception:  # noqa: BLE001 - 裁不出就回退原图件裁切
+        except Exception as exc:  # noqa: BLE001 - 裁不出就回退原图件裁切
+            _LOGGER.warning("piece-card-from-hero failed: %r", exc)
             return b""
+
+    def _marketing_piece_card(
+        self,
+        hero: bytes,
+        item: Mapping[str, Any],
+        *,
+        category_id: str = "",
+        style_template: str = "auto",
+        image_tier: str = "highest",
+        ai_notes: list[str] | None = None,
+        pro_state: dict[str, Any] | None = None,
+    ) -> bytes:
+        """套装件卡只出不含模特的图（用户要求成图不出现模特）。
+
+        干净裁切（合成影棚图 / 原图）肤色占比低就直接用；出现模特（原图常是
+        穿拍图）就直接生成一张纯商品件图（重绘提示词禁人物，结果再过肤色闸），
+        生成不出来宁可弃卡——版式按件卡缺失自动降级，不会排出半截胳膊。
+        """
+        name = str(item.get("name") or "").strip()
+        hero_card = (
+            self._marketing_piece_card_from_hero(hero, item.get("x"), item.get("y"))
+            if item.get("x") is not None
+            else b""
+        )
+        source_crop = item.get("crop") or b""
+        for candidate in (hero_card, source_crop):
+            if (
+                candidate
+                and self._marketing_crop_skin_ratio(candidate) < _DETAIL_SKIN_MAX_RATIO
+            ):
+                return candidate
+        base = hero_card or source_crop
+        if not base:
+            return b""
+        styled = self._marketing_style_detail(
+            base,
+            name,
+            category_id=category_id,
+            style_template=style_template,
+            image_tier=image_tier,
+            ai_notes=ai_notes,
+            pro_state=pro_state,
+        )
+        if styled and self._marketing_crop_skin_ratio(styled) < _DETAIL_SKIN_MAX_RATIO:
+            return styled
+        return b""
 
     def _marketing_tighten_hero(self, content: bytes) -> bytes:
         """把 AI 影棚 hero 裁到商品内容包围盒（留 2% 边），避免版式里商品过小。
@@ -6978,6 +7026,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_piece_cards: list[tuple[bytes, str]] = []
         set_piece_centers: list[dict] = []
         reference_bytes = b""
+        # 品类/Pro 熔断上移到件卡构建前：带模特的件卡要现场生成纯商品件图。
+        category_id = self._marketing_category_id(
+            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
+        )
+        pro_state: dict[str, Any] = {"enabled": True}
         if is_set_mode:
             reference_bytes = self._marketing_reference_bytes(refs[0])
             if reference_bytes:
@@ -6998,16 +7051,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
                 for item in hero_pieces:
                     name = str(item.get("name") or "").strip()
-                    # 与批量入口同口径：件卡优先从合成影棚图裁（原图是模特穿拍，
-                    # 直接裁会把手臂/小腿带进缩略图），裁失败才回退原图件裁切。
-                    card = (
-                        self._marketing_piece_card_from_hero(
-                            set_hero, item.get("x"), item.get("y")
-                        )
-                        if item.get("x") is not None
-                        else b""
+                    # 与批量入口同口径：件卡只出不含模特的图，出现模特就现场
+                    # 生成纯商品件图，生成不出宁可弃卡（版式按件卡缺失降级）。
+                    card = self._marketing_piece_card(
+                        set_hero,
+                        item,
+                        category_id=category_id,
+                        ai_notes=ai_notes,
+                        pro_state=pro_state,
                     )
-                    card = card or item.get("crop") or b""
                     if card:
                         set_piece_cards.append((card, name))
                     if item.get("x") is not None:
@@ -7060,7 +7112,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             0,
         )
         judge = DoubaoArkClient(usage_kind="vision")
-        pro_state: dict[str, Any] = {"enabled": True}
         judge_refs = self._marketing_judge_reference_urls(refs)
 
         def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
@@ -7095,9 +7146,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     return b""
             return content
 
-        category_id = self._marketing_category_id(
-            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
-        )
         detail_candidates = list(
             dict.fromkeys(
                 str(value or "").strip()

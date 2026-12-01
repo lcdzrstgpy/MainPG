@@ -2662,6 +2662,42 @@ def test_fill_set_pieces_crops_keyed_by_raw_piece_name(monkeypatch) -> None:
     assert all(0 <= item["x"] <= 1000 and 0 <= item["y"] <= 1000 for item in out)
 
 
+def test_piece_card_never_shows_model_skin() -> None:
+    """件卡只出不含模特的图：干净裁切直接用，出现模特就生成纯商品件图，
+    生成不出宁可弃卡（版式按件卡缺失降级）。"""
+    import wh_local.modules.product_processing.service as service_module
+
+    service = object.__new__(service_module.ProductProcessingService)
+    item = {"name": "grey t-shirt", "x": 500.0, "y": 500.0, "crop": b""}
+    skin = _photo_bytes(200, (220, 170, 140))  # 肤色占比远超闸值
+    clean = _photo_bytes(200, (120, 120, 200))  # 非肤色
+
+    # 干净裁切：直接用，不触发生成
+    service._marketing_piece_card_from_hero = lambda *args, **kwargs: clean
+    service._marketing_style_detail = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("clean crop must not trigger generation")
+    )
+    assert service._marketing_piece_card(_photo_bytes(), item) == clean
+
+    # 带模特：直接生成纯商品件图
+    styled_calls: list[str] = []
+    service._marketing_piece_card_from_hero = lambda *args, **kwargs: skin
+
+    def _styled(_crop, label, **kwargs):
+        styled_calls.append(label)
+        return clean
+
+    service._marketing_style_detail = _styled
+    assert service._marketing_piece_card(_photo_bytes(), item) == clean
+    assert styled_calls == ["grey t-shirt"]
+
+    # 生成也带模特/生成失败：弃卡（返回空）
+    service._marketing_style_detail = lambda *args, **kwargs: skin
+    assert service._marketing_piece_card(_photo_bytes(), item) == b""
+    service._marketing_style_detail = lambda *args, **kwargs: b""
+    assert service._marketing_piece_card(_photo_bytes(), item) == b""
+
+
 def test_set_templates_degrade_when_piece_cards_incomplete() -> None:
     """件卡不齐时件清单/件件一卡等版式必须降级，不能与 N-PIECE 角标矛盾。"""
     import wh_local.modules.product_processing.service as service_module
