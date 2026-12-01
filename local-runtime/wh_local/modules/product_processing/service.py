@@ -6998,8 +6998,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
                 for item in hero_pieces:
                     name = str(item.get("name") or "").strip()
-                    if item.get("crop"):
-                        set_piece_cards.append((item["crop"], name))
+                    # 与批量入口同口径：件卡优先从合成影棚图裁（原图是模特穿拍，
+                    # 直接裁会把手臂/小腿带进缩略图），裁失败才回退原图件裁切。
+                    card = (
+                        self._marketing_piece_card_from_hero(
+                            set_hero, item.get("x"), item.get("y")
+                        )
+                        if item.get("x") is not None
+                        else b""
+                    )
+                    card = card or item.get("crop") or b""
+                    if card:
+                        set_piece_cards.append((card, name))
                     if item.get("x") is not None:
                         set_piece_centers.append(
                             {"label": name, "x": item["x"], "y": item["y"]}
