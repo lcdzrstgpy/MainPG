@@ -2210,12 +2210,18 @@ def test_marketing_set_hero_maps_piece_coords_through_compose(monkeypatch) -> No
 
 
 def test_marketing_set_scene_hero_falls_back_and_rejects_bad_count(monkeypatch) -> None:
-    """双轨 hero：AI 通道任何失败都回退本地合成；件数不一致的重绘必须拒绝。"""
+    """双轨 hero：任何失败都回退本地合成；不合格候选逐张验，第二名合格也能用；
+    带中文擦不掉的重绘直接淘汰。"""
     from wh_local.modules.product_processing import service as service_module
     from wh_local.modules.product_processing.domain import marketing_gen
 
+    class _Photo:
+        def __init__(self, content: bytes) -> None:
+            self.content = content
+
     service = object.__new__(service_module.ProductProcessingService)
     service._marketing_vision_data_url = lambda data: "data:image/jpeg;base64,AA"
+    service._marketing_has_chinese = lambda _content: False
     notes: list[str] = []
 
     # 渲染层炸掉：返回空（调用方回退本地合成）
@@ -2231,26 +2237,56 @@ def test_marketing_set_scene_hero_falls_back_and_rejects_bad_count(monkeypatch) 
         == b""
     )
 
-    # 重绘成功但校验不通过：拒绝并留痕（语义校验优先，忽略道具）
+    # 两张候选：打分第一张不合格时继续验第二张（以前只看第一名直接放弃）
+    renders = iter([b"scene-a", b"scene-b"])
+    service._marketing_render = lambda *_args, **_kwargs: _Photo(next(renders, b""))
     monkeypatch.setattr(
-        marketing_gen, "generate_best", lambda **_kwargs: b"scene-jpeg"
+        marketing_gen,
+        "judge_order",
+        lambda candidates, **_kwargs: list(range(len(candidates))),
     )
-    service._marketing_scene_ok = lambda *_args, **_kwargs: False
-    out = service._marketing_set_scene_hero(
-        object(), b"hero", ["ref"], set_count=3,
-        judge=None, judge_refs=[], ai_notes=notes, pro_state={},
-    )
-    assert out == b""
-    assert "marketing:set-hero:scene-rejected" in notes
+    checks: list[bytes] = []
 
-    # 校验通过：升级图生效
-    service._marketing_scene_ok = lambda *_args, **_kwargs: True
+    def _check(content, *_args, **_kwargs):
+        checks.append(content)
+        return content != b"scene-a"
+
+    service._marketing_scene_ok = _check
     out = service._marketing_set_scene_hero(
         object(), b"hero", ["ref"], set_count=3,
         judge=None, judge_refs=[], ai_notes=notes, pro_state={},
     )
-    assert out == b"scene-jpeg"
+    assert out == b"scene-b"
+    assert checks == [b"scene-a", b"scene-b"]
+    assert "marketing:set-hero:scene-rejected" in notes
     assert "marketing:set-hero:scene" in notes
+
+    # 全部不合格：回退本地合成，不留升级成功标记
+    notes.clear()
+    renders = iter([b"scene-c", b"scene-d"])
+    service._marketing_scene_ok = lambda *_args, **_kwargs: False
+    assert (
+        service._marketing_set_scene_hero(
+            object(), b"hero", ["ref"], set_count=3,
+            judge=None, judge_refs=[], ai_notes=notes, pro_state={},
+        )
+        == b""
+    )
+    assert "marketing:set-hero:scene" not in notes
+
+    # 中文硬门：擦不干净的重绘直接淘汰，不进排版
+    notes.clear()
+    renders = iter([b"scene-e", b"scene-f"])
+    service._marketing_has_chinese = lambda _content: True
+    service._marketing_erase_chinese = lambda content: (content, 0)
+    assert (
+        service._marketing_set_scene_hero(
+            object(), b"hero", ["ref"], set_count=3,
+            judge=None, judge_refs=[], ai_notes=notes, pro_state={},
+        )
+        == b""
+    )
+    assert "marketing:set-hero:scene-chinese-rejected" in notes
 
 
 def test_scene_check_prompt_and_parse() -> None:

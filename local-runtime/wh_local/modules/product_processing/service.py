@@ -6105,7 +6105,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             from .domain.marketing_gen import (  # noqa: PLC0415
                 build_set_scene_prompt,
-                generate_best,
+                judge_order,
             )
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
@@ -6115,26 +6115,58 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
                 return bytes(getattr(photo, "content", b"") or b"")
 
-            scene = generate_best(
-                prompt=build_set_scene_prompt(set_count, pieces, lifestyle=lifestyle),
-                refs=[self._marketing_vision_data_url(set_hero), *[str(r) for r in refs[:2]]],
-                render=_one,
-                complete=lambda messages: judge.complete(
-                    messages, timeout=VISION_TIMEOUT_SECONDS
-                ),
-                count=2,
-                reference_data_urls=judge_refs,
-                set_count=set_count,
-            )
-            if not scene:
+            prompt = build_set_scene_prompt(set_count, pieces, lifestyle=lifestyle)
+            scene_refs = [
+                self._marketing_vision_data_url(set_hero),
+                *[str(r) for r in refs[:2]],
+            ]
+            candidates: list[bytes] = []
+            for _ in range(2):
+                content = b""
+                try:
+                    content = _one(prompt, scene_refs)
+                except Exception:  # noqa: BLE001 - 单张失败不影响另一张候选
+                    content = b""
+                if not content:
+                    continue
+                # 中文硬门：场景图也要过 OCR。以前只对单件 hero 做这道门，套装
+                # 场景图带中文款名会被直接拿去排版（套装版式又跳过了成图终检）。
+                if self._marketing_has_chinese(content):
+                    cleaned, removed = self._marketing_erase_chinese(content)
+                    if removed and not self._marketing_has_chinese(cleaned):
+                        content = cleaned
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:chinese-erased:set-scene")
+                    else:
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:set-hero:scene-chinese-rejected")
+                        continue
+                candidates.append(content)
+            if not candidates:
                 return b""
-            if not self._marketing_scene_ok(scene, set_count, pieces, ai_notes):
+            order = (
+                judge_order(
+                    candidates,
+                    complete=lambda messages: judge.complete(
+                        messages, timeout=VISION_TIMEOUT_SECONDS
+                    ),
+                    reference_data_urls=judge_refs,
+                    set_count=set_count,
+                )
+                if len(candidates) > 1
+                else [0]
+            )
+            # 逐张语义核对：打分最高那张缺件/改款时继续验下一张，不再只看第一名
+            # （以前第二名明明合格也会被直接丢掉，退回更差的本地合成图）。
+            for index in order:
+                candidate = candidates[index]
+                if self._marketing_scene_ok(candidate, set_count, pieces, ai_notes):
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:set-hero:scene")
+                    return candidate
                 if ai_notes is not None:
                     ai_notes.append("marketing:set-hero:scene-rejected")
-                return b""
-            if ai_notes is not None:
-                ai_notes.append("marketing:set-hero:scene")
-            return scene
+            return b""
         except Exception as exc:  # noqa: BLE001 - 升级失败保底本地合成
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-hero:scene-error:{str(exc)[:120]}")
@@ -7911,7 +7943,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         scope = list(dict.fromkeys(scope))
         valid_scope = {
             "title", "details", "product_dimensions", "four_grid",
-            "detail_images", "sku_images", "qualification",
+            "detail_images", "marketing_images", "sku_images", "qualification",
         }
         scope = [x for x in scope if x in valid_scope]
 
@@ -8002,6 +8034,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "set"
             if str(s.get("marketing_mode") or "").strip().lower() == "set"
             else "single"
+        )
+        # 精选版式列表：字符串按逗号拆（直接迭代字符串会逐字符当版式）；去重、
+        # 只留非空、上限 8。未知版式由 _generate_marketing_images 过滤并留痕。
+        raw_templates = s.get("marketing_templates")
+        if isinstance(raw_templates, str):
+            raw_templates = [item.strip() for item in raw_templates.split(",")]
+        elif isinstance(raw_templates, (list, tuple)):
+            raw_templates = [str(item or "").strip() for item in raw_templates]
+        else:
+            raw_templates = []
+        s["marketing_templates"] = list(
+            dict.fromkeys(item for item in raw_templates if item)
+        )[:8]
+        # 画质档位只认 standard；其余（含拼写错误）按质量优先的 highest 处理，
+        # 避免客户端脏值意外走 Pro（贵）或走 Flash（掉质量）无法预期。
+        s["marketing_image_tier"] = (
+            "standard"
+            if str(s.get("marketing_image_tier") or "").strip().lower() == "standard"
+            else "highest"
         )
         # 兼容未传该字段的历史 API 调用：继续走原有四宫格一次调用。
         s["image_generation_count"] = _image_generation_count(s.get("image_generation_count"), default=4)
