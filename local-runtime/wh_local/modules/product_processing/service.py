@@ -6368,6 +6368,43 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 }
             )
 
+    def _marketing_tighten_hero(self, content: bytes) -> bytes:
+        """把 AI 影棚 hero 裁到商品内容包围盒（留 2% 边），避免版式里商品过小。
+
+        影棚重绘按提示词留了「四周大量留白」，全家福/清单/对比图再按 contain
+        排版时会二次缩小，商品看起来只有卡片的三分之一。这里只裁背景，不动商品。
+        """
+        if not content:
+            return content
+        try:
+            from PIL import Image  # noqa: PLC0415
+
+            from .domain.premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+            ratios = content_bbox_ratios(content)
+            if not ratios:
+                return content
+            left, top, right, bottom = ratios
+            if (right - left) >= 0.96 and (bottom - top) >= 0.96:
+                return content
+            with Image.open(BytesIO(content)) as opened:
+                image = opened.convert("RGB")
+            width, height = image.size
+            box = (
+                max(0, int(left * width) - int(width * 0.02)),
+                max(0, int(top * height) - int(height * 0.02)),
+                min(width, int(right * width) + int(width * 0.02)),
+                min(height, int(bottom * height) + int(height * 0.02)),
+            )
+            # 裁太狠（连商品都切掉大半）时不裁，宁可留白。
+            if box[2] - box[0] < width * 0.3 or box[3] - box[1] < height * 0.3:
+                return content
+            buffer = BytesIO()
+            image.crop(box).save(buffer, format="JPEG", quality=92)
+            return buffer.getvalue()
+        except Exception:  # noqa: BLE001 - 收紧失败按原图走
+            return content
+
     def _marketing_set_scene_hero(
         self,
         processor: Any,
@@ -6468,7 +6505,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if self._marketing_scene_ok(candidate, set_count, pieces, ai_notes):
                         if ai_notes is not None:
                             ai_notes.append("marketing:set-hero:scene")
-                        return candidate
+                        # 影棚图裁掉多余留白（生活场景图必须保留环境，不能裁）。
+                        return (
+                            self._marketing_tighten_hero(candidate)
+                            if not lifestyle
+                            else candidate
+                        )
                     if ai_notes is not None:
                         ai_notes.append("marketing:set-hero:scene-rejected")
                 return b""

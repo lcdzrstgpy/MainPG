@@ -674,9 +674,9 @@ def _set_value_html(
     subline = _escape(str(getattr(copy, "subline", "") or "").strip())
     count = max(2, int(set_count or 0) or 2)
     scatter = "".join(
-        f'<img src="{_data_url(content)}" style="width:{size * 0.105:.0f}px;'
-        f'height:{size * 0.105:.0f}px;object-fit:cover;border-radius:{size * 0.012:.0f}px;'
-        f'opacity:.55;transform:rotate({(-7 + index * 5)}deg);'
+        f'<img src="{_data_url(content)}" style="width:{size * (0.14 if len(details) <= 3 else 0.105):.0f}px;'
+        f'height:{size * (0.14 if len(details) <= 3 else 0.105):.0f}px;object-fit:cover;border-radius:{size * 0.012:.0f}px;'
+        f'opacity:.82;transform:rotate({(-7 + index * 5)}deg);'
         f'box-shadow:0 {size * 0.006:.0f}px {size * 0.014:.0f}px rgba(60,48,32,.18)">'
         for index, (content, _label) in enumerate(list(details)[:4])
     )
@@ -737,11 +737,11 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   border:3px solid {accent}">
   <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
     color:{accent}">ONE COMPLETE SET</div>
-  <div style="margin:{size * 0.02:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.30:.0f}px;
+  <div style="margin:{size * 0.012:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.40:.0f}px;
     display:flex;align-items:center;justify-content:center">
     <img src="{_data_url(hero)}" style="max-width:100%;max-height:100%;object-fit:contain">
   </div>
-  <div style="margin:{size * 0.018:.0f}px {size * 0.026:.0f}px 0">{check_items}</div>
+  <div style="margin:{size * 0.014:.0f}px {size * 0.026:.0f}px 0">{check_items}</div>
 </div>
 <div class="tag">{tagline}</div>
 </div></body></html>"""

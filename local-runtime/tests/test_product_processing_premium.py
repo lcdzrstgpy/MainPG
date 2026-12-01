@@ -80,7 +80,7 @@ def test_compose_rejects_unknown_template() -> None:
 def test_prompt_is_short_and_reference_driven() -> None:
     """v2：短提示词——只写构图/光，产品靠参考图（不再堆长合同）。"""
     prompt = build_prompt("headline_hero")
-    assert len(prompt) < 1000
+    assert len(prompt) < 1200
     assert "reference images" in prompt
     assert "empty seamless backdrop" in prompt
     assert "HARD RULES" not in prompt
@@ -2522,7 +2522,8 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     apparel_studio = build_set_scene_prompt(
         2, ["padded jacket", "track pants"], category_id="apparel_accessories"
     )
-    assert "ghost mannequins" in apparel_studio
+    assert "clean flat lay" in apparel_studio
+    assert "no mannequin" in apparel_studio
 
     # 打样组件（信息图同款语言）：全家福海报与组合价值对比
     from wh_local.modules.product_processing.domain.infographic_composer import (

@@ -95,7 +95,8 @@ _COMPOSITIONS: dict[str, str] = {
         "Square studio product photo of the exact product in the reference images, standing "
         "upright and centred, straight-on front view with no perspective tilt, the whole product "
         "visible with even margin on every side, seamless pure white background, soft shadowless "
-        "even lighting, no props, no reflections."
+        "even lighting, no props, no reflections, no people, no models, no mannequins and no body "
+        "parts or skin."
     ),
 }
 
@@ -145,7 +146,8 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
 MEDIA_RULES = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
     "redesign or merge parts. No text, no logos, no hands, no extra objects. Remove "
-    "stickers and flame graphics from the reference. Photorealistic."
+    "stickers and flame graphics from the reference. No people, no models, no mannequins "
+    "and no body parts or skin anywhere in the frame — show the product alone. Photorealistic."
 )
 
 # 主图裁切是全链路的通病：模型倾向把长条工具画满画面，上下端被切掉后排版层
@@ -1174,8 +1176,8 @@ _SET_LIFESTYLE_SCENES: dict[str, str] = {
 # 套装影棚摆法：服装用平铺/隐形模特，工具器械用整齐分组；都不是「堆在一起」。
 _SET_STUDIO_PRESENTATIONS: dict[str, str] = {
     "apparel_accessories": (
-        "styled as a clean flat lay or on invisible ghost mannequins, every garment "
-        "fully shaped and wearable"
+        "styled as a clean flat lay, every garment fully shaped and wearable "
+        "(no mannequin, no person, no body parts)"
     ),
     "hand_tools": "laid out on a clean surface, neatly spaced",
     "auto_accessories": "laid out on a clean surface, neatly spaced",
@@ -1232,7 +1234,8 @@ def build_set_scene_prompt(
             "reference is a product source only: ignore and do NOT reproduce its "
             "background, collage, stickers, flame graphics, badges, inset photos or any "
             "text. Do NOT add, omit, merge, restyle or redraw any piece, and do not add "
-            "other products of the same kind. Photorealistic, natural shadows."
+            "other products of the same kind. Photorealistic, natural shadows. No people, "
+            "no models, no mannequins, no hands or body parts — only the products."
         )
     arrangement = (
         "grouped into tidy clusters"
@@ -1250,5 +1253,6 @@ def build_set_scene_prompt(
         "gaps between pieces. The reference is a product source only: ignore and do NOT "
         "reproduce its background, collage, stickers, flame graphics, badges, inset "
         f"photos or any text. {lighting} The whole group centred with generous even "
-        "empty margins on all four sides. No text, no props, no watermark."
+        "empty margins on all four sides. No text, no props, no watermark. No people, "
+        "no models, no mannequins, no body parts or skin — only the products."
     )

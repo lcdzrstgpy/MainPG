@@ -268,7 +268,8 @@ def build_detail_styled_prompt(label: str, lighting: str = "") -> str:
     chunks.append(
         "Shallow depth of field, crisp focus on the part, rich material texture, "
         "photographic realism consistent with the reference product; keep the exact "
-        "product design, colours and proportions. No text, no watermark, no logos."
+        "product design, colours and proportions. No text, no watermark, no logos. "
+        "No people, no models, no skin and no body parts — only the product detail."
     )
     return " ".join(chunks)
 
