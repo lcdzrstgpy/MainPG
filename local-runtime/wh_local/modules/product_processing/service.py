@@ -6529,17 +6529,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return b""
         if not self._marketing_has_person_vision(base, ai_notes=ai_notes):
             return base
-        styled = self._marketing_style_detail(
-            base,
-            name,
-            category_id=category_id,
-            style_template=style_template,
-            image_tier=image_tier,
-            ai_notes=ai_notes,
-            pro_state=pro_state,
-        )
-        if styled and not self._marketing_has_person_vision(styled, ai_notes=ai_notes):
-            return styled
+        # 生成可能被 QC 门拦（换色/带字/仍有人）：重试一次再弃卡，提高件卡
+        # 成活率——件卡不齐整套套装版式都会降级。
+        for _attempt in range(2):
+            styled = self._marketing_style_detail(
+                base,
+                name,
+                category_id=category_id,
+                style_template=style_template,
+                image_tier=image_tier,
+                ai_notes=ai_notes,
+                pro_state=pro_state,
+            )
+            if styled and not self._marketing_has_person_vision(
+                styled, ai_notes=ai_notes
+            ):
+                return styled
         return b""
 
     def _marketing_tighten_hero(self, content: bytes) -> bytes:
