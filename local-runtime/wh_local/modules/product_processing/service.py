@@ -4521,6 +4521,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         f"marketing:set-pieces:cards-missing:{len(set_piece_cards)}"
                         f"/{set_count}:degrade"
                     )
+        elif set_count > 4 and _SET_FLOW_TEMPLATE in selected:
+            # 协同流程最多画 4 步：5 件以上会少件，与角标件数矛盾 → 降级成细节卡。
+            selected = list(
+                dict.fromkeys(
+                    _SET_FALLBACK_TEMPLATES.get(item, item)
+                    if item == _SET_FLOW_TEMPLATE
+                    else item
+                    for item in selected
+                )
+            )
+            if ai_notes is not None:
+                ai_notes.append(
+                    f"marketing:set-flow:pieces{set_count}:degrade"
+                )
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
@@ -6457,6 +6471,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             raise ProductProcessingNotFound("product draft not found")
         if not _ai_enabled():
             raise ProductProcessingValidationError("图片生成服务未就绪")
+        # 留痕：单图入口以前全程 ai_notes=None，失败只剩一句「营销图生成失败」，
+        # 查不出是参考图挑废、件数不对还是排版降级；这里收集后随响应返回。
+        ai_notes: list[str] = []
         reference_values = self._marketing_reference_values(draft, workspace_id=workspace_id)
         if not reference_values:
             raise ProductProcessingValidationError("该商品没有可用的参考图")
@@ -6464,7 +6481,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         title = str(draft.get("title") or draft.get("product_name") or "the product")
         category = str(raw.get("category_path") or raw.get("category") or "")
         processor = self._media_processor()
-        refs = self._marketing_pick_references(reference_values)
+        refs = self._marketing_pick_references(reference_values, ai_notes=ai_notes)
         if not refs:
             raise ProductProcessingValidationError("该商品没有可用的参考图")
         # 套装模式：强制数件数（只看主图），本地合成 hero 保件数（失败回退 AI）。
@@ -6484,6 +6501,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     reference_bytes,
                     title=title,
                     force=True,
+                    ai_notes=ai_notes,
                     pieces_out=set_pieces,
                     pieces_meta_out=set_pieces_meta,
                 )
@@ -6505,6 +6523,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not set_hero:
             # 套装专属版式依赖本地合成 hero 的件数据；没有就降级成单件孪生版式。
             template = _SET_FALLBACK_TEMPLATES.get(template, template)
+        elif set_count > 1 and len(set_piece_cards) != set_count:
+            # 件卡不齐：件清单/件件一卡/组合价值会与「N-PIECE SET」角标矛盾，
+            # 与批量入口同口径降级（批量入口的注释见 _generate_marketing_images）。
+            if template in {
+                _SET_LINEUP_TEMPLATE,
+                _SET_CARDS_TEMPLATE,
+                _SET_VALUE_TEMPLATE,
+                _SET_FLOW_TEMPLATE,
+            }:
+                template = _SET_FALLBACK_TEMPLATES.get(template, template)
+                ai_notes.append(
+                    f"marketing:set-pieces:cards-missing:{len(set_piece_cards)}"
+                    f"/{set_count}:degrade"
+                )
+        elif set_count > 4 and template == _SET_FLOW_TEMPLATE:
+            # 协同流程最多 4 步（与批量入口同口径）。
+            template = _SET_FALLBACK_TEMPLATES.get(template, template)
+            ai_notes.append(f"marketing:set-flow:pieces{set_count}:degrade")
         copy = self._marketing_copy(
             title, category, template, set_count=set_count, set_pieces=set_pieces
         )
@@ -6535,7 +6571,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
             def _one(text: str, refs_in: list[str]) -> bytes:
-                photo = self._marketing_render(processor, text, refs_in, None, pro_state)
+                photo = self._marketing_render(
+                    processor, text, refs_in, ai_notes, pro_state
+                )
                 return bytes(getattr(photo, "content", b"") or b"")
 
             content = generate_best(
@@ -6547,7 +6585,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 structure_hint=judge_hint(skeleton),
                 reference_data_urls=judge_refs,
                 verify=lambda candidate: self._marketing_candidate_is_clean(
-                    candidate, judge_refs, skeleton, None, set_count=set_count
+                    candidate, judge_refs, skeleton, ai_notes, set_count=set_count
                 ),
                 gate=lambda candidate: self._marketing_hero_margins_ok(
                     candidate, template
@@ -6564,7 +6602,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return content
 
         category_id = self._marketing_category_id(
-            title=title, category=category, reference_urls=refs
+            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
         )
         detail_candidates = list(
             dict.fromkeys(
@@ -6587,6 +6625,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ),
                 limit=3,
                 category_id=category_id,
+                ai_notes=ai_notes,
                 set_count=set_count,
                 pro_state=pro_state,
             )
@@ -6605,7 +6644,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 pieces=set_pieces,
                 judge=judge,
                 judge_refs=judge_refs,
-                ai_notes=None,
+                ai_notes=ai_notes,
                 pro_state=pro_state,
             )
             if template == _SET_SCENE_TEMPLATE:
@@ -6618,7 +6657,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     pieces=set_pieces,
                     judge=judge,
                     judge_refs=judge_refs,
-                    ai_notes=None,
+                    ai_notes=ai_notes,
                     pro_state=pro_state,
                     lifestyle=True,
                 )
@@ -6658,14 +6697,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             callout_parts = list(set_piece_centers)
         else:
             callout_parts = (
-                self._marketing_callout_parts(blocks["hero"], None) or None
+                self._marketing_callout_parts(blocks["hero"], ai_notes) or None
             ) if blocks.get("hero") and template in _CALLOUT_TEMPLATES else None
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
-        if composed and judge_refs:
+        if composed and judge_refs and template not in _SET_TEMPLATES:
+            # 套装版式是本地位图，S1-S4 终检必然误报 layout 后被保留（同批量入口）。
             qc_ok, qc_issues = self._marketing_qc_composed(
-                composed, judge_refs, template, skeleton, None, set_count=set_count
+                composed, judge_refs, template, skeleton, ai_notes, set_count=set_count
             )
             if not qc_ok:
                 contain_fallback = None
@@ -6701,6 +6741,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "headline": copy.headline,
             "subline": copy.subline,
             "image_path": self._display_url(path),
+            "ai_notes": ai_notes,
             "message": "营销图已生成",
         }
 
