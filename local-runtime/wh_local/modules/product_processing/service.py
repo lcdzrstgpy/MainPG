@@ -4928,6 +4928,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
                 # 排查必须能看出来（否则「件数不对」无从定位）。
                 ai_notes.append("marketing:set-hero:local")
+            if not set_scene_hero and set_life_hero:
+                # 影棚重绘两张都没过、但生活场景图合格：全家福/清单/件卡用这张
+                # 干净的 AI 图，不要回退到抠图失败的本地拼图（实测白底人像被
+                # 抠成一整块矩形，人只占画面 30%，比真人照片差得多）。
+                set_scene_hero = set_life_hero
+                if ai_notes is not None:
+                    ai_notes.append("marketing:set-hero:studio-from-lifestyle")
         elif is_set_mode and set_count > 1 and ai_notes is not None:
             # 真套装但本地合成失败：各版式回退 AI hero，必须留痕。
             ai_notes.append("marketing:set-hero:fallback-ai")
@@ -6129,6 +6136,51 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if not bbox:
                 return b""
             cut = cut.crop(bbox)
+            crop_box = bbox
+            # 抠图包围盒常把大片背景一起算进来（白底棚拍尤其明显：alpha 是整块
+            # 白，bbox 等于整帧，人物只占中间 40%，贴到画布上就成了「小人」）。
+            # 再用内容包围盒收紧一次：只取与背景明显不同的像素范围。
+            try:
+                from .domain.premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+                flat = Image.new("RGB", cut.size, (255, 255, 255))
+                flat.paste(cut, (0, 0), cut)
+                tighten = BytesIO()
+                flat.save(tighten, format="PNG")
+                ratios = content_bbox_ratios(tighten.getvalue())
+                if ratios:
+                    left, top, right, bottom = ratios
+                    frame_area = float(source.width * source.height)
+                    box_area = float(
+                        (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+                    )
+                    if (
+                        frame_area > 0
+                        and box_area < frame_area * 0.92
+                        and (right - left) < 0.95
+                        and (bottom - top) < 0.95
+                    ):
+                        box_w = bbox[2] - bbox[0]
+                        box_h = bbox[3] - bbox[1]
+                        new_box = (
+                            bbox[0] + int(left * box_w),
+                            bbox[1] + int(top * box_h),
+                            bbox[0] + int(right * box_w),
+                            bbox[1] + int(bottom * box_h),
+                        )
+                        if new_box[2] > new_box[0] and new_box[3] > new_box[1]:
+                            cut = cut.crop(
+                                (
+                                    int(left * cut.width),
+                                    int(top * cut.height),
+                                    int(right * cut.width),
+                                    int(bottom * cut.height),
+                                )
+                            )
+                            # 件坐标映射必须以收紧后的框为准，否则引线会整体偏移。
+                            crop_box = new_box
+            except Exception:  # noqa: BLE001 - 收紧失败按原包围盒走
+                pass
             side = int(CANVAS_SIZE)
             cut.thumbnail((int(side * 0.78), int(side * 0.78)), Image.LANCZOS)
 
@@ -6173,8 +6225,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         pieces_meta,
                         pieces_out,
                         source_size=source.size,
-                        crop_box=bbox,
-                        scale=cut.width / max(1, bbox[2] - bbox[0]),
+                        crop_box=crop_box,
+                        scale=cut.width / max(1, crop_box[2] - crop_box[0]),
                         paste_at=(paste_x, paste_y),
                         side=side,
                     )
