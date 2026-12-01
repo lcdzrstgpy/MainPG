@@ -237,10 +237,10 @@ _DETAIL_STYLE_MAX_DISTANCE = 150.0
 # 阈值不能太高：800px 源图沿长轴切 3 段后短边约 160-190，这些是可用图。
 _DETAIL_FALLBACK_MIN_EDGE = 150
 
-# 细节裁切里肤色像素的最大占比：超过就认为画面主体是模特皮肤（手臂/腿），
-# 这种裁切不能放进细节卡（用户要求成图不出现模特）。阈值留了余量，
-# 米色/驼色商品本体不会被误杀。
-_DETAIL_SKIN_MAX_RATIO = 0.18
+# 细节/件卡裁切里肤色像素的「干净」上限：低于它画面必无人（实测模特裁切
+# 0.06-0.08，干净商品 0.0）。颜色规则分不开米色商品与皮肤，超过它的裁切
+# 不直接判死，交给视觉人像检查定夺（米色商品放行，真模特弃用/改生成）。
+_DETAIL_SKIN_CLEAN_MAX = 0.02
 
 # 「底部图片卡带」型版式（hero + 2×2/1×4 图片小卡）：同批最多保留 1 个，
 # 否则 4 张轮播图全是「上图下卡」，看起来像同一张图的 4 个版本。
@@ -5647,7 +5647,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 continue
             # 模特手臂/腿不能进细节卡（用户明确要求画面里不出现模特）：肤色像素
             # 占比过高的裁切直接跳过，避免「商品特写」其实是一截胳膊。
-            if self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_MAX_RATIO:
+            # 模特手臂/腿不能进细节卡（用户明确要求画面里不出现模特）：肤色
+            # 占比超「干净」上限的裁切让视觉定夺——米色商品放行，真模特跳过。
+            if (
+                self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_CLEAN_MAX
+                and self._marketing_has_person_vision(cropped, ai_notes=ai_notes)
+            ):
                 skin_skipped += 1
                 continue
             if reference_blocks:
@@ -5744,7 +5749,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 continue
                     except Exception:  # noqa: BLE001 - 读尺寸失败按可用处理
                         pass
-                    if self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_MAX_RATIO:
+                    if (
+                        self._marketing_crop_skin_ratio(cropped)
+                        >= _DETAIL_SKIN_CLEAN_MAX
+                        and self._marketing_has_person_vision(cropped, ai_notes=ai_notes)
+                    ):
                         skin_skipped += 1
                         continue
                     images.append(
@@ -6462,6 +6471,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             _LOGGER.warning("piece-card-from-hero failed: %r", exc)
             return b""
 
+    def _marketing_has_person_vision(
+        self, content: bytes, *, ai_notes: list[str] | None = None
+    ) -> bool:
+        """视觉判一次画面里有没有人/肢体；判不了按有人处理（宁可不出图）。"""
+        try:
+            from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
+            from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+            from .domain.marketing_gen import (  # noqa: PLC0415
+                build_person_check_messages,
+                parse_person_check_response,
+            )
+
+            url = self._marketing_vision_data_url(content)
+            judge = DoubaoArkClient(usage_kind="vision")
+            text = judge.complete(
+                build_person_check_messages(url), timeout=VISION_TIMEOUT_SECONDS
+            )
+            result = parse_person_check_response(text)
+        except Exception as exc:  # noqa: BLE001 - 检查失败按有人处理
+            _LOGGER.warning("person-check failed: %r", exc)
+            return True
+        return True if result is None else bool(result)
+
     def _marketing_piece_card(
         self,
         hero: bytes,
@@ -6475,9 +6507,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> bytes:
         """套装件卡只出不含模特的图（用户要求成图不出现模特）。
 
-        干净裁切（合成影棚图 / 原图）肤色占比低就直接用；出现模特（原图常是
-        穿拍图）就直接生成一张纯商品件图（重绘提示词禁人物，结果再过肤色闸），
-        生成不出来宁可弃卡——版式按件卡缺失自动降级，不会排出半截胳膊。
+        干净裁切（肤色占比极低）直接用；疑似带人的裁切先让视觉判一次——
+        米色商品放行，真模特就直接生成纯商品件图（重绘提示词禁人物，结果
+        再验人），仍不合格宁可弃卡——版式按件卡缺失降级，不会排出模特。
         """
         name = str(item.get("name") or "").strip()
         hero_card = (
@@ -6489,12 +6521,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         for candidate in (hero_card, source_crop):
             if (
                 candidate
-                and self._marketing_crop_skin_ratio(candidate) < _DETAIL_SKIN_MAX_RATIO
+                and self._marketing_crop_skin_ratio(candidate) < _DETAIL_SKIN_CLEAN_MAX
             ):
                 return candidate
         base = hero_card or source_crop
         if not base:
             return b""
+        if not self._marketing_has_person_vision(base, ai_notes=ai_notes):
+            return base
         styled = self._marketing_style_detail(
             base,
             name,
@@ -6504,7 +6538,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes=ai_notes,
             pro_state=pro_state,
         )
-        if styled and self._marketing_crop_skin_ratio(styled) < _DETAIL_SKIN_MAX_RATIO:
+        if styled and not self._marketing_has_person_vision(styled, ai_notes=ai_notes):
             return styled
         return b""
 

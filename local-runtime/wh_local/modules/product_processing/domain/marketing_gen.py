@@ -1156,6 +1156,46 @@ def parse_scene_check_response(text: str) -> bool | None:
     return bool(data.get("ok"))
 
 
+_PERSON_CHECK_SYSTEM = "You verify product photos for e-commerce listings."
+
+_PERSON_CHECK_USER = """Look at this photo. Is any person, model, mannequin, face, hand, foot, arm, leg or other body part visible?
+Return ONLY JSON: {{"person": true or false}}"""
+
+
+def build_person_check_messages(image_data_url: str) -> list[dict[str, Any]]:
+    """人像检查：画面里是否出现人/肢体（件卡/细节图禁模特用）。
+
+    本地肤色占比分不开「米色商品」和「皮肤」，最终判据交给视觉。
+    """
+    return [
+        {"role": "system", "content": _PERSON_CHECK_SYSTEM},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+                {"type": "text", "text": _PERSON_CHECK_USER},
+            ],
+        },
+    ]
+
+
+def parse_person_check_response(text: str) -> bool | None:
+    """解析人像检查结果；无法解析返回 None（调用方按有人处理）。"""
+    import json
+    import re
+
+    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "person" not in data:
+        return None
+    return bool(data.get("person"))
+
+
 # 套装生活场景的环境：按品类写实（夹克套装放「工作台/台面」是错的——衣服
 # 不会摊在工作台上；工具才有工作台）。未命中品类用干净的家居角落。
 _SET_LIFESTYLE_SCENES: dict[str, str] = {

@@ -2663,25 +2663,36 @@ def test_fill_set_pieces_crops_keyed_by_raw_piece_name(monkeypatch) -> None:
 
 
 def test_piece_card_never_shows_model_skin() -> None:
-    """件卡只出不含模特的图：干净裁切直接用，出现模特就生成纯商品件图，
-    生成不出宁可弃卡（版式按件卡缺失降级）。"""
+    """件卡只出不含模特的图：干净裁切直接用；疑似带人的裁切视觉定夺——
+    米色商品放行，真模特就生成纯商品件图，仍不合格宁可弃卡。"""
     import wh_local.modules.product_processing.service as service_module
 
     service = object.__new__(service_module.ProductProcessingService)
     item = {"name": "grey t-shirt", "x": 500.0, "y": 500.0, "crop": b""}
-    skin = _photo_bytes(200, (220, 170, 140))  # 肤色占比远超闸值
+    skin = _photo_bytes(200, (220, 170, 140))  # 肤色占比超「干净」上限
     clean = _photo_bytes(200, (120, 120, 200))  # 非肤色
 
-    # 干净裁切：直接用，不触发生成
+    # 干净裁切：快路径直接用，不触发视觉/生成
     service._marketing_piece_card_from_hero = lambda *args, **kwargs: clean
+    service._marketing_has_person_vision = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("clean crop must not trigger person check")
+    )
     service._marketing_style_detail = lambda *args, **kwargs: (_ for _ in ()).throw(
         AssertionError("clean crop must not trigger generation")
     )
     assert service._marketing_piece_card(_photo_bytes(), item) == clean
 
-    # 带模特：直接生成纯商品件图
-    styled_calls: list[str] = []
+    # 疑似带人但视觉说没有（米色商品）：直接用，不生成
     service._marketing_piece_card_from_hero = lambda *args, **kwargs: skin
+    service._marketing_has_person_vision = lambda *args, **kwargs: False
+    service._marketing_style_detail = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("beige product must not trigger generation")
+    )
+    assert service._marketing_piece_card(_photo_bytes(), item) == skin
+
+    # 真模特：生成纯商品件图（结果也要验人）
+    styled_calls: list[str] = []
+    service._marketing_has_person_vision = lambda content, **kwargs: content == skin
 
     def _styled(_crop, label, **kwargs):
         styled_calls.append(label)
