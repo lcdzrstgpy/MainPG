@@ -988,6 +988,7 @@ _SKELETON_CONTENT_STYLE: dict[str, str] = {
     "feature_strip": "circles",
     "callout_ring": "callouts",
     "set_family": "none",
+    "set_scene": "none",
     "white_main": "none",
 }
 

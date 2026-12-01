@@ -1057,11 +1057,17 @@ def parse_set_count_response(text: str) -> int:
     return parse_set_count_details(text)[0]
 
 
-def build_set_scene_prompt(set_count: int, pieces: Sequence[str] = ()) -> str:
-    """套装全家福「场景化升级」提示词：以本地合成图为参考重绘成真实影棚照。
+def build_set_scene_prompt(
+    set_count: int, pieces: Sequence[str] = (), *, lifestyle: bool = False
+) -> str:
+    """套装「场景化升级」提示词：以本地合成图为参考重绘。
 
-    硬约束是件数与各件的形状/颜色/相对摆位不得变——升级只为去掉本地合成的
-    拼贴感，绝不能增删/合并/改造任何一件。``pieces`` 是各件英文名：点名比泛泛
+    ``lifestyle=False``（默认）：干净影棚全家福（件排布清晰、无道具）。
+    ``lifestyle=True``：真实生活/工作场景实拍——listing 里最抓人的一张，
+    允许环境与少量自然道具，但商品必须严格保持原样、件数一个不少。
+
+    硬约束是件数与各件的形状/颜色不得变——重绘只为去掉本地合成的拼贴感，
+    绝不能增删/合并/改造任何一件。``pieces`` 是各件英文名：点名比泛泛
     说「N 件」更防漏件/并件。
     """
     count = max(2, int(set_count or 2))
@@ -1069,6 +1075,20 @@ def build_set_scene_prompt(set_count: int, pieces: Sequence[str] = ()) -> str:
     named = ""
     if len(names) == count:
         named = f" ({', '.join(names[:8])})"
+    if lifestyle:
+        return (
+            f"Recreate the product set from the reference image as a real-life lifestyle "
+            f"photograph. Show EXACTLY {count} separate pieces{named} in a natural "
+            "environment where this product would actually be used (a clean workbench, "
+            "countertop or desk that fits the product), with soft daylight and only a "
+            "few subtle props to give context. The pieces are the ONLY product: keep "
+            "every piece exactly as in the reference (same shapes, colours, materials "
+            "and details), all pieces fully visible and clearly readable, arranged with "
+            "a clear hierarchy (the main piece in front). Do NOT add, omit, merge, "
+            "restyle or redraw any piece, and do not add other products of the same "
+            "kind. Photorealistic, natural shadows, shallow depth of field. "
+            "No text, no logo, no watermark."
+        )
     arrangement = (
         "grouped into tidy clusters"
         if count >= 6

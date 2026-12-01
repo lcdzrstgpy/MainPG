@@ -31,6 +31,7 @@ type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
 type ImageTier = 'standard' | 'highest';
 type TemplateKey =
+  | 'set_scene'
   | 'set_family'
   | 'set_lineup'
   | 'set_cards'
@@ -53,6 +54,7 @@ const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }>
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；
 // 依赖本地合成 hero 的件数据，只在套装模式提供。
 const SET_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
+  { key: 'set_scene', label: '场景实拍', hint: '套装在真实环境里使用（最重要的一张，想买感）' },
   { key: 'set_family', label: '全家福', hint: '所有件 + 主件主导 + N-PIECE SET 角标（里面有什么）' },
   { key: 'set_lineup', label: '套装清单', hint: 'What\'s in the box：编号引线 + 件名（具体都有啥）' },
   { key: 'set_cards', label: '件件一卡', hint: '每件一格：抠图 + 件名 + 卖点（每件干什么）' },
@@ -62,7 +64,12 @@ const SET_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = 
 
 const TEMPLATE_KEYS = new Set<string>([...SINGLE_TEMPLATES, ...SET_TEMPLATES].map((item) => item.key));
 const DEFAULT_TEMPLATES: TemplateKey[] = ['infographic_hero', 'infographic_details'];
-const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_family', 'set_lineup', 'set_cards', 'set_value'];
+const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_scene', 'set_family', 'set_lineup', 'set_cards', 'set_value'];
+
+/** 单件最多 4 个版式；套装要讲故事，放开到 6 个。 */
+function templateLimitForMode(mode?: 'single' | 'set'): number {
+  return mode === 'set' ? 6 : 4;
+}
 
 function templatesForMode(mode?: 'single' | 'set'): Array<{ key: TemplateKey; label: string; hint: string }> {
   return mode === 'set' ? SET_TEMPLATES : SINGLE_TEMPLATES;
@@ -153,7 +160,7 @@ function sanitizeScheme(raw: unknown, key: SchemeKey, mode?: 'single' | 'set'): 
   const templates = Array.isArray(value.templates)
     ? value.templates.filter((item): item is TemplateKey => typeof item === 'string' && allowed.has(item))
     : [];
-  const uniqueTemplates = [...new Set(templates)].slice(0, 4);
+  const uniqueTemplates = [...new Set(templates)].slice(0, templateLimitForMode(mode));
   return {
     key,
     site: value.site === 'MX' ? 'MX' : 'US',
@@ -428,8 +435,9 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
     // 超限时给出提示而不是静默不响应。
     const allowed = new Set<string>(templatesForMode(mode).map((item) => item.key));
     const templates = activeScheme.templates.filter((item) => allowed.has(item));
-    if (!templates.includes(key) && templates.length >= 4) {
-      setNotice('最多选 4 个版式：先取消一个再选');
+    const limit = templateLimitForMode(mode);
+    if (!templates.includes(key) && templates.length >= limit) {
+      setNotice(`最多选 ${limit} 个版式：先取消一个再选`);
       return;
     }
     setNotice('');
@@ -797,7 +805,11 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
           </label>
 
           <div className="pm-field">
-            <span>精选版式（选 1–4 个，另自动产出 1 张纯白底主图）</span>
+            <span>
+              {mode === 'set'
+                ? '精选版式（选 1–6 个，套装会额外产出 1 张纯白底主图）'
+                : '精选版式（选 1–4 个，另自动产出 1 张纯白底主图）'}
+            </span>
             <div className="pm-templates">
               {templatesForMode(mode).map((item) => {
                 const picked = activeScheme.templates.includes(item.key);

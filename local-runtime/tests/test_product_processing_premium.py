@@ -2389,6 +2389,13 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "visual hierarchy" in prompt
     assert "gently staggered" in prompt
     assert "tidy clusters" in build_set_scene_prompt(7)
+    # 场景实拍：真实环境 + 允许环境道具，但商品件数/外观仍是硬约束
+    life = build_set_scene_prompt(3, ["Jaws", "Grip", "Blade"], lifestyle=True)
+    assert "real-life lifestyle" in life
+    assert "natural environment" in life
+    assert "only a few subtle props" in life
+    assert "Do NOT add, omit, merge" in life
+    assert "seamless soft backdrop" not in life
 
     # 打样组件（信息图同款语言）：全家福海报与组合价值对比
     from wh_local.modules.product_processing.domain.infographic_composer import (
@@ -2415,6 +2422,26 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "BUY SEPARATELY" in value
     assert "ONE COMPLETE SET" in value
     assert "All 3 pieces included" in value
+
+    # 场景实拍：全幅 lifestyle 图（无角标/清单，字极少）
+    from wh_local.modules.product_processing.domain.infographic_composer import (
+        _set_scene_html,
+    )
+
+    scene = _set_scene_html(
+        hero=_photo_bytes(400),
+        copy=MarketingCopy(
+            headline="READY FOR THE WORKSHOP",
+            subline="",
+            bullets=["Forged Steel", "Comfort Grip"],
+        ),
+        category_id="hand_tools",
+        size=1600,
+    )
+    assert "READY FOR THE WORKSHOP" in scene
+    assert "IN REAL LIFE" in scene
+    assert "FORGED STEEL" in scene
+    assert "object-fit:cover" in scene
 
 
 def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:

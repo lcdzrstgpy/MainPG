@@ -747,6 +747,99 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 </div></body></html>"""
 
 
+def _set_scene_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+) -> str:
+    """场景实拍（套装第 1 张）：全幅真实场景照 + 底部渐变 + 大标题。
+
+    对标真实 listing 的 lifestyle 图：图讲故事、字极少（1 标题 + ≤3 短词），
+    不再叠角标/清单/编号——那些交给后面几张。
+    """
+    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .marketing_gen import resolve_style_template  # noqa: PLC0415
+
+    palette = _promo_palette(category_id, hero)
+    accent = palette["accent"]
+    accent_light = palette["light"]
+    head_font, body_font = font_pair(category_id)
+    resolve_style_template(style_template, category_id)
+    headline = _escape(str(getattr(copy, "headline", "") or "").replace("\n", "<br>"))
+    words = [
+        _escape(str(item).strip().upper())
+        for item in (getattr(copy, "bullets", None) or [])
+        if str(item or "").strip()
+    ][:3]
+    chips = "  ·  ".join(words)
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:#0c0e12}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;font-family:{head_font}}}
+.hero{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}}
+.scrim{{position:absolute;inset:0;background:
+  linear-gradient(180deg,rgba(0,0,0,.30) 0%,rgba(0,0,0,0) 26%,rgba(0,0,0,.06) 52%,rgba(0,0,0,.72) 100%)}}
+.kicker{{position:absolute;left:5%;top:5%;font-family:{body_font};
+  font-size:{size * 0.015:.0f}px;letter-spacing:{size * 0.006:.0f}px;font-weight:700;
+  color:{accent_light};text-transform:uppercase;
+  text-shadow:0 4px 18px rgba(0,0,0,.45)}}
+.title{{position:absolute;left:5%;bottom:13.5%;width:82%;
+  font-size:{size * 0.058:.0f}px;line-height:.98;font-style:italic;letter-spacing:-1px;
+  text-transform:uppercase;color:#fff;
+  text-shadow:0 10px 34px rgba(0,0,0,.55)}}
+.title span{{color:{accent_light}}}
+.chips{{position:absolute;left:5%;bottom:8.4%;font-family:{body_font};
+  font-size:{size * 0.017:.0f}px;letter-spacing:2.5px;color:rgba(255,255,255,.86);
+  text-transform:uppercase;text-shadow:0 4px 16px rgba(0,0,0,.5)}}
+.rule{{position:absolute;left:5%;bottom:11.9%;width:7%;height:4px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+</style></head><body><div class="stage">
+<img class="hero" src="{_data_url(hero)}" alt="">
+<div class="scrim"></div>
+<div class="kicker">IN REAL LIFE</div>
+<div class="title">{headline}</div>
+<div class="rule"></div>
+{f'<div class="chips">{chips}</div>' if chips else ''}
+</div></body></html>"""
+
+
+def render_set_scene(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+) -> bytes:
+    """渲染场景实拍图；浏览器不可用时抛异常，由调用方降级。"""
+    from .html_composer import (  # noqa: PLC0415
+        _downscale_jpeg,
+        html_layout_enabled,
+        render_html,
+    )
+
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    if not hero:
+        raise ValueError("scene image needs a hero image")
+    factor = max(1, int(round(float(scale or 1.0))))
+    document = _set_scene_html(
+        hero=hero,
+        copy=copy,
+        category_id=category_id,
+        size=int(size),
+        style_template=style_template,
+    )
+    content = render_html(document, width=int(size), height=int(size), scale=factor)
+    if factor > 1:
+        content = _downscale_jpeg(content, int(size))
+    return content
+
+
 def render_set_family(
     *,
     hero: bytes,

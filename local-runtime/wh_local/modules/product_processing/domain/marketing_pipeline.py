@@ -91,6 +91,8 @@ PLANS: dict[str, BlockPlan] = {
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
     # 会降级成对应的单件孪生版式。
     "set_family": BlockPlan("set_family", hero=True, details=0, label="全家福"),
+    # 场景实拍：套装在真实环境里使用（listing 里最抓人的一张）。
+    "set_scene": BlockPlan("set_scene", hero=True, details=0, label="场景实拍"),
     "set_lineup": BlockPlan("set_lineup", hero=True, details=8, label="套装清单"),
     "set_cards": BlockPlan("set_cards", hero=False, details=8, label="件件一卡"),
     "set_value": BlockPlan("set_value", hero=True, details=8, label="组合价值"),
@@ -316,6 +318,30 @@ def compose(
             engine_notes=engine_notes,
             style_template=style_template,
         )
+
+    if plan.template == "set_scene" and hero:
+        # 场景实拍：全幅 lifestyle 图（信息克制），浏览器不可用回退 S3 满版海报。
+        from .premium_composer import filter_copy  # noqa: PLC0415
+
+        safe = MarketingCopy(
+            headline=filter_copy(copy.headline),
+            subline=filter_copy(copy.subline),
+        )
+        try:
+            from .infographic_composer import render_set_scene  # noqa: PLC0415
+
+            rendered = render_set_scene(
+                hero=hero,
+                copy=safe,
+                category_id=category_id,
+                style_template=style_template,
+            )
+        except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
+            rendered = b""
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append("set_scene:html")
+            return rendered
 
     if plan.template == "set_family" and hero:
         # 全家福海报：新 HTML 组件（米白/衬线斜体/品类强调色，信息克制）优先；

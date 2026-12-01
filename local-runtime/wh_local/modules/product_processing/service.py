@@ -255,12 +255,14 @@ _CALLOUT_TEMPLATES = ("callout_ring", "infographic_details")
 
 # 套装专属版式：按套装买家的 5 个问题各司其职（全家福 / 套装清单 / 件件一卡 /
 # 组合价值 / 协同流程）。仅套装模式提供，合成失败降级成单件孪生版式。
+_SET_SCENE_TEMPLATE = "set_scene"
 _SET_FAMILY_TEMPLATE = "set_family"
 _SET_LINEUP_TEMPLATE = "set_lineup"
 _SET_CARDS_TEMPLATE = "set_cards"
 _SET_VALUE_TEMPLATE = "set_value"
 _SET_FLOW_TEMPLATE = "set_flow"
 _SET_TEMPLATES = (
+    _SET_SCENE_TEMPLATE,
     _SET_FAMILY_TEMPLATE,
     _SET_LINEUP_TEMPLATE,
     _SET_CARDS_TEMPLATE,
@@ -268,6 +270,7 @@ _SET_TEMPLATES = (
     _SET_FLOW_TEMPLATE,
 )
 _SET_FALLBACK_TEMPLATES = {
+    _SET_SCENE_TEMPLATE: "headline_hero",
     _SET_FAMILY_TEMPLATE: "headline_hero",
     _SET_LINEUP_TEMPLATE: "infographic_details",
     _SET_CARDS_TEMPLATE: "feature_cards",
@@ -4451,8 +4454,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             item for item in (templates or []) if item in PLANS and item != "white_main"
         ] or (
             [
-                # 套装默认 4 个：全家福 / 套装清单 / 件件一卡 / 组合价值
+                # 套装默认 5 个：场景实拍 / 全家福 / 套装清单 / 件件一卡 / 组合价值
                 # （协同流程可选替换，对应买家的第 6 个问题）。
+                _SET_SCENE_TEMPLATE,
                 _SET_FAMILY_TEMPLATE,
                 _SET_LINEUP_TEMPLATE,
                 _SET_CARDS_TEMPLATE,
@@ -4699,6 +4703,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 升级图件数 QC 不过关自动回退本地合成——绝不丢件。套装清单版式固定用
         # 本地合成图（件坐标与它一一对应，编号引线才指得准）。
         set_scene_hero = b""
+        set_life_hero = b""
         if set_hero:
             set_scene_hero = self._marketing_set_scene_hero(
                 processor,
@@ -4712,6 +4717,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 pro_state=pro_state,
                 tier=image_tier,
             )
+            if _SET_SCENE_TEMPLATE in selected:
+                # 场景实拍单独升级一版：真实环境 + 环境光/少量道具；件数 QC 同样把关。
+                set_life_hero = self._marketing_set_scene_hero(
+                    processor,
+                    set_hero,
+                    refs,
+                    set_count=set_count,
+                    pieces=set_pieces,
+                    judge=judge,
+                    judge_refs=judge_refs,
+                    ai_notes=ai_notes,
+                    pro_state=pro_state,
+                    tier=image_tier,
+                    lifestyle=True,
+                )
             if ai_notes is not None:
                 # 留痕：套装合成 hero 是本模式的核心保障，静默回退 AI hero 时
                 # 排查必须能看出来（否则「件数不对」无从定位）。
@@ -4771,7 +4791,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         (
                             set_hero
                             if template == _SET_LINEUP_TEMPLATE
-                            else (set_scene_hero or set_hero)
+                            else (
+                                set_life_hero
+                                if template == _SET_SCENE_TEMPLATE
+                                else (set_scene_hero or set_hero)
+                            )
                         )
                         or None
                     ),
@@ -5986,11 +6010,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ai_notes: list[str] | None,
         pro_state: dict[str, Any],
         tier: str = "highest",
+        lifestyle: bool = False,
     ) -> bytes:
-        """套装全家福「场景化升级」：本地合成图作参考让模型重绘成影棚照。
+        """套装「场景化升级」：本地合成图作参考让模型重绘。
 
-        双轨策略的 AI 通道：升级只为去掉本地合成的拼贴感。硬闸是重绘后再数
-        一次件数，不等于原件数一律回退本地合成图——**绝不丢件**。
+        ``lifestyle=True`` 生成真实环境场景实拍（套装第 1 张），否则干净影棚
+        全家福。双轨策略的 AI 通道：升级只为去掉本地合成的拼贴感。硬闸是
+        重绘后再数一次件数，不等于原件数一律回退本地合成图——**绝不丢件**。
         """
         if not set_hero or int(set_count or 0) < 2:
             return b""
@@ -6008,7 +6034,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 return bytes(getattr(photo, "content", b"") or b"")
 
             scene = generate_best(
-                prompt=build_set_scene_prompt(set_count, pieces),
+                prompt=build_set_scene_prompt(set_count, pieces, lifestyle=lifestyle),
                 refs=[self._marketing_vision_data_url(set_hero), *[str(r) for r in refs[:2]]],
                 render=_one,
                 complete=lambda messages: judge.complete(
@@ -6462,6 +6488,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         # 双轨 hero：本地合成保底，场景化升级失败/件数不对自动回退（绝不丢件）。
         set_scene_hero = b""
+        set_life_hero = b""
         if set_hero:
             set_scene_hero = self._marketing_set_scene_hero(
                 processor,
@@ -6474,6 +6501,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes=None,
                 pro_state=pro_state,
             )
+            if template == _SET_SCENE_TEMPLATE:
+                # 场景实拍单独升级一版（真实环境）。
+                set_life_hero = self._marketing_set_scene_hero(
+                    processor,
+                    set_hero,
+                    refs,
+                    set_count=set_count,
+                    pieces=set_pieces,
+                    judge=judge,
+                    judge_refs=judge_refs,
+                    ai_notes=None,
+                    pro_state=pro_state,
+                    lifestyle=True,
+                )
         blocks = render_blocks(
             plan=plan, copy=copy, refs=refs, render=_render, category_id=category_id,
             instructions=str(layout_plan.get("prompt_fragment") or ""),
@@ -6488,7 +6529,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 (
                     set_hero
                     if template == _SET_LINEUP_TEMPLATE
-                    else (set_scene_hero or set_hero)
+                    else (
+                        set_life_hero
+                        if template == _SET_SCENE_TEMPLATE
+                        else (set_scene_hero or set_hero)
+                    )
                 )
                 or None
             ),
