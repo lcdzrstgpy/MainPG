@@ -840,7 +840,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                 onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'standard' }))}
               >
                 <strong>标准</strong>
-                <em>更快更省</em>
+                <em>更快更省（Flash：可能改件/变色）</em>
               </button>
               <button
                 type="button"
@@ -849,7 +849,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                 onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'highest' }))}
               >
                 <strong>最高</strong>
-                <em>保真与质感更好</em>
+                <em>Pro 出图：保真与质感更好（推荐）</em>
               </button>
             </div>
           </div>

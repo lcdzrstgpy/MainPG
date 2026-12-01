@@ -6060,7 +6060,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
             if not scene:
                 return b""
-            if self._marketing_set_count(scene, force=True, ai_notes=ai_notes) != set_count:
+            if not self._marketing_scene_ok(scene, set_count, pieces, ai_notes):
                 if ai_notes is not None:
                     ai_notes.append("marketing:set-hero:scene-rejected")
                 return b""
@@ -6071,6 +6071,44 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-hero:scene-error:{str(exc)[:120]}")
             return b""
+
+    def _marketing_scene_ok(
+        self,
+        scene: bytes,
+        set_count: int,
+        pieces: Sequence[str],
+        ai_notes: list[str] | None,
+    ) -> bool:
+        """场景重绘校验：优先按件清单语义核对（忽略道具），不可用时退回数件数。
+
+        场景图允许环境道具，裸数件数会把道具算成件数、把正确场景误杀；语义
+        核对让模型判断「期望的每件是否都在、是否被改款/合并/多出」。
+        """
+        try:
+            from .domain.marketing_gen import (  # noqa: PLC0415
+                build_scene_check_messages,
+                parse_scene_check_response,
+            )
+            from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
+            from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+            text = DoubaoArkClient(usage_kind="vision").complete(
+                build_scene_check_messages(
+                    self._marketing_vision_data_url(scene), set_count, pieces
+                ),
+                timeout=VISION_TIMEOUT_SECONDS,
+            )
+            verdict = parse_scene_check_response(text)
+        except Exception:  # noqa: BLE001 - 校验服务故障退回数件数
+            verdict = None
+        if verdict is not None:
+            if ai_notes is not None:
+                ai_notes.append(
+                    "marketing:set-hero:scene-check:"
+                    + ("pass" if verdict else "fail")
+                )
+            return verdict
+        return self._marketing_set_count(scene, force=True, ai_notes=ai_notes) == set_count
 
     # ── 原图版式分析（轮播 + 详情，逐图蓝图 → 排版计划）───────────────────
     _REFERENCE_LAYOUT_TTL_SECONDS = 6 * 3600

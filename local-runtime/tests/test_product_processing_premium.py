@@ -2231,11 +2231,11 @@ def test_marketing_set_scene_hero_falls_back_and_rejects_bad_count(monkeypatch) 
         == b""
     )
 
-    # 重绘成功但件数对不上：拒绝并留痕
+    # 重绘成功但校验不通过：拒绝并留痕（语义校验优先，忽略道具）
     monkeypatch.setattr(
         marketing_gen, "generate_best", lambda **_kwargs: b"scene-jpeg"
     )
-    service._marketing_set_count = lambda *_args, **_kwargs: 2
+    service._marketing_scene_ok = lambda *_args, **_kwargs: False
     out = service._marketing_set_scene_hero(
         object(), b"hero", ["ref"], set_count=3,
         judge=None, judge_refs=[], ai_notes=notes, pro_state={},
@@ -2243,14 +2243,35 @@ def test_marketing_set_scene_hero_falls_back_and_rejects_bad_count(monkeypatch) 
     assert out == b""
     assert "marketing:set-hero:scene-rejected" in notes
 
-    # 件数一致：升级图生效
-    service._marketing_set_count = lambda *_args, **_kwargs: 3
+    # 校验通过：升级图生效
+    service._marketing_scene_ok = lambda *_args, **_kwargs: True
     out = service._marketing_set_scene_hero(
         object(), b"hero", ["ref"], set_count=3,
         judge=None, judge_refs=[], ai_notes=notes, pro_state={},
     )
     assert out == b"scene-jpeg"
     assert "marketing:set-hero:scene" in notes
+
+
+def test_scene_check_prompt_and_parse() -> None:
+    """场景语义校验：点名件清单、明确忽略道具；解析失败返回 None 走数件数兜底。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        build_scene_check_messages,
+        parse_scene_check_response,
+    )
+
+    messages = build_scene_check_messages(
+        "data:image/jpeg;base64,AA", 3, ["Jaws", "Grip", "Blade"]
+    )
+    text = messages[1]["content"][-1]["text"]
+    assert "exactly 3 separate product pieces (Jaws, Grip, Blade)" in text
+    assert "Ignore props" in text
+    assert "no extra product pieces" in text
+
+    assert parse_scene_check_response('{"ok": true}') is True
+    assert parse_scene_check_response('{"ok": false, "issue": "one piece missing"}') is False
+    assert parse_scene_check_response("cannot tell") is None
+    assert parse_scene_check_response('{"issue": "no verdict"}') is None
 
 
 def test_title_set_count_cross_checks_visual(monkeypatch) -> None:

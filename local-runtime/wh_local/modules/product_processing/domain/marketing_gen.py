@@ -1057,6 +1057,64 @@ def parse_set_count_response(text: str) -> int:
     return parse_set_count_details(text)[0]
 
 
+_SCENE_CHECK_SYSTEM = "You verify product-set photos for e-commerce listings."
+
+_SCENE_CHECK_USER = """Check this photo against the expected product set.
+Expected: exactly {count} separate product pieces{names}.
+Ignore props, background scenery, packaging used as decoration, text and logos — they are NOT part of the set.
+Pass ONLY if: every expected piece appears exactly once, unchanged in design (same shape, colour, material, proportions), nothing merged or missing, and no extra product pieces were added.
+Return ONLY JSON: {{"ok": true or false, "issue": "<short reason when not ok>"}}"""
+
+
+def build_scene_check_messages(
+    scene_data_url: str, set_count: int, pieces: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """场景重绘后的语义校验：按件清单判断缺件/多件/改款，比裸数件数稳。
+
+    场景图允许环境道具，直接数件数会把道具算进去误杀正确场景；这里让模型
+    按「期望件清单」核对，并明确忽略道具。
+    """
+    count = max(2, int(set_count or 2))
+    names = [
+        str(item or "").strip()
+        for item in (pieces or ())
+        if str(item or "").strip() and str(item).strip().isascii()
+    ]
+    listed = ""
+    if len(names) == count:
+        listed = " (" + ", ".join(names[:8]) + ")"
+    return [
+        {"role": "system", "content": _SCENE_CHECK_SYSTEM},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": scene_data_url}},
+                {
+                    "type": "text",
+                    "text": _SCENE_CHECK_USER.format(count=count, names=listed),
+                },
+            ],
+        },
+    ]
+
+
+def parse_scene_check_response(text: str) -> bool | None:
+    """解析场景校验结果；无法解析返回 None（调用方退回数件数硬闸）。"""
+    import json
+    import re
+
+    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "ok" not in data:
+        return None
+    return bool(data.get("ok"))
+
+
 def build_set_scene_prompt(
     set_count: int, pieces: Sequence[str] = (), *, lifestyle: bool = False
 ) -> str:
