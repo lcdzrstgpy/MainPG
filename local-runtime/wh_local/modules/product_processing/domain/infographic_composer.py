@@ -659,8 +659,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   border:1px solid rgba(31,35,40,.07);
   box-shadow:0 {size * 0.02:.0f}px {size * 0.05:.0f}px rgba(60,48,32,.18),
     0 {size * 0.004:.0f}px {size * 0.012:.0f}px rgba(60,48,32,.10)}}
-.hero-card .hero{{position:absolute;inset:3%;width:94%;height:94%;object-fit:contain;
-  filter:drop-shadow(0 {size * 0.014:.0f}px {size * 0.026:.0f}px rgba(60,48,32,.18))}}
+.hero-card .hero{{position:absolute;inset:2%;width:96%;height:96%;object-fit:contain}}
 .chips{{position:absolute;left:0;right:0;bottom:4.6%;display:flex;
   justify-content:center;gap:{size * 0.014:.0f}px}}
 .chip{{font-family:{body_font};font-size:{size * 0.0145:.0f}px;font-weight:700;
