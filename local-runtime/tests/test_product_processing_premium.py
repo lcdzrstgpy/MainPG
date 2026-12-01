@@ -2501,6 +2501,67 @@ def test_set_fallback_templates_dedupe() -> None:
     ]
 
 
+def test_fill_set_pieces_crops_keyed_by_raw_piece_name(monkeypatch) -> None:
+    """件卡裁图必须按原始件名回填：display_label 会大写首字母，键对不上导致
+    件件一卡永远退回通用细节图（实测 4 件套只有 1 张通用裁图）。"""
+    from wh_local.modules.product_processing.domain import detail_specs
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    class _Spec:
+        def __init__(self, label: str) -> None:
+            self.feature_id = label.replace(" ", "_")
+            self.part = f"the {label}"
+            self.display_label = label[:1].upper() + label[1:]
+            self.must_show = (label,)
+            self.crop = (0.1, 0.1, 0.4, 0.4)
+
+    monkeypatch.setattr(
+        detail_specs,
+        "specs_from_callout_parts",
+        lambda parts, limit=4, crop_side=0.30: [
+            _Spec(str(item["label"])) for item in parts
+        ],
+    )
+    monkeypatch.setattr(
+        detail_specs,
+        "crop_reference_bytes",
+        lambda content, crop, pad_ratio=0.04: b"crop-bytes",
+    )
+    pieces = [
+        {"name": "knit wide-leg pants", "x": 200.0, "y": 300.0},
+        {"name": "long cardigan", "x": 700.0, "y": 300.0},
+    ]
+    out: list[dict] = []
+    ProductProcessingService._fill_set_pieces(
+        None,
+        b"reference",
+        pieces,
+        out,
+        source_size=(500, 500),
+        crop_box=(0, 0, 500, 500),
+        scale=1.0,
+        paste_at=(0, 0),
+        side=1000,
+    )
+    assert [item["name"] for item in out] == [
+        "knit wide-leg pants",
+        "long cardigan",
+    ]
+    # 两张件卡都要有真实裁图；坐标映射仍可用
+    assert all(item["crop"] == b"crop-bytes" for item in out)
+    assert all(0 <= item["x"] <= 1000 and 0 <= item["y"] <= 1000 for item in out)
+
+
+def test_set_templates_degrade_when_piece_cards_incomplete() -> None:
+    """件卡不齐时件清单/件件一卡等版式必须降级，不能与 N-PIECE 角标矛盾。"""
+    import wh_local.modules.product_processing.service as service_module
+
+    source = Path(service_module.__file__).read_text(encoding="utf-8")
+    assert "marketing:set-pieces:cards-missing:" in source
+    # 本地位图套装版式跳过 S1-S4 成图终检（必然 qc-failed 后又被保留，白花调用）
+    assert "template not in _SET_TEMPLATES" in source
+
+
 def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:
     """真件清单提取只认显式枚举、只作提示喂给数件数；件标签升级只匹配不编造。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (

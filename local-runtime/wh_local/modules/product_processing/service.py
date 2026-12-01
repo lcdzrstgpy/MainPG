@@ -4460,34 +4460,67 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
         # 白底主图不占用户选的版式名额，也不在这里排：循环结束后优先从已生成的
         # hero 本地派生（0 次生图），失败才回退专用白底生成。
+        requested = [str(item or "").strip() for item in (templates or [])]
         selected = list(
             dict.fromkeys(
-                item
-                for item in (templates or [])
-                if item in PLANS and item != "white_main"
+                item for item in requested if item in PLANS and item != "white_main"
             )
-        ) or (
-            [
-                # 套装默认 5 个：场景实拍 / 全家福 / 套装清单 / 件件一卡 / 组合价值
-                # （协同流程可选替换，对应买家的第 6 个问题）。
-                _SET_SCENE_TEMPLATE,
-                _SET_FAMILY_TEMPLATE,
-                _SET_LINEUP_TEMPLATE,
-                _SET_CARDS_TEMPLATE,
-                _SET_VALUE_TEMPLATE,
-            ]
-            if (is_set_mode and set_count > 1 and set_hero)
-            else [
-                # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
-                "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
-            ]
         )
+        if ai_notes is not None:
+            unknown = [
+                item for item in requested if item and item != "white_main" and item not in PLANS
+            ]
+            if unknown:
+                # 未知版式不再静默丢图：旧前端/旧后端版本错配时，用户只会看到
+                # 「少了一张」却查不到原因。
+                ai_notes.append("marketing:template-unknown:" + "|".join(unknown)[:120])
+        if not selected:
+            selected = (
+                [
+                    # 套装默认 5 个：场景实拍 / 全家福 / 套装清单 / 件件一卡 / 组合价值
+                    # （协同流程可选替换，对应买家的第 6 个问题）。
+                    _SET_SCENE_TEMPLATE,
+                    _SET_FAMILY_TEMPLATE,
+                    _SET_LINEUP_TEMPLATE,
+                    _SET_CARDS_TEMPLATE,
+                    _SET_VALUE_TEMPLATE,
+                ]
+                if (is_set_mode and set_count > 1 and set_hero)
+                else [
+                    # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
+                    "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
+                ]
+            )
         if not set_hero:
             # 套装专属版式依赖本地合成 hero 的件数据；合成失败/单件模式降级成
             # 对应的单件孪生版式，版式不出空洞。多个套装版式可能映射到同一个
             # 孪生版式（场景/全家福/组合价值→大字卖点），必须去重——否则同一张
             # 图会重复出 2-3 次。
             selected = _set_fallback_templates(selected)
+        elif set_count > 1 and len(set_piece_cards) != set_count:
+            # 件卡不齐（视觉没给件名/坐标，或裁图失败）：件清单/件件一卡/组合价值
+            # 会与「N-PIECE SET」角标自相矛盾（实测 4 件套只出 1 张卡）。这几张
+            # 降级成单件孪生版式，场景/全家福不受影响——它们不依赖逐件数据。
+            per_piece = {
+                _SET_LINEUP_TEMPLATE,
+                _SET_CARDS_TEMPLATE,
+                _SET_VALUE_TEMPLATE,
+                _SET_FLOW_TEMPLATE,
+            }
+            if any(item in per_piece for item in selected):
+                selected = list(
+                    dict.fromkeys(
+                        _SET_FALLBACK_TEMPLATES.get(item, item)
+                        if item in per_piece
+                        else item
+                        for item in selected
+                    )
+                )
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:set-pieces:cards-missing:{len(set_piece_cards)}"
+                        f"/{set_count}:degrade"
+                    )
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
@@ -4869,7 +4902,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         f"marketing:{template}:skeleton:{skeleton}:"
                         f"{compose_notes[-1].split(':', 1)[-1]}"
                     )
-                if composed and judge_refs:
+                if composed and judge_refs and template not in _SET_TEMPLATES:
+                    # 套装版式是本地位图（全家福/清单/件卡/价值），版式判据（S1-S4）
+                    # 与它们结构无关，终检必然报 layout 不符后又被 qc-keep 保留——
+                    # 纯浪费视觉调用。hero 的保真已由场景语义校验/本地合成把关。
                     qc_ok, qc_issues = self._marketing_qc_composed(
                         composed, judge_refs, template, skeleton, ai_notes,
                         set_count=set_count,
@@ -6007,8 +6043,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         crops: dict[str, bytes] = {}
         for spec in specs_from_callout_parts(spec_inputs, limit=8, crop_side=0.30):
             content = crop_reference_bytes(reference_bytes, spec.crop)
-            if content and str(spec.display_label or "").strip():
-                crops[str(spec.display_label).strip()] = content
+            # 键必须用原始件名：display_label 会把首字母大写（"knit pants" →
+            # "Knit pants"），回填时按原始件名取图会全部取不到（件件一卡曾因此
+            # 永远退回通用细节图）。
+            raw_label = str(spec.must_show[0] if spec.must_show else "").strip()
+            if content and raw_label:
+                crops[raw_label.casefold()] = content
         width, height = source_size
         for item in spec_inputs:
             src_x = item["x"] / 1000.0 * width
@@ -6021,7 +6061,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "name": name,
                     "x": round(max(0.0, min(1000.0, canvas_x / side * 1000)), 1),
                     "y": round(max(0.0, min(1000.0, canvas_y / side * 1000)), 1),
-                    "crop": crops.get(name, b""),
+                    "crop": crops.get(name.casefold(), b""),
                 }
             )
 
