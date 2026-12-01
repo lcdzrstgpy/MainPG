@@ -2524,6 +2524,10 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     )
     assert "clean flat lay" in apparel_studio
     assert "no mannequin" in apparel_studio
+    # 用户明确要求：有模特也不许画出来（服装图只展示商品本身）
+    assert "No people" in apparel_studio
+    assert "No people" in life
+    assert "no people" in build_prompt("white_main").lower()
 
     # 打样组件（信息图同款语言）：全家福海报与组合价值对比
     from wh_local.modules.product_processing.domain.infographic_composer import (

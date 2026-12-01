@@ -737,7 +737,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   border:3px solid {accent}">
   <div class="panel-head" style="margin:{size * 0.028:.0f}px {size * 0.026:.0f}px 0;
     color:{accent}">ONE COMPLETE SET</div>
-  <div style="margin:{size * 0.012:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.40:.0f}px;
+  <div style="margin:{size * 0.012:.0f}px {size * 0.026:.0f}px 0;height:{size * 0.44:.0f}px;
     display:flex;align-items:center;justify-content:center">
     <img src="{_data_url(hero)}" style="max-width:100%;max-height:100%;object-fit:contain">
   </div>
