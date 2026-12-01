@@ -55,6 +55,10 @@ _LAYOUT_HINTS = {
     "set_cards": "one card per piece of the set with its name; bullets name the pieces",
     "set_value": "side-by-side comparison: buying separately vs one complete set; bullets are short value statements",
     "set_flow": "step-by-step strip: each piece plays its part in order; bullets name what each step does",
+    "compare_table": "feature comparison table: this product with check marks vs other brands with crosses; bullets are the compared feature names",
+    "zoom_lens": "hero photo plus magnified detail close-ups in circles; bullets name the zoomed details",
+    "feature_trio": "hero photo over a benefit band with icons; bullets are three or four short benefit labels",
+    "stat_poster": "full-bleed photo with one giant headline over a dark gradient; bullets are two or three short labels",
     "white_main": "no copy is rendered; only a plain white-background product portrait",
 }
 

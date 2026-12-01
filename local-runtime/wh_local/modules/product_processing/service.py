@@ -1405,6 +1405,23 @@ _INFOGRAPHIC_HINTS: dict[str, str] = {
         "the whole product is centred with even empty margins on every side so numbered "
         "callout lines can be drawn around it"
     ),
+    # 扩展版式：对比表格/局部放大/三大卖点把 hero 放进侧边照片卡，商品必须
+    # 居中留白完整；大字海报满幅铺底下部要留干净区给标题压图。
+    "compare_table": (
+        "the whole product is centred with even empty margins on every side so it can sit "
+        "inside a side photo card"
+    ),
+    "zoom_lens": (
+        "the whole product is centred with even empty margins on every side"
+    ),
+    "feature_trio": (
+        "the whole product is centred with even empty margins on every side so a benefit "
+        "band can sit below the photo"
+    ),
+    "stat_poster": (
+        "the product is the clear focal point in the upper two thirds of the frame and the "
+        "lower area stays clean empty background so a large headline can overlay the bottom"
+    ),
 }
 
 
@@ -4480,7 +4497,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         任何块失败都不拖垮整张图（版式自动降级）。
         """
         from .domain.marketing_gen import generate_best  # noqa: PLC0415
-        from .domain.marketing_pipeline import PLANS, compose as compose_plan, plan_for, render_blocks  # noqa: PLC0415
+        from .domain.marketing_pipeline import (  # noqa: PLC0415
+            PLANS,
+            SHOWCASE_TEMPLATES,
+            compose as compose_plan,
+            plan_for,
+            render_blocks,
+        )
         from .domain.marketing_poses import pose_for  # noqa: PLC0415
         from .domain.layout_variants import judge_hint, pick_variant, variant_order  # noqa: PLC0415
         from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
@@ -4769,7 +4792,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 skeletons[template] = "S3"
                 continue
             # 信息图与其余套装版式有自己的构图，不参与 S1-S4 轮换，也不白占名额。
-            if template.startswith("infographic_") or template in _SET_TEMPLATES:
+            # 扩展版式（对比表格/局部放大/三大卖点/大字海报）同理。
+            if (
+                template.startswith("infographic_")
+                or template in _SET_TEMPLATES
+                or template in SHOWCASE_TEMPLATES
+            ):
                 continue
             skeletons[template] = pick_variant(template, skeleton_order, skeleton_index)
             skeleton_index += 1

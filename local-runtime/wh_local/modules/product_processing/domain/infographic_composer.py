@@ -127,11 +127,15 @@ def _edge_tint(content: bytes, fallback: str = "#f3eee5") -> str:
         with Image.open(BytesIO(bytes(content or b""))) as opened:
             small = opened.convert("RGB").resize((16, 16), Image.BILINEAR)
         pixels = list(small.getdata())
-        edge = [
-            pixel
-            for index, pixel in enumerate(pixels)
-            if index // 16 in (0, 1, 14, 15) or index % 16 in (0, 1, 14, 15)
-        ]
+        # 只采四角 2×2：边缘整圈会扫到商品/阴影（收紧图的商品常顶到边），
+        # 角上几乎总是纯背景，台面色才和照片的留白一致。
+        corners = (
+            (0, 0), (0, 1), (1, 0), (1, 1),
+            (0, 14), (0, 15), (1, 14), (1, 15),
+            (14, 0), (14, 1), (15, 0), (15, 1),
+            (14, 14), (14, 15), (15, 14), (15, 15),
+        )
+        edge = [pixels[row * 16 + col] for row, col in corners]
         red = sum(p[0] for p in edge) // len(edge)
         green = sum(p[1] for p in edge) // len(edge)
         blue = sum(p[2] for p in edge) // len(edge)
@@ -1004,6 +1008,555 @@ def render_set_value(
     if factor > 1:
         content = _downscale_jpeg(content, int(size))
     return content
+
+
+# ---------------------------------------------------------------------------
+# 扩展版式库（用户要求「加很多好看的模板」）：对比表格 / 局部放大 /
+# 三大卖点 / 大字海报。沿用同一套视觉语言（衬线斜体标题 + 品类强调色 +
+# 边缘色商品台），单件与套装共用。
+# ---------------------------------------------------------------------------
+
+_SHOWCASE_TEMPLATES = ("compare_table", "zoom_lens", "feature_trio", "stat_poster")
+
+
+def _showcase_palette(
+    category_id: str, hero: bytes, style_template: str
+) -> dict[str, Any]:
+    """四个扩展版式共用的调色板/字体/明暗上下文。"""
+    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
+
+    palette = _promo_palette(category_id, hero)
+    head_font, body_font = font_pair(category_id)
+    style = resolve_style_template(style_template, category_id)
+    bright = style_is_bright(style)
+    return {
+        "accent": palette["accent"],
+        "accent_light": palette["light"],
+        "accent_dark": palette["dark"],
+        "head_font": head_font,
+        "body_font": body_font,
+        "bright": bright,
+        "page": "#ffffff" if style == "white" else ("#f4efe6" if bright else "#0c0e12"),
+        "ink": "#1c1e22" if bright else "#f6f3ee",
+        "sub_ink": "rgba(31,35,40,.60)" if bright else "rgba(246,243,238,.62)",
+        "kicker_ink": palette["accent"] if bright else palette["light"],
+    }
+
+
+def _compare_table_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    details: Sequence[tuple[bytes, str]],
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+    badge: str = "",
+) -> str:
+    """对比表格（A+ 经典说服模块）：我们的 ✓ 对阵别家的 ✕。
+
+    行来自卖点短词（不足 3 行时用真实细节件名补齐）；左侧 hero 边缘色台面。
+    """
+    ctx = _showcase_palette(category_id, hero, style_template)
+    accent = ctx["accent"]
+    accent_light = ctx["accent_light"]
+    head_font = ctx["head_font"]
+    body_font = ctx["body_font"]
+    bright = ctx["bright"]
+    ink = ctx["ink"]
+    sub_ink = ctx["sub_ink"]
+    hero = _tighten_hero(hero)
+    stage_bg = _edge_tint(hero, "#f6f2ea" if bright else "#171a20")
+    headline = _escape(
+        str(getattr(copy, "headline", "") or "Why It Wins").replace("\n", "<br>")
+    )
+    rows = [
+        _escape(str(item).strip())
+        for item in (getattr(copy, "bullets", None) or [])
+        if str(item or "").strip()
+    ]
+    for _content, label in details:
+        text = _escape(str(label or "").strip())
+        if text and text not in rows:
+            rows.append(text)
+        if len(rows) >= 5:
+            break
+    rows_html = "".join(
+        f'<div class="trow"><span class="feat">{text}</span>'
+        f'<span class="ours"><i class="mark ok">✓</i></span>'
+        f'<span class="others"><i class="mark no">✕</i></span></div>'
+        for text in rows[:5]
+    )
+    tagline = _escape(str(getattr(copy, "subline", "") or "").upper())
+    if len(tagline) > 56:
+        tagline = (tagline[:56].rsplit(" ", 1)[0] or tagline[:56]).rstrip(" ,") + "…"
+    from .html_composer import _badge_pill  # noqa: PLC0415
+
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.30)",
+    )
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{ctx['page']}}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:{ink}}}
+.kicker{{position:absolute;left:5%;top:4%;display:flex;align-items:center;
+  gap:{size * 0.010:.0f}px;font-family:{body_font};font-size:{size * 0.0155:.0f}px;
+  letter-spacing:{size * 0.005:.0f}px;font-weight:800;color:{ctx['kicker_ink']};
+  text-transform:uppercase}}
+.kicker::before{{content:"";width:{size * 0.016:.0f}px;height:{size * 0.016:.0f}px;
+  border-radius:{size * 0.003:.0f}px;background:{accent}}}
+.dtitle{{position:absolute;left:5%;top:8.6%;width:78%;
+  font-size:{size * 0.050:.0f}px;line-height:.98;font-style:italic;
+  letter-spacing:-1px;text-transform:uppercase}}
+.dtitle span{{color:{accent}}}
+.t-rule{{position:absolute;left:5%;top:calc(8.6% + {size * 0.112:.0f}px);
+  width:{size * 0.075:.0f}px;height:{size * 0.006:.0f}px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+.hero-card{{position:absolute;left:5%;top:22.5%;width:35%;height:62%;
+  border-radius:{size * 0.018:.0f}px;overflow:hidden;background:{stage_bg};
+  border:1px solid rgba(31,35,40,.07);
+  box-shadow:0 {size * 0.018:.0f}px {size * 0.045:.0f}px rgba(60,48,32,.16)}}
+.hero-card img{{position:absolute;inset:4%;width:92%;height:92%;object-fit:contain}}
+.table{{position:absolute;right:5%;top:22.5%;width:52%;height:62%;
+  display:flex;flex-direction:column;gap:{size * 0.012:.0f}px}}
+.trow{{flex:1;display:flex;align-items:center;border-radius:{size * 0.012:.0f}px;
+  overflow:hidden;background:rgba(31,35,40,.05)}}
+.trow.head{{flex:0.86;background:transparent}}
+.feat{{flex:1.55;padding-left:{size * 0.022:.0f}px;font-family:{body_font};
+  font-size:{size * 0.0175:.0f}px;font-weight:700;letter-spacing:.5px;
+  text-transform:uppercase;color:{ink}}}
+.trow.head .feat{{color:{sub_ink};font-size:{size * 0.0145:.0f}px;letter-spacing:2px}}
+.ours{{flex:.8;display:flex;align-items:center;justify-content:center;
+  align-self:stretch;background:rgba(255,106,0,.10)}}
+.trow.head .ours{{background:{accent};border-radius:{size * 0.010:.0f}px;color:#fff;
+  font-family:{body_font};font-size:{size * 0.0135:.0f}px;font-weight:800;
+  letter-spacing:1.5px;text-transform:uppercase}}
+.others{{flex:.8;display:flex;align-items:center;justify-content:center;
+  align-self:stretch;font-family:{body_font};font-size:{size * 0.0135:.0f}px;
+  font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:{sub_ink}}}
+.mark{{width:{size * 0.032:.0f}px;height:{size * 0.032:.0f}px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;font-style:normal;
+  font-family:{body_font};font-size:{size * 0.018:.0f}px;font-weight:900;color:#fff}}
+.mark.ok{{background:#2e8c58}}
+.mark.no{{background:rgba(31,35,40,.22)}}
+.tag{{position:absolute;left:0;right:0;bottom:0;height:{size * 0.068:.0f}px;
+  background:linear-gradient(90deg,{accent_light},{accent});color:#fff;
+  display:flex;align-items:center;justify-content:center;
+  font-family:{body_font};font-size:{size * 0.018:.0f}px;font-weight:800;
+  letter-spacing:3px;text-transform:uppercase;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 3%}}
+</style></head><body><div class="stage">
+<div class="kicker">WHY IT WINS</div>
+<div class="dtitle">{headline}</div>
+<div class="t-rule"></div>
+<div class="hero-card"><img src="{_data_url(hero)}" alt=""></div>
+<div class="table">
+  <div class="trow head"><span class="feat">Feature</span>
+    <span class="ours">This Product</span><span class="others">Others</span></div>
+  {rows_html}
+</div>
+{badge_html}
+{f'<div class="tag">{tagline}</div>' if tagline else ''}
+</div></body></html>"""
+
+
+def _zoom_lens_html(
+    *,
+    hero: bytes,
+    details: Sequence[tuple[bytes, str]],
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+    badge: str = "",
+) -> str:
+    """局部放大：圆形放大镜细节特写 + 大图，看清材质与做工。
+
+    圆镜用真实细节图（生成的纯商品特写/源裁切），不是从 hero 现裁——
+    放大镜要的是微距，hero 全图裁圆只会得到缩小的商品。
+    """
+    ctx = _showcase_palette(category_id, hero, style_template)
+    accent = ctx["accent"]
+    accent_light = ctx["accent_light"]
+    head_font = ctx["head_font"]
+    body_font = ctx["body_font"]
+    bright = ctx["bright"]
+    hero = _tighten_hero(hero)
+    stage_bg = _edge_tint(hero, "#f6f2ea" if bright else "#171a20")
+    headline = _escape(
+        str(getattr(copy, "headline", "") or "Every Detail Counts").replace("\n", "<br>")
+    )
+    lens_items = []
+    ring = size * 0.168
+    for content, label in list(details)[:3]:
+        text = _escape(str(label or "").strip())
+        lens_items.append(
+            f'<div class="lens-item">'
+            f'<div class="lens"><img src="{_data_url(content)}" alt=""></div>'
+            f'<div class="lens-label">{text}</div></div>'
+        )
+    lenses = "".join(lens_items)
+    from .html_composer import _badge_pill  # noqa: PLC0415
+
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.30)",
+    )
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{ctx['page']}}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:{ctx['ink']}}}
+.kicker{{position:absolute;left:5%;top:4%;display:flex;align-items:center;
+  gap:{size * 0.010:.0f}px;font-family:{body_font};font-size:{size * 0.0155:.0f}px;
+  letter-spacing:{size * 0.005:.0f}px;font-weight:800;color:{ctx['kicker_ink']};
+  text-transform:uppercase}}
+.kicker::before{{content:"";width:{size * 0.016:.0f}px;height:{size * 0.016:.0f}px;
+  border-radius:{size * 0.003:.0f}px;background:{accent}}}
+.dtitle{{position:absolute;left:5%;top:8.6%;width:82%;
+  font-size:{size * 0.050:.0f}px;line-height:.98;font-style:italic;
+  letter-spacing:-1px;text-transform:uppercase}}
+.dtitle span{{color:{accent}}}
+.t-rule{{position:absolute;left:5%;top:calc(8.6% + {size * 0.112:.0f}px);
+  width:{size * 0.075:.0f}px;height:{size * 0.006:.0f}px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+.lens-row{{position:absolute;left:8%;right:8%;top:23%;
+  display:flex;justify-content:center;gap:{size * 0.055:.0f}px}}
+.lens-item{{display:flex;flex-direction:column;align-items:center;
+  gap:{size * 0.014:.0f}px}}
+.lens{{width:{ring:.0f}px;height:{ring:.0f}px;border-radius:50%;overflow:hidden;
+  border:{size * 0.006:.0f}px solid #fff;background:#fff;
+  box-shadow:0 {size * 0.012:.0f}px {size * 0.03:.0f}px rgba(60,48,32,.22),
+    0 0 0 {size * 0.004:.0f}px {accent}}}
+.lens img{{width:100%;height:100%;object-fit:cover}}
+.lens-label{{font-family:{body_font};font-size:{size * 0.0155:.0f}px;font-weight:800;
+  letter-spacing:1.5px;text-transform:uppercase;color:{ctx['sub_ink']};
+  padding:{size * 0.006:.0f}px {size * 0.016:.0f}px;border-radius:99px;
+  border:1.5px solid rgba(31,35,40,.14);background:rgba(255,255,255,.55);
+  max-width:{size * 0.27:.0f}px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}}
+.hero-card{{position:absolute;left:5%;right:5%;top:47%;bottom:7%;
+  border-radius:{size * 0.02:.0f}px;overflow:hidden;background:{stage_bg};
+  border:1px solid rgba(31,35,40,.07);
+  box-shadow:0 {size * 0.02:.0f}px {size * 0.05:.0f}px rgba(60,48,32,.18)}}
+.hero-card img{{position:absolute;inset:3%;width:94%;height:94%;object-fit:contain}}
+</style></head><body><div class="stage">
+<div class="kicker">CLOSE-UP MATTERS</div>
+<div class="dtitle">{headline}</div>
+<div class="t-rule"></div>
+<div class="lens-row">{lenses}</div>
+<div class="hero-card"><img src="{_data_url(hero)}" alt=""></div>
+{badge_html}
+</div></body></html>"""
+
+
+def _feature_trio_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+    badge: str = "",
+) -> str:
+    """三大卖点：大图 + 三栏图标卖点带，简洁现代。
+
+    栏目取卖点短词（最多 4 栏），图标按语义选（齿轮=耐用、羽毛=轻便…）。
+    """
+    ctx = _showcase_palette(category_id, hero, style_template)
+    accent = ctx["accent"]
+    accent_light = ctx["accent_light"]
+    head_font = ctx["head_font"]
+    body_font = ctx["body_font"]
+    bright = ctx["bright"]
+    hero = _tighten_hero(hero)
+    stage_bg = _edge_tint(hero, "#f6f2ea" if bright else "#171a20")
+    headline = _escape(
+        str(getattr(copy, "headline", "") or "Why You Will Love It").replace("\n", "<br>")
+    )
+    words = [
+        _escape(str(item).strip())
+        for item in (getattr(copy, "bullets", None) or [])
+        if str(item or "").strip()
+    ][:4] or ["Premium", "Reliable", "Everyday"]
+    from .premium_composer import icon_name_for_label  # noqa: PLC0415
+
+    cols = []
+    for index, label in enumerate(words):
+        icon = icon_name_for_label(label, index)
+        cols.append(
+            f'<div class="col"><div class="ic">{icon_svg(icon, "#ffffff", int(size * 0.036))}</div>'
+            f'<b>{label}</b><div class="bar"></div></div>'
+        )
+    trio = "".join(cols)
+    from .html_composer import _badge_pill  # noqa: PLC0415
+
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(60,48,32,.30)",
+    )
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{ctx['page']}}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:{ctx['ink']}}}
+.kicker{{position:absolute;left:5%;top:4%;display:flex;align-items:center;
+  gap:{size * 0.010:.0f}px;font-family:{body_font};font-size:{size * 0.0155:.0f}px;
+  letter-spacing:{size * 0.005:.0f}px;font-weight:800;color:{ctx['kicker_ink']};
+  text-transform:uppercase}}
+.kicker::before{{content:"";width:{size * 0.016:.0f}px;height:{size * 0.016:.0f}px;
+  border-radius:{size * 0.003:.0f}px;background:{accent}}}
+.dtitle{{position:absolute;left:5%;top:8.6%;width:82%;
+  font-size:{size * 0.050:.0f}px;line-height:.98;font-style:italic;
+  letter-spacing:-1px;text-transform:uppercase}}
+.dtitle span{{color:{accent}}}
+.t-rule{{position:absolute;left:5%;top:calc(8.6% + {size * 0.112:.0f}px);
+  width:{size * 0.075:.0f}px;height:{size * 0.006:.0f}px;border-radius:99px;
+  background:linear-gradient(90deg,{accent_light},{accent})}}
+.hero-card{{position:absolute;left:5%;right:5%;top:22%;bottom:24.5%;
+  border-radius:{size * 0.02:.0f}px;overflow:hidden;background:{stage_bg};
+  border:1px solid rgba(31,35,40,.07);
+  box-shadow:0 {size * 0.02:.0f}px {size * 0.05:.0f}px rgba(60,48,32,.18)}}
+.hero-card img{{position:absolute;inset:3%;width:94%;height:94%;object-fit:contain}}
+.trio{{position:absolute;left:6%;right:6%;bottom:5%;display:flex;
+  justify-content:center;gap:{size * 0.028:.0f}px}}
+.col{{flex:1;display:flex;flex-direction:column;align-items:center;
+  gap:{size * 0.011:.0f}px}}
+.ic{{width:{size * 0.062:.0f}px;height:{size * 0.062:.0f}px;border-radius:50%;
+  background:linear-gradient(145deg,{accent_light},{accent});
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 {size * 0.008:.0f}px {size * 0.018:.0f}px rgba(60,48,32,.18)}}
+.col b{{font-family:{body_font};font-size:{size * 0.0175:.0f}px;font-weight:800;
+  letter-spacing:1.5px;text-transform:uppercase;color:{ctx['ink']};text-align:center}}
+.bar{{width:{size * 0.03:.0f}px;height:{size * 0.005:.0f}px;border-radius:99px;
+  background:{accent}}}
+</style></head><body><div class="stage">
+<div class="kicker">WHY YOU'LL LOVE IT</div>
+<div class="dtitle">{headline}</div>
+<div class="t-rule"></div>
+<div class="hero-card"><img src="{_data_url(hero)}" alt=""></div>
+<div class="trio">{trio}</div>
+{badge_html}
+</div></body></html>"""
+
+
+def _stat_poster_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+    badge: str = "",
+) -> str:
+    """大字海报：满幅照片 + 超大标题压图（杂志封面感）。
+
+    与「场景实拍」（信息克制）的区别：这张就是卖大字标题的编辑感海报，
+    底部暗渐变压住文字区，白字 + 玻璃胶囊短词。
+    """
+    ctx = _showcase_palette(category_id, hero, style_template)
+    accent = ctx["accent"]
+    accent_light = ctx["accent_light"]
+    head_font = ctx["head_font"]
+    body_font = ctx["body_font"]
+    hero = _tighten_hero(hero)
+    headline = _escape(
+        str(getattr(copy, "headline", "") or "Made To Move").replace("\n", "<br>")
+    )
+    subline = _escape(str(getattr(copy, "subline", "") or ""))
+    words = [
+        _escape(str(item).strip())
+        for item in (getattr(copy, "bullets", None) or [])
+        if str(item or "").strip()
+    ][:3]
+    chips = "".join(f'<div class="pill">{word}</div>' for word in words)
+    from .html_composer import _badge_pill  # noqa: PLC0415
+
+    badge_html = _badge_pill(
+        badge,
+        body_font,
+        f"linear-gradient(90deg,{accent_light},{accent})",
+        "0 12px 28px rgba(0,0,0,.35)",
+    )
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html,body{{width:{size}px;height:{size}px;overflow:hidden;background:#101014}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
+  font-family:{head_font};color:#fff}}
+.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}}
+.scrim{{position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(12,12,16,0) 30%,rgba(12,12,16,.52) 58%,
+    rgba(12,12,16,.88) 100%)}}
+.copy{{position:absolute;left:5.5%;right:5.5%;bottom:5.5%;
+  display:flex;flex-direction:column;align-items:flex-start;
+  gap:{size * 0.012:.0f}px}}
+.kicker{{display:flex;align-items:center;gap:{size * 0.010:.0f}px;
+  font-family:{body_font};font-size:{size * 0.0155:.0f}px;
+  letter-spacing:{size * 0.005:.0f}px;font-weight:800;
+  color:{accent_light};text-transform:uppercase}}
+.kicker::before{{content:"";width:{size * 0.016:.0f}px;height:{size * 0.016:.0f}px;
+  border-radius:{size * 0.003:.0f}px;background:{accent}}}
+.dtitle{{width:92%;font-size:{size * 0.068:.0f}px;line-height:.98;font-style:italic;
+  letter-spacing:-1.5px;text-transform:uppercase;
+  text-shadow:0 {size * 0.006:.0f}px {size * 0.02:.0f}px rgba(0,0,0,.35)}}
+.dtitle span{{color:{accent}}}
+.sub{{width:86%;font-family:{body_font};font-size:{size * 0.019:.0f}px;
+  color:rgba(255,255,255,.85);font-weight:500;letter-spacing:.5px}}
+.pills{{display:flex;gap:{size * 0.014:.0f}px;margin-top:{size * 0.006:.0f}px}}
+.pill{{font-family:{body_font};font-size:{size * 0.0145:.0f}px;font-weight:700;
+  letter-spacing:1.5px;text-transform:uppercase;color:#fff;
+  padding:{size * 0.008:.0f}px {size * 0.018:.0f}px;border-radius:99px;
+  background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.32);
+  backdrop-filter:blur(6px)}}
+</style></head><body><div class="stage">
+<img class="bg" src="{_data_url(hero)}" alt="">
+<div class="scrim"></div>
+<div class="copy">
+  <div class="kicker">IN MOTION</div>
+  <div class="dtitle">{headline}</div>
+  {f'<div class="sub">{subline}</div>' if subline else ''}
+  {f'<div class="pills">{chips}</div>' if chips else ''}
+</div>
+{badge_html}
+</div></body></html>"""
+
+
+def _render_showcase(document: str, size: int, scale: float) -> bytes:
+    """扩展版式共用的 HTML→位图包装；浏览器不可用时抛异常由调用方降级。"""
+    from .html_composer import (  # noqa: PLC0415
+        _downscale_jpeg,
+        html_layout_enabled,
+        render_html,
+    )
+
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    factor = max(1, int(round(float(scale or 1.0))))
+    content = render_html(document, width=int(size), height=int(size), scale=factor)
+    if factor > 1:
+        content = _downscale_jpeg(content, int(size))
+    return content
+
+
+def render_compare_table(
+    *,
+    hero: bytes,
+    copy: Any,
+    details: Sequence[tuple[bytes, str]] = (),
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+    badge: str = "",
+) -> bytes:
+    """渲染对比表格；浏览器不可用时抛异常，由调用方降级。"""
+    if not hero:
+        raise ValueError("compare table needs a hero image")
+    return _render_showcase(
+        _compare_table_html(
+            hero=hero,
+            copy=copy,
+            details=details,
+            category_id=category_id,
+            size=int(size),
+            style_template=style_template,
+            badge=badge,
+        ),
+        int(size),
+        scale,
+    )
+
+
+def render_zoom_lens(
+    *,
+    hero: bytes,
+    details: Sequence[tuple[bytes, str]],
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+    badge: str = "",
+) -> bytes:
+    """渲染局部放大；浏览器不可用时抛异常，由调用方降级。"""
+    if not hero:
+        raise ValueError("zoom lens needs a hero image")
+    return _render_showcase(
+        _zoom_lens_html(
+            hero=hero,
+            details=details,
+            copy=copy,
+            category_id=category_id,
+            size=int(size),
+            style_template=style_template,
+            badge=badge,
+        ),
+        int(size),
+        scale,
+    )
+
+
+def render_feature_trio(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+    badge: str = "",
+) -> bytes:
+    """渲染三大卖点；浏览器不可用时抛异常，由调用方降级。"""
+    if not hero:
+        raise ValueError("feature trio needs a hero image")
+    return _render_showcase(
+        _feature_trio_html(
+            hero=hero,
+            copy=copy,
+            category_id=category_id,
+            size=int(size),
+            style_template=style_template,
+            badge=badge,
+        ),
+        int(size),
+        scale,
+    )
+
+
+def render_stat_poster(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str = "",
+    size: int = 1600,
+    scale: float = 2.0,
+    style_template: str = "auto",
+    badge: str = "",
+) -> bytes:
+    """渲染大字海报；浏览器不可用时抛异常，由调用方降级。"""
+    if not hero:
+        raise ValueError("stat poster needs a hero image")
+    return _render_showcase(
+        _stat_poster_html(
+            hero=hero,
+            copy=copy,
+            category_id=category_id,
+            size=int(size),
+            style_template=style_template,
+            badge=badge,
+        ),
+        int(size),
+        scale,
+    )
 
 
 def render_infographic(
