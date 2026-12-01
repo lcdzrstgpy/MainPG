@@ -143,9 +143,9 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
 }
 
 MEDIA_RULES = (
-    "Reproduce the product exactly as in the reference images: same shape, parts, colours and "
-    "markings. Never redesign or merge parts. No text, no logos, no hands, no extra objects. "
-    "Photographic realism."
+    "Reproduce the product exactly: same shape, parts, colours and markings. Never "
+    "redesign or merge parts. No text, no logos, no hands, no extra objects. Remove "
+    "stickers and flame graphics from the reference. Photorealistic."
 )
 
 # 主图裁切是全链路的通病：模型倾向把长条工具画满画面，上下端被切掉后排版层
@@ -958,8 +958,12 @@ def parse_detail_pick_response(
 # ── 套件识别：多件套（如 3 把钳子一套）必须按件数生成 ───────────────────
 _SET_COUNT_SYSTEM = "You count the separate tools in a product listing image."
 
-_SET_COUNT_USER = """Count the separate tools/pieces shown in these product photos.
-Ignore text, hands and props. A single product = 1. A set of three pliers = 3.
+_SET_COUNT_USER = """Count the separate product pieces shown in these product photos.
+A single product = 1. A set of three pliers = 3.
+Count ONLY the actual sellable pieces a buyer receives (garments, tools, items).
+Never count hangers, mannequins, stands, racks, packaging, boxes, stickers, badges,
+decorative graphics, close-up insets or anything printed on the photo as a piece.
+Layers of one garment (lining, collar, hood, belt) are not separate pieces.
 If the pieces are distinguishable, also name each piece with a short English label
 (2-4 words, no brand names, no invented parts) and give the centre of each piece.
 {listing_line}
@@ -1001,6 +1005,28 @@ def build_set_count_messages(
         {"role": "system", "content": _SET_COUNT_SYSTEM},
         {"role": "user", "content": content},
     ]
+
+
+_PROP_PIECE_NAMES = frozenset(
+    {
+        "hanger", "hangers", "mannequin", "mannequins", "manikin", "stand",
+        "stands", "rack", "racks", "display", "holder", "sticker", "stickers",
+        "poster", "posters", "collage", "graphic", "graphics", "logo", "logos",
+        "watermark", "prop", "props", "label", "labels", "tag", "tags", "inset",
+        "insets",
+    }
+)
+
+
+def _is_prop_piece_name(name: str) -> bool:
+    """件名整体都是道具词（hanger / mannequin / sticker …）→ 不是商品件。
+
+    只要有一个词不是道具词就保留（"phone stand" 是真商品，"display stand" 才是道具）。
+    """
+    import re
+
+    words = [word for word in re.findall(r"[a-z]+", str(name or "").lower()) if word]
+    return bool(words) and all(word in _PROP_PIECE_NAMES for word in words)
 
 
 def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
@@ -1047,6 +1073,15 @@ def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
                 x = y = None
             seen_names.append(label[:40])
             pieces.append({"name": label[:40], "x": x, "y": y})
+    # 道具名（衣架/模特/贴纸）不是商品件：视觉偶尔会把它们算进件数（实测
+    # 2 件套被数成 hanger + jacket + pants + inner shirt = 4 件，角标、件清单、
+    # 场景校验期望件数全部跟着错）。整名都是道具词的条目剔除；剔除后剩余的
+    # 真实件数仍 ≥2 时用它校正件数，让图上的件数与角标始终一致。
+    real = [item for item in pieces if not _is_prop_piece_name(item["name"])]
+    if len(real) != len(pieces):
+        if 2 <= len(real) < count:
+            count = len(real)
+        pieces = real
     if count > 1 and len(pieces) != count:
         pieces = []
     return count, (pieces if count > 1 else [])
@@ -1144,7 +1179,9 @@ def build_set_scene_prompt(
             "and details), all pieces fully visible and clearly readable, arranged with "
             "a clear hierarchy (the main piece in front). Do NOT add, omit, merge, "
             "restyle or redraw any piece, and do not add other products of the same "
-            "kind. Photorealistic, natural shadows, shallow depth of field. "
+            "kind. Remove any stickers, badges, flame graphics, promo icons, inset "
+            "photos and text that appear in the reference. Photorealistic, natural "
+            "shadows, shallow depth of field. "
             "No text, no logo, no watermark."
         )
     arrangement = (
@@ -1160,5 +1197,6 @@ def build_set_scene_prompt(
         f"slightly dominant in the middle, the others a little smaller around it, {arrangement}. "
         "Clean seamless soft backdrop, professional studio lighting, gentle natural "
         "shadows, photorealistic. The whole group centred with generous even empty "
-        "margins on all four sides. No text, no props, no watermark."
+        "margins on all four sides. Remove any stickers, badges, flame graphics, promo "
+        "icons, inset photos and text from the reference. No text, no props, no watermark."
     )

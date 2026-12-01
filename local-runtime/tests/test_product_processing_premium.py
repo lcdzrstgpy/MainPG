@@ -659,15 +659,33 @@ def test_set_count_prompt_and_set_rule() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import (
         build_prompt,
         build_set_count_messages,
+        parse_set_count_details,
         parse_set_count_response,
     )
 
     messages = build_set_count_messages("data:image/jpeg;base64,AAAA")
     text = messages[1]["content"][-1]["text"]
-    assert "Count the separate tools" in text
+    assert "Count the separate product pieces" in text
+    # 道具不是件：1688 图里的衣架/模特/贴纸曾被算进件数（2 件套数成 4 件）
+    assert "Never count hangers" in text
+    assert "stickers" in text
     assert parse_set_count_response('{"count": 3}') == 3
     assert parse_set_count_response('{"count": 99}') == 8
     assert parse_set_count_response("nope") == 1
+
+    # 道具名整名过滤并按真实件数校正；"phone stand" 这类真商品不受影响
+    count, pieces = parse_set_count_details(
+        '{"count": 4, "pieces": [{"name": "hanger", "x": 100, "y": 100}, '
+        '{"name": "padded jacket", "x": 300, "y": 400}, '
+        '{"name": "track pants", "x": 700, "y": 500}, '
+        '{"name": "display stand", "x": 900, "y": 900}]}'
+    )
+    assert count == 2
+    assert [item["name"] for item in pieces] == ["padded jacket", "track pants"]
+    count, pieces = parse_set_count_details(
+        '{"count": 2, "pieces": [{"name": "phone stand"}, {"name": "cable"}]}'
+    )
+    assert count == 2 and [item["name"] for item in pieces] == ["phone stand", "cable"]
 
     prompt = build_prompt("headline_hero", set_count=3)
     assert "set of 3 separate pieces" in prompt

@@ -402,7 +402,9 @@ def erase_chinese_text(
     if not boxes:
         return content, 0
     try:
-        pad = max(0.0, min(0.5, float(pad_ratio)))
+        # pad_ratio 允许放大到 3.0：1688 常见的「火焰/圆圈贴图 + 中文卖点」里，
+        # 文字只占贴图中心一小块，按文字框外扩数倍才能把整张贴图一起 inpaint 掉。
+        pad = max(0.0, min(3.0, float(pad_ratio)))
     except (TypeError, ValueError):
         pad = 0.18
     try:

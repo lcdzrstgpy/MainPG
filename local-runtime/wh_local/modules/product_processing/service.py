@@ -4186,6 +4186,43 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001 - 擦字失败按未擦除处理
             return content, 0
 
+    def _marketing_dechinese(
+        self,
+        content: bytes,
+        *,
+        label: str = "",
+        ai_notes: list[str] | None = None,
+    ) -> bytes:
+        """去掉画面里的中文（含「中文 + 火焰/圆圈」贴图）：逐级扩大擦除范围。
+
+        1688 主图常把「加绒加厚」做成火焰贴图压在商品旁：只擦文字会把火焰
+        留在图上，白底/合成图里一眼假。这里按文字框逐级外扩（0.5 → 1.2 →
+        2.2 倍）把整张贴图一起 inpaint 掉，平滑底色上几乎无痕。擦不干净返回
+        b""——宁可不放这张图，也不把带中文的图排进轮播。
+
+        无中文时原样返回（0 成本路径，不会触发 inpaint）。
+        """
+        if not content:
+            return b""
+        if not self._marketing_has_chinese(content):
+            return content
+        from .infrastructure.ocr_gate import erase_chinese_text  # noqa: PLC0415
+
+        for pad in (0.5, 1.2, 2.2):
+            try:
+                cleaned, removed = erase_chinese_text(content, pad_ratio=pad)
+            except Exception:  # noqa: BLE001 - 擦除故障按擦不干净处理
+                break
+            if cleaned and removed and not self._marketing_has_chinese(cleaned):
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:dechinese:{label or 'image'}:erased:{pad}"
+                    )
+                return cleaned
+        if ai_notes is not None:
+            ai_notes.append(f"marketing:dechinese:{label or 'image'}:rejected")
+        return b""
+
     def _marketing_candidate_is_clean(
         self,
         candidate: bytes,
@@ -4426,11 +4463,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_count = 1
         set_pieces: list[str] = []
         set_pieces_meta: list[dict] = []
+        # 套装参考图先清掉中文贴图（1688 常见「火焰 + 加绒加厚」压在商品旁）：
+        # 不清的话数件数会把贴图当成一件（实测 2 件套被数成 4 件），local 合成
+        # 和白底主图也会把整张贴图一起抠进去。清理失败保留原图继续（由合成图
+        # 的中文硬门兜底）。
+        set_source_bytes = reference_bytes
+        if is_set_mode and reference_bytes:
+            cleaned_source = self._marketing_dechinese(
+                reference_bytes, label="set-source", ai_notes=ai_notes
+            )
+            if cleaned_source:
+                set_source_bytes = cleaned_source
         if is_set_mode or self._marketing_title_has_set_cue(title):
             # 只数主图（reference_bytes 已兜底读过）：详情展示图会把「多件摆拍」
             # 误算成套件件数，实测会把单把钳子数成 5 件套导致整套出图报废。
             set_count = self._marketing_set_count(
-                reference_bytes,
+                set_source_bytes,
                 title=title,
                 extra_text=str(key_info or ""),
                 ai_notes=ai_notes,
@@ -4446,11 +4494,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if is_set_mode and set_count > 1:
             hero_pieces: list[dict] = []
             set_hero = self._marketing_set_hero(
-                reference_bytes,
+                set_source_bytes,
                 pieces_meta=set_pieces_meta,
                 pieces_out=hero_pieces,
             )
+            if set_hero:
+                # 合成图最后一道中文硬门：宁可没有套装版式，也不把带中文的图
+                # 排进轮播（擦不干净时返回空，下面统一降级成单件孪生版式）。
+                set_hero = self._marketing_dechinese(
+                    set_hero, label="set-hero", ai_notes=ai_notes
+                )
             for item in hero_pieces:
+                if not set_hero:
+                    break
                 name = str(item.get("name") or "").strip()
                 if item.get("crop"):
                     set_piece_cards.append((item["crop"], name))
@@ -4813,6 +4869,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append("marketing:set-mode:degraded-single")
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
+            if template == _SET_SCENE_TEMPLATE and not (
+                set_life_hero or set_scene_hero
+            ):
+                # 两张 AI 场景图都没过校验：本地合成图是影棚底，套上「IN REAL
+                # LIFE」只会更假（实测就是原图 + 火焰贴图冒充场景）。这一位
+                # 宁可不放，也不出假场景图；其它版式照常。
+                if ai_notes is not None:
+                    ai_notes.append("marketing:set_scene:no-ai-scene:skip")
+                continue
             skeleton = skeletons.get(template) or "S1"
             # 每个输出位轮换朝向：同一张竖直参考图会让模型照抄姿势，一批图全一个角度。
             # 开启多角度时同时轮换参考图（优先不同角度的原图），并在提示词里要求重摆。
@@ -5013,8 +5078,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not white_main_path:
             # 优先用参考图选择时已经读到的干净原图字节（本地/远程都覆盖），
             # 直接抠白底；不再依赖「本地路径」导致远程参考只能退回 AI hero。
-            if reference_bytes:
-                white_bytes = self._marketing_white_main_from_bytes(reference_bytes)
+            # 套装用已清过中文贴图的参考图，避免重复 OCR/inpaint。
+            white_reference = (
+                set_source_bytes if (is_set_mode and set_source_bytes) else reference_bytes
+            )
+            if white_reference:
+                white_bytes = self._marketing_white_main_from_bytes(white_reference)
             elif refs:
                 white_bytes = self._marketing_white_main_from_reference(refs[0])
             else:
@@ -5789,6 +5858,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """原始商品图 → 纯白底主图（多件套也会保留全部件）。"""
         if not content:
             return b""
+        # 先清中文贴图再抠图：否则火焰/「加绒加厚」会被当成主体一起抠进白底主图。
+        content = self._marketing_dechinese(content, label="white-main-source")
+        if not content:
+            return b""
         try:
             from io import BytesIO  # noqa: PLC0415
 
@@ -5816,6 +5889,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001
             return b""
         if not cleaned or not _white_frame_ok(cleaned):
+            return b""
+        # 抠图后的成品再验一次中文（源图擦漏/擦除后仍残留时兜底）。
+        cleaned = self._marketing_dechinese(cleaned, label="white-main")
+        if not cleaned:
             return b""
         try:
             bbox = subject_bbox_ratios(cleaned)
@@ -6109,64 +6186,85 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-            def _one(text: str, refs_in: list[str]) -> bytes:
-                photo = self._marketing_render(
-                    processor, text, refs_in, ai_notes, pro_state, tier=tier
-                )
-                return bytes(getattr(photo, "content", b"") or b"")
-
             prompt = build_set_scene_prompt(set_count, pieces, lifestyle=lifestyle)
             scene_refs = [
                 self._marketing_vision_data_url(set_hero),
                 *[str(r) for r in refs[:2]],
             ]
-            candidates: list[bytes] = []
-            for _ in range(2):
-                content = b""
-                try:
-                    content = _one(prompt, scene_refs)
-                except Exception:  # noqa: BLE001 - 单张失败不影响另一张候选
-                    content = b""
-                if not content:
-                    continue
-                # 中文硬门：场景图也要过 OCR。以前只对单件 hero 做这道门，套装
-                # 场景图带中文款名会被直接拿去排版（套装版式又跳过了成图终检）。
-                if self._marketing_has_chinese(content):
-                    cleaned, removed = self._marketing_erase_chinese(content)
-                    if removed and not self._marketing_has_chinese(cleaned):
-                        content = cleaned
-                        if ai_notes is not None:
-                            ai_notes.append("marketing:chinese-erased:set-scene")
-                    else:
-                        if ai_notes is not None:
-                            ai_notes.append("marketing:set-hero:scene-chinese-rejected")
+
+            def _candidates(count: int, tier_value: str) -> list[bytes]:
+                out: list[bytes] = []
+                for _ in range(max(1, int(count))):
+                    try:
+                        photo = self._marketing_render(
+                            processor,
+                            prompt,
+                            scene_refs,
+                            ai_notes,
+                            pro_state,
+                            tier=tier_value,
+                        )
+                    except Exception:  # noqa: BLE001 - 单张失败不影响另一张候选
                         continue
-                candidates.append(content)
-            if not candidates:
-                return b""
-            order = (
-                judge_order(
-                    candidates,
-                    complete=lambda messages: judge.complete(
-                        messages, timeout=VISION_TIMEOUT_SECONDS
-                    ),
-                    reference_data_urls=judge_refs,
-                    set_count=set_count,
+                    content = bytes(getattr(photo, "content", b"") or b"")
+                    if not content:
+                        continue
+                    # 中文硬门：场景图也要过 OCR。以前只对单件 hero 做这道门，套装
+                    # 场景图带中文款名会被直接拿去排版（套装版式又跳过了成图终检）。
+                    if self._marketing_has_chinese(content):
+                        cleaned, removed = self._marketing_erase_chinese(content)
+                        if removed and not self._marketing_has_chinese(cleaned):
+                            content = cleaned
+                            if ai_notes is not None:
+                                ai_notes.append("marketing:chinese-erased:set-scene")
+                        else:
+                            if ai_notes is not None:
+                                ai_notes.append(
+                                    "marketing:set-hero:scene-chinese-rejected"
+                                )
+                            continue
+                    out.append(content)
+                return out
+
+            def _first_passing(candidates: list[bytes]) -> bytes:
+                if not candidates:
+                    return b""
+                order = (
+                    judge_order(
+                        candidates,
+                        complete=lambda messages: judge.complete(
+                            messages, timeout=VISION_TIMEOUT_SECONDS
+                        ),
+                        reference_data_urls=judge_refs,
+                        set_count=set_count,
+                    )
+                    if len(candidates) > 1
+                    else [0]
                 )
-                if len(candidates) > 1
-                else [0]
-            )
-            # 逐张语义核对：打分最高那张缺件/改款时继续验下一张，不再只看第一名
-            # （以前第二名明明合格也会被直接丢掉，退回更差的本地合成图）。
-            for index in order:
-                candidate = candidates[index]
-                if self._marketing_scene_ok(candidate, set_count, pieces, ai_notes):
+                # 逐张语义核对：打分最高那张缺件/改款时继续验下一张，不再只看
+                # 第一名（以前第二名明明合格也会被直接丢掉，退回更差的本地合成图）。
+                for index in order:
+                    candidate = candidates[index]
+                    if self._marketing_scene_ok(candidate, set_count, pieces, ai_notes):
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:set-hero:scene")
+                        return candidate
                     if ai_notes is not None:
-                        ai_notes.append("marketing:set-hero:scene")
-                    return candidate
+                        ai_notes.append("marketing:set-hero:scene-rejected")
+                return b""
+
+            scene = _first_passing(_candidates(2, tier))
+            if not scene and str(tier).strip().lower() == "standard":
+                # 标准档（Flash）很难既保住件数又去掉源图上的贴图：两张都不合格时
+                # 用 Pro 补 1 张（与 hero 候选的 Pro 补救通道同一策略）。Pro 不可用
+                # 时会自动落回 Flash 并共享熔断，不会每个商品重复白试。
+                scene = _first_passing(_candidates(1, "highest"))
                 if ai_notes is not None:
-                    ai_notes.append("marketing:set-hero:scene-rejected")
-            return b""
+                    ai_notes.append(
+                        "marketing:set-hero:pro-upgrade:"
+                        + ("pass" if scene else "failed")
+                    )
+            return scene
         except Exception as exc:  # noqa: BLE001 - 升级失败保底本地合成
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-hero:scene-error:{str(exc)[:120]}")
