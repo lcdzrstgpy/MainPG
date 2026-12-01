@@ -749,6 +749,9 @@ def _set_value_html(
     subline = _escape(str(getattr(copy, "subline", "") or "").strip())
     count = max(2, int(set_count or 0) or 2)
     tagline = subline.upper() or "COMPLETE SET IN ONE ORDER"
+    if len(tagline) > 56:
+        # 标语带只有一行高：太长会换行溢出被裁，按词截断加省略号。
+        tagline = (tagline[:56].rsplit(" ", 1)[0] or tagline[:56]).rstrip(" ,") + "…"
     # 商品放大：右图台面里的全家福裁掉多余留白，商品更大更聚焦。
     hero = _tighten_hero(hero)
     stage_bg = _edge_tint(hero, "#ffffff")
@@ -813,7 +816,8 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   background:linear-gradient(90deg,{accent_light},{accent});color:#fff;
   display:flex;align-items:center;justify-content:center;
   font-family:{body_font};font-size:{size * 0.018:.0f}px;font-weight:800;
-  letter-spacing:3px;text-transform:uppercase}}
+  letter-spacing:3px;text-transform:uppercase;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 3%}}
 </style></head><body><div class="stage">
 <div class="dtitle">{headline}</div>
 <div class="t-rule"></div>
