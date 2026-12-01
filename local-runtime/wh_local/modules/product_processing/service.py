@@ -4468,7 +4468,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 和白底主图也会把整张贴图一起抠进去。清理失败保留原图继续（由合成图
         # 的中文硬门兜底）。
         set_source_bytes = reference_bytes
+        set_source_had_text = False
         if is_set_mode and reference_bytes:
+            set_source_had_text = self._marketing_has_chinese(reference_bytes)
             cleaned_source = self._marketing_dechinese(
                 reference_bytes, label="set-source", ai_notes=ai_notes
             )
@@ -5079,7 +5081,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 白底主图会跟着变形；原始图抠图是像素级保真，且 0 次生图。
         from .domain.premium_composer import CANVAS_SIZE  # noqa: PLC0415
 
-        if not white_main_path:
+        if not white_main_path and not (
+            is_set_mode and set_scene_hero and set_source_had_text
+        ):
+            # 源图带中文贴图且已有 AI 干净重绘时，跳过源图抠白底：源图里的火焰
+            # 图形擦不干净，会原样留在白底主图上（下面改用 AI hero 派生）。
             # 优先用参考图选择时已经读到的干净原图字节（本地/远程都覆盖），
             # 直接抠白底；不再依赖「本地路径」导致远程参考只能退回 AI hero。
             # 套装用已清过中文贴图的参考图，避免重复 OCR/inpaint。
@@ -5115,6 +5121,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             else "marketing:white-main:source-cutout"
                         )
 
+        # 套装已有 AI 干净重绘时，白底主图从它派生（源图抠图可能带贴图痕迹）。
+        if is_set_mode and set_scene_hero:
+            derived_hero = set_scene_hero
         # 原始图不可用时，再从已生成的 hero 本地派生。
         if derived_hero and not white_main_path:
             white_bytes = b""
