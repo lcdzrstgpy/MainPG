@@ -1099,7 +1099,8 @@ _SCENE_CHECK_SYSTEM = "You verify product-set photos for e-commerce listings."
 _SCENE_CHECK_USER = """Check this photo against the expected product set.
 Expected: exactly {count} separate product pieces{names}.
 Ignore props, background scenery, packaging used as decoration, text and logos — they are NOT part of the set.
-Pass ONLY if: every expected piece appears exactly once, unchanged in design (same shape, colour, material, proportions), nothing merged or missing, and no extra product pieces were added.
+Pass ONLY if: every expected piece appears exactly once, as the same garment/part type and silhouette, with the same main colour scheme; nothing merged or missing, and no extra product pieces were added.
+Minor print, pattern, texture or logo detail differences are acceptable — do NOT fail for those.
 Return ONLY JSON: {{"ok": true or false, "issue": "<short reason when not ok>"}}"""
 
 

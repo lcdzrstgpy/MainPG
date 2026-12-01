@@ -4942,6 +4942,48 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 视觉确认只有 1 件：按单件出图（AI 场景 hero + 单件文案 + 不做件数判据），
             # 绝不硬套「套装合成 hero」把单件商品做成拼装图。
             ai_notes.append("marketing:set-mode:degraded-single")
+        # 套装版式的干净 hero：AI 场景图 → AI 白底图 → 本地合成图（最后兜底）。
+        # 本地合成对模特图为不可控（实测白底人像被抠成「无头模特 + 矩形底」），
+        # 影棚重绘失败时必须再试一次专用白底生图，而不是直接把废图排进版式。
+        white_ai_hero = b""
+        white_ai_attempted = False
+
+        def _clean_set_hero() -> bytes:
+            nonlocal white_ai_hero, white_ai_attempted
+            if set_scene_hero:
+                return set_scene_hero
+            if not white_ai_attempted:
+                white_ai_attempted = True
+                try:
+                    white_plan = plan_for("white_main")
+                    white_blocks = render_blocks(
+                        plan=white_plan,
+                        copy=None,
+                        refs=refs,
+                        render=_make_render(
+                            "",
+                            tier=image_tier,
+                            gate=lambda candidate: self._marketing_hero_margins_ok(
+                                candidate, "white_main"
+                            ),
+                        ),
+                        category_id=category_id,
+                        category_seed=category_seed,
+                    )
+                    composed_white = compose_plan(
+                        plan=white_plan, copy=None, blocks=white_blocks
+                    )
+                    if composed_white:
+                        white_ai_hero = composed_white
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:set-hero:white-ai")
+                except Exception as exc:  # noqa: BLE001 - 白底兜底失败仍回本地图
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:set-hero:white-ai-failed:{str(exc)[:80]}"
+                        )
+            return white_ai_hero or set_hero
+
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
             if template == _SET_SCENE_TEMPLATE and not (
@@ -4977,6 +5019,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
                 )
 
+                set_template_hero = b""
+                if template in _SET_TEMPLATES:
+                    set_template_hero = (
+                        (set_life_hero or set_scene_hero)
+                        if template == _SET_SCENE_TEMPLATE
+                        else _clean_set_hero()
+                    )
+
                 blocks = render_blocks(
                     plan=plan,
                     copy=copy,
@@ -4996,21 +5046,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ),
                     style_template=style_template,
                     hero_override=(
-                        (
-                            set_hero
-                            if template == _SET_LINEUP_TEMPLATE
-                            else (
-                                (
-                                    set_life_hero
-                                    or set_scene_hero
-                                    or set_hero
-                                )
-                                if template == _SET_SCENE_TEMPLATE
-                                else (set_scene_hero or set_hero)
-                            )
-                        )
-                        or None
-                    ),
+                        set_template_hero
+                        if template in _SET_TEMPLATES
+                        else (set_scene_hero or set_hero)
+                    ) or None,
                 )
                 blocks["set_count"] = set_count
                 if blocks.get("hero"):
@@ -5027,8 +5066,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 # 坐标（粗锚点会乱指），精修全挂自动退化成编号列表。只有标注型
                 # 版式花这次视觉调用。
                 callout_parts: list[dict] | None = None
-                if template == _SET_LINEUP_TEMPLATE and set_piece_centers:
-                    # 套装清单：件坐标来自本地合成的抠图变换映射，零视觉调用且绝对准。
+                if (
+                    template == _SET_LINEUP_TEMPLATE
+                    and set_piece_centers
+                    and set_template_hero is set_hero
+                ):
+                    # 件坐标只对应本地合成图；hero 换成 AI 图时引线会指错，宁可不画。
                     callout_parts = list(set_piece_centers)
                 elif blocks.get("hero") and template in _CALLOUT_TEMPLATES:
                     callout_parts = (
@@ -5149,6 +5192,26 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 优先用「最干净的原始商品图」直接抠白底：AI 重绘的 hero 一旦变形，
         # 白底主图会跟着变形；原始图抠图是像素级保真，且 0 次生图。
         from .domain.premium_composer import CANVAS_SIZE  # noqa: PLC0415
+
+        # 版式循环里已经为了干净 hero 生成过 AI 白底图：直接复用，不重复生图。
+        if not white_main_path and white_ai_hero:
+            part = GeneratedMedia(
+                stage="marketing_white_main",
+                content=white_ai_hero,
+                content_type="image/jpeg",
+                suffix=".jpg",
+                provider="local-synthesis",
+                model="premium_composer",
+                reference_count=len(refs),
+                attempt_count=1,
+            )
+            urls = self._persist_media_for_preview(
+                [part], task_id, draft_id, workspace_id
+            )
+            if urls:
+                white_main_path = urls[0]
+                if ai_notes is not None:
+                    ai_notes.append("marketing:white-main:ai-reuse")
 
         if not white_main_path and not (
             is_set_mode and set_scene_hero and set_source_had_text
