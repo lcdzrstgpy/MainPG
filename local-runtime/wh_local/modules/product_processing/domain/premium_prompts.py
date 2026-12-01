@@ -49,8 +49,12 @@ _LAYOUT_HINTS = {
     "feature_cards": "hero photo with four close-up cards; bullets name the key parts",
     "feature_strip": "hero photo with four round detail thumbnails; bullets name the parts",
     "callout_ring": "annotated hero photo; bullets name the annotatable parts",
+    "set_scene": "lifestyle scene of the whole set in real use; headline names the moment or place of use, not a spec list",
+    "set_family": "clean family lineup of every piece; headline names the complete set",
     "set_lineup": "set inventory sheet: family photo with numbered pieces and a piece-name list; bullets name the pieces or set benefits",
     "set_cards": "one card per piece of the set with its name; bullets name the pieces",
+    "set_value": "side-by-side comparison: buying separately vs one complete set; bullets are short value statements",
+    "set_flow": "step-by-step strip: each piece plays its part in order; bullets name what each step does",
     "white_main": "no copy is rendered; only a plain white-background product portrait",
 }
 

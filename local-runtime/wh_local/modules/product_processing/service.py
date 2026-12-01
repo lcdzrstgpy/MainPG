@@ -279,6 +279,16 @@ _SET_FALLBACK_TEMPLATES = {
 }
 
 
+def _set_fallback_templates(templates: Sequence[str]) -> list[str]:
+    """套装版式降级到单件孪生版式并去重（保序）。
+
+    场景/全家福/组合价值都映射到「大字卖点」，不去重会让同一张图重复出 2-3 次。
+    """
+    return list(
+        dict.fromkeys(_SET_FALLBACK_TEMPLATES.get(item, item) for item in templates)
+    )
+
+
 def _title_set_count(title: str) -> int:
     """从标题提取件数线索（3pcs / 3-Piece / 3 件套）；没有线索返回 0。"""
     import re  # noqa: PLC0415
@@ -4470,10 +4480,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         if not set_hero:
             # 套装专属版式依赖本地合成 hero 的件数据；合成失败/单件模式降级成
-            # 对应的单件孪生版式，版式不出空洞。
-            selected = [
-                _SET_FALLBACK_TEMPLATES.get(item, item) for item in selected
-            ]
+            # 对应的单件孪生版式，版式不出空洞。多个套装版式可能映射到同一个
+            # 孪生版式（场景/全家福/组合价值→大字卖点），必须去重——否则同一张
+            # 图会重复出 2-3 次。
+            selected = _set_fallback_templates(selected)
         # 版式互斥：同批最多 1 个「底部图片卡带」型，其余换形态不同的版式，
         # 4 张轮播图才不会全是「上图下卡」的同质版。
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
@@ -4792,7 +4802,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             set_hero
                             if template == _SET_LINEUP_TEMPLATE
                             else (
-                                set_life_hero
+                                (
+                                    set_life_hero
+                                    or set_scene_hero
+                                    or set_hero
+                                )
                                 if template == _SET_SCENE_TEMPLATE
                                 else (set_scene_hero or set_hero)
                             )
@@ -6530,7 +6544,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     set_hero
                     if template == _SET_LINEUP_TEMPLATE
                     else (
-                        set_life_hero
+                        (
+                            set_life_hero
+                            or set_scene_hero
+                            or set_hero
+                        )
                         if template == _SET_SCENE_TEMPLATE
                         else (set_scene_hero or set_hero)
                     )

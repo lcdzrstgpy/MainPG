@@ -2444,6 +2444,19 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "object-fit:cover" in scene
 
 
+def test_set_fallback_templates_dedupe() -> None:
+    """套装降级映射后必须去重：否则同一张「大字卖点」会重复出 2-3 次。"""
+    from wh_local.modules.product_processing.service import _set_fallback_templates
+
+    assert _set_fallback_templates(
+        ["set_scene", "set_family", "set_value", "set_lineup"]
+    ) == ["headline_hero", "infographic_details"]
+    # 非套装版式原样保留、顺序不变
+    assert _set_fallback_templates(["feature_cards", "set_cards"]) == [
+        "feature_cards",
+    ]
+
+
 def test_listing_piece_names_feed_count_prompt_and_labels_enrich() -> None:
     """真件清单提取只认显式枚举、只作提示喂给数件数；件标签升级只匹配不编造。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (
