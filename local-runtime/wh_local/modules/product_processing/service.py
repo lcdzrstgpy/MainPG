@@ -4460,9 +4460,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
         # 白底主图不占用户选的版式名额，也不在这里排：循环结束后优先从已生成的
         # hero 本地派生（0 次生图），失败才回退专用白底生成。
-        selected = [
-            item for item in (templates or []) if item in PLANS and item != "white_main"
-        ] or (
+        selected = list(
+            dict.fromkeys(
+                item
+                for item in (templates or [])
+                if item in PLANS and item != "white_main"
+            )
+        ) or (
             [
                 # 套装默认 5 个：场景实拍 / 全家福 / 套装清单 / 件件一卡 / 组合价值
                 # （协同流程可选替换，对应买家的第 6 个问题）。
@@ -5844,17 +5848,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             count, pieces = 1, []
             if ai_notes is not None:
                 ai_notes.append(f"marketing:set-count:error:{str(exc)[:120]}")
-        # 三方交叉：标题里的件数线索（3pcs / 3 件套）与视觉结果不一致时取保守值
-        # （少件优先——误把单件判成套件比少算一件更安全），并留痕差异。
+        # 件数以「主图视觉结果」为准：合成 hero 直接来自主图，标题写错（漏件/虚标）
+        # 时若按标题取小，会出现「图上 5 件、角标写 3-PIECE」的自相矛盾。标题线索
+        # 只用于留痕，不覆盖视觉件数。
         title_count = _title_set_count(title)
         if count > 1 and title_count and title_count != count:
             if ai_notes is not None:
                 ai_notes.append(
                     f"marketing:set-count:conflict:visual{count}-title{title_count}"
                 )
-            count = min(count, title_count)
-        # 件名/坐标只有与最终件数一致才采用：交叉修正后数量对不上说明点名不可信，
-        # 宁可按件数出图、不点名（同 parse 的门槛，防 5 个名字配 3 件套）。
+        # 件名/坐标只有与最终件数一致才采用：数量对不上说明点名不可信，
+        # 宁可按件数出图、不点名（同 parse 的门槛）。
         if count > 1 and pieces and len(pieces) == count:
             if pieces_out is not None:
                 pieces_out.extend(str(item.get("name") or "") for item in pieces)

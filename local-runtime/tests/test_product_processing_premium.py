@@ -2275,7 +2275,7 @@ def test_scene_check_prompt_and_parse() -> None:
 
 
 def test_title_set_count_cross_checks_visual(monkeypatch) -> None:
-    """件数三方交叉：标题线索与视觉冲突时取保守值（少件优先）并留痕。"""
+    """件数以主图视觉为准：标题线索冲突只留痕不覆盖（否则图上 5 件、角标写 3 件）。"""
     from wh_local.modules.product_processing import service as service_module
 
     assert service_module._title_set_count("3pcs Wire Pliers Set") == 3
@@ -2299,10 +2299,10 @@ def test_title_set_count_cross_checks_visual(monkeypatch) -> None:
     count = service._marketing_set_count(
         _photo_bytes(400), title="3pcs Pliers Set", force=True, ai_notes=notes
     )
-    assert count == 3
+    assert count == 5  # 视觉件数优先，不被标题拉低
     assert any(note.startswith("marketing:set-count:conflict:visual5-title3") for note in notes)
 
-    # 交叉修正后件名数量对不上：名字整体丢弃（5 个名字不得配 3 件套）
+    # 件名与最终件数一致（5 个）：正常采用
     class _FakeArkWithNames(_FakeArk):
         def complete(self, *_args, **_kwargs) -> str:
             return (
@@ -2321,8 +2321,9 @@ def test_title_set_count_cross_checks_visual(monkeypatch) -> None:
         pieces_out=names,
         pieces_meta_out=meta,
     )
-    assert count == 3
-    assert names == [] and meta == []
+    assert count == 5
+    assert names == ["A", "B", "C", "D", "E"]
+    assert len(meta) == 5
 
 
 def test_set_value_and_flow_composers_render() -> None:
@@ -2432,6 +2433,8 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
         badge="3-PIECE SET",
     )
     assert "THE COMPLETE SET" in family and "3-PIECE SET" in family
+    # 角标只出现一次：kicker 不再复读件数（曾左上/右上都是 3-PIECE SET）
+    assert family.count("3-PIECE SET") == 1
     value = _set_value_html(
         hero=_photo_bytes(400),
         details=[(_photo_bytes(120), "Piece 1")],

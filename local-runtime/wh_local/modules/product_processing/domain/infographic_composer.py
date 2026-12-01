@@ -613,13 +613,13 @@ def _set_family_html(
         f"linear-gradient(90deg,{accent_light},{accent})",
         "0 12px 28px rgba(60,48,32,.30)",
     )
-    kicker = _escape(str(badge or "").strip()) or "COMPLETE SET"
+    kicker = "COMPLETE SET"
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
   font-family:{head_font};color:{ink}}}
-.hero-wrap{{position:absolute;left:8%;right:8%;top:20.5%;bottom:13%;
+.hero-wrap{{position:absolute;left:6%;right:6%;top:19%;bottom:12%;
   display:flex;align-items:center;justify-content:center}}
 .hero-wrap img{{max-width:100%;max-height:100%;object-fit:contain;
   filter:drop-shadow(0 {size * 0.02:.0f}px {size * 0.045:.0f}px rgba(60,48,32,.22))}}
