@@ -237,6 +237,11 @@ _DETAIL_STYLE_MAX_DISTANCE = 150.0
 # 阈值不能太高：800px 源图沿长轴切 3 段后短边约 160-190，这些是可用图。
 _DETAIL_FALLBACK_MIN_EDGE = 150
 
+# 细节裁切里肤色像素的最大占比：超过就认为画面主体是模特皮肤（手臂/腿），
+# 这种裁切不能放进细节卡（用户要求成图不出现模特）。阈值留了余量，
+# 米色/驼色商品本体不会被误杀。
+_DETAIL_SKIN_MAX_RATIO = 0.18
+
 # 「底部图片卡带」型版式（hero + 2×2/1×4 图片小卡）：同批最多保留 1 个，
 # 否则 4 张轮播图全是「上图下卡」，看起来像同一张图的 4 个版本。
 # 只算功能细节卡：卖点场景是「满幅照片 + 利益点 + 场景卡」的独立结构，
@@ -4572,8 +4577,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if not set_hero:
                     break
                 name = str(item.get("name") or "").strip()
-                if item.get("crop"):
-                    set_piece_cards.append((item["crop"], name))
+                # 件卡优先从合成后的干净影棚图裁：原图是模特穿拍，按坐标直接裁
+                # 会把手臂/小腿带进缩略图（用户明确不要模特）；合成图上只有抠
+                # 出来的商品本体。裁失败再回退原图件裁切。
+                card = (
+                    self._marketing_piece_card_from_hero(
+                        set_hero, item.get("x"), item.get("y")
+                    )
+                    if item.get("x") is not None
+                    else b""
+                )
+                card = card or item.get("crop") or b""
+                if card:
+                    set_piece_cards.append((card, name))
                 if item.get("x") is not None:
                     set_piece_centers.append(
                         {"label": name, "x": item["x"], "y": item["y"]}
@@ -5580,6 +5596,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         chinese_erased = 0
         color_skipped = 0
         crop_skipped = 0
+        skin_skipped = 0
         text_skipped = 0
         label_skipped = 0
         seen_labels: set[str] = set()
@@ -5626,6 +5643,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 不让小卡变成一块看不清的背景色。
             if not self._marketing_crop_has_subject(cropped):
                 crop_skipped += 1
+                continue
+            # 模特手臂/腿不能进细节卡（用户明确要求画面里不出现模特）：肤色像素
+            # 占比过高的裁切直接跳过，避免「商品特写」其实是一截胳膊。
+            if self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_MAX_RATIO:
+                skin_skipped += 1
                 continue
             if reference_blocks:
                 crop_blocks = self._marketing_subject_rgb_blocks(cropped)
@@ -5685,6 +5707,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:detail:text-skip:{text_skipped}")
             if crop_skipped:
                 ai_notes.append(f"marketing:detail:crop-skip:{crop_skipped}")
+            if skin_skipped:
+                ai_notes.append(f"marketing:detail:skin-skip:{skin_skipped}")
             if label_skipped:
                 ai_notes.append(f"marketing:detail:label-skip:{label_skipped}")
             if chinese_erased:
@@ -5719,6 +5743,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 continue
                     except Exception:  # noqa: BLE001 - 读尺寸失败按可用处理
                         pass
+                    if self._marketing_crop_skin_ratio(cropped) >= _DETAIL_SKIN_MAX_RATIO:
+                        skin_skipped += 1
+                        continue
                     images.append(
                         (lift_detail_exposure(cropped), spec.display_label)
                     )
@@ -5752,6 +5779,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         x0, y0, x1, y1 = bbox
         coverage = max(0.0, x1 - x0) * max(0.0, y1 - y0)
         return coverage >= 0.14
+
+    @staticmethod
+    def _marketing_crop_skin_ratio(content: bytes) -> float:
+        """估算裁切里肤色像素占比（0-1）；解不开图时返回 0（不参与拦截）。
+
+        用经典 RGB 肤色判据（覆盖浅/深肤色，排除纯白与灰底）。只做闸门提示，
+        不修改像素——真正的去人由裁切挑选完成。
+        """
+        try:
+            import io as _io  # noqa: PLC0415
+            from PIL import Image  # noqa: PLC0415
+
+            with Image.open(_io.BytesIO(content)) as opened:
+                image = opened.convert("RGB")
+            image.thumbnail((120, 120))
+        except Exception:  # noqa: BLE001 - 解不开就跳过该检查
+            return 0.0
+        pixels = list(image.getdata())
+        if not pixels:
+            return 0.0
+        hits = 0
+        for r, g, b in pixels:
+            if (
+                r > 95
+                and g > 40
+                and b > 20
+                and max(r, g, b) - min(r, g, b) > 15
+                and abs(r - g) > 15
+                and r > g
+                and r > b
+            ):
+                hits += 1
+        return hits / len(pixels)
 
     @staticmethod
     def _marketing_subject_rgb_blocks(
@@ -6367,6 +6427,38 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "crop": crops.get(name.casefold(), b""),
                 }
             )
+
+    @staticmethod
+    def _marketing_piece_card_from_hero(
+        hero: bytes, x: Any, y: Any, side_ratio: float = 0.34
+    ) -> bytes:
+        """按件中心从合成套装 hero 上裁一张方形件卡。
+
+        合成图是「商品抠图 + 干净影棚底」，裁出来只有商品，不会带模特皮肤；
+        原图坐标裁切做不到这一点（原图常是模特穿拍）。
+        """
+        try:
+            import io as _io  # noqa: PLC0415
+            from PIL import Image  # noqa: PLC0415
+
+            with Image.open(_io.BytesIO(bytes(hero or b""))) as opened:
+                image = opened.convert("RGB")
+            width, height = image.size
+            if width < 64 or height < 64:
+                return b""
+            cx = float(x) / 1000.0 * width
+            cy = float(y) / 1000.0 * height
+            side = int(min(width, height) * side_ratio)
+            side = max(64, min(side, min(width, height)))
+            left = int(max(0, min(width - side, cx - side / 2)))
+            top = int(max(0, min(height - side, cy - side / 2)))
+            buffer = _io.BytesIO()
+            image.crop((left, top, left + side, top + side)).save(
+                buffer, format="JPEG", quality=92
+            )
+            return buffer.getvalue()
+        except Exception:  # noqa: BLE001 - 裁不出就回退原图件裁切
+            return b""
 
     def _marketing_tighten_hero(self, content: bytes) -> bytes:
         """把 AI 影棚 hero 裁到商品内容包围盒（留 2% 边），避免版式里商品过小。
