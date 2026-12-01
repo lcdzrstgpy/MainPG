@@ -4501,6 +4501,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 细节卡用原始商品图的真实近景做锚（视觉挑图 + 按图给标签），再重绘成与
         # hero 同风格的特写：主图一旦被模型改件，从主图裁的「细节」必然也是错的。
         # 只有选中的版式真的需要细节卡时才挑图，纯 hero 版式不花这次视觉调用。
+        # Pro 熔断状态按商品维护：细节重绘也要共用，否则 Pro 不可用时每张细节都白试。
+        pro_state: dict[str, Any] = {"enabled": True}
         detail_images: list[tuple[bytes, str]] = []
         if any(plan_for(item).details for item in selected):
             detail_images = self._marketing_detail_images(
@@ -4513,6 +4515,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 style_template=style_template,
                 image_tier=image_tier,
                 set_count=set_count,
+                pro_state=pro_state,
             )
         # 商品维度种子：同品类不同商品轮换场景变体、强调色也跟着商品走，避免撞款。
         category_seed = zlib.crc32(str(title or "").encode("utf-8"))
@@ -4615,8 +4618,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         derived_hero = set_hero
         # 终检用的真实商品参考图（最多 1 张，压到视觉尺寸）。
         judge_refs = self._marketing_judge_reference_urls(refs)
-        # Pro 熔断状态按商品维护：第一次「Pro 不可用」后，本商品剩余候选直接走默认档。
-        pro_state: dict[str, Any] = {"enabled": True}
 
         def _make_render(structure_hint: str, verify=None, tier: str = "highest", gate=None):
             """hero 候选生成 + 参考图排序 + 终检；打分时带上结构留白要求。"""
@@ -5214,6 +5215,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         style_template: str = "auto",
         image_tier: str = "highest",
         set_count: int = 1,
+        pro_state: dict[str, Any] | None = None,
     ) -> list[tuple[bytes, str]]:
         """从原始商品图里挑净局部近景做细节卡：真实像素做锚 + AI 重绘同风格特写。
 
@@ -5383,6 +5385,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 image_tier=image_tier,
                 reference_data_url=reference_url,
                 ai_notes=ai_notes,
+                pro_state=pro_state,
             )
             if styled:
                 images.append((styled, label_text))
@@ -5565,6 +5568,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         image_tier: str = "highest",
         reference_data_url: str = "",
         ai_notes: list[str] | None = None,
+        pro_state: dict[str, Any] | None = None,
     ) -> bytes:
         """把真实近景重绘成与主图同风格的微距特写；不合格返回空，调用方回退原图裁切。
 
@@ -5588,7 +5592,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if str(reference_data_url or "").startswith("data:image/"):
                 refs.append(reference_data_url)
             result = self._marketing_render(
-                processor, prompt, refs, ai_notes, None, tier=image_tier
+                processor, prompt, refs, ai_notes, pro_state, tier=image_tier
             )
             content = bytes(getattr(result, "content", b"") or b"")
         except Exception:  # noqa: BLE001 - 重绘失败只回退原图
@@ -6544,6 +6548,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 limit=3,
                 category_id=category_id,
                 set_count=set_count,
+                pro_state=pro_state,
             )
             if plan.details
             else []
