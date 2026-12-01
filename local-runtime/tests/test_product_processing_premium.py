@@ -2465,6 +2465,16 @@ def test_set_badges_and_scene_anchor_hierarchy() -> None:
     assert "object-fit:cover" in scene
 
 
+def test_set_copy_bullets_cover_piece_list() -> None:
+    """套装文案短词数必须容得下件清单：4 个短词配 5 件套会与提示词自相矛盾。"""
+    from pathlib import Path as _Path
+
+    import wh_local.modules.product_processing.service as service_module
+
+    source = _Path(service_module.__file__).read_text(encoding="utf-8")
+    assert "bullet_count = max(bullet_count, min(6, set_count))" in source
+
+
 def test_white_main_derives_from_clean_set_hero() -> None:
     """白底主图派生源必须优先套装本地合成图：场景实拍带环境道具，抠图会夹带背景。"""
     from pathlib import Path as _Path

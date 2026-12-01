@@ -4584,7 +4584,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             skeleton_index += 1
         # 文案按实际渲染上限出量：只有用到 S2（竖排 6 条）时才要 6 个短词，
         # 其余结构最多 4 个——多出的标签永远不会出现在图上。
+        # 套装例外：件清单要求「一件一条短词」，4 个短词装不下 5-6 件套，
+        # 会与提示词自相矛盾——按件数抬到上限 6。
         bullet_count = 6 if "S2" in skeletons.values() else 4
+        if set_count > 1:
+            bullet_count = max(bullet_count, min(6, set_count))
         # 每张轮播图一份差异化文案：一次调用出多份，标题/卖点互不复读，
         # 轮播才像在讲不同的事（而不是同一段文案贴 4 遍）。
         copies = self._marketing_copy_set(
