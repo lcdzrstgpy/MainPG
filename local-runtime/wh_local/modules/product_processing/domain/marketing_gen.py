@@ -1103,6 +1103,7 @@ Expected: exactly {count} separate product pieces{names}.
 Ignore props, background scenery, packaging used as decoration, text and logos — they are NOT part of the set.
 Pass ONLY if: every expected piece appears exactly once, as the same garment/part type and silhouette, with the same main colour scheme; nothing merged or missing, and no extra product pieces were added.
 Minor print, pattern, texture or logo detail differences are acceptable — do NOT fail for those.
+Fail if any person, model, mannequin, hand, foot or other body part is visible — the product must be shown alone.
 Return ONLY JSON: {{"ok": true or false, "issue": "<short reason when not ok>"}}"""
 
 
