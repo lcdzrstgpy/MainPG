@@ -41,11 +41,7 @@ type TemplateKey =
   | 'infographic_details'
   | 'headline_hero'
   | 'feature_cards'
-  | 'callout_ring'
-  | 'compare_table'
-  | 'zoom_lens'
-  | 'feature_trio'
-  | 'stat_poster';
+  | 'callout_ring';
 
 const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
   { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
@@ -53,10 +49,6 @@ const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }>
   { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 产品主视觉' },
   { key: 'feature_cards', label: '功能细节卡', hint: 'hero 大图 + 2×2 功能微距（细节块用真实裁切）' },
   { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号（对标样图）' },
-  { key: 'compare_table', label: '对比表格', hint: '我们的 ✓ vs 别家的 ✕（A+ 经典说服模块）' },
-  { key: 'zoom_lens', label: '局部放大', hint: '圆形放大镜细节特写 + 大图（看清材质做工）' },
-  { key: 'feature_trio', label: '三大卖点', hint: '大图 + 图标卖点带（简洁现代）' },
-  { key: 'stat_poster', label: '大字海报', hint: '满幅照片 + 超大标题压图（杂志封面感）' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；
@@ -68,10 +60,6 @@ const SET_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = 
   { key: 'set_cards', label: '件件一卡', hint: '每件一格：抠图 + 件名 + 卖点（每件干什么）' },
   { key: 'set_value', label: '组合价值', hint: '一单配齐 vs 东拼西凑对比（为什么一起买）' },
   { key: 'set_flow', label: '协同流程', hint: '件件各司其职的步骤带（怎么配合用）' },
-  { key: 'compare_table', label: '对比表格', hint: '本套装 ✓ vs 别家的 ✕（A+ 经典说服模块）' },
-  { key: 'zoom_lens', label: '局部放大', hint: '圆形放大镜细节特写（看清每件的材质做工）' },
-  { key: 'feature_trio', label: '三大卖点', hint: '大图 + 图标卖点带（简洁现代）' },
-  { key: 'stat_poster', label: '大字海报', hint: '满幅照片 + 超大标题压图（杂志封面感）' },
 ];
 
 const TEMPLATE_KEYS = new Set<string>([...SINGLE_TEMPLATES, ...SET_TEMPLATES].map((item) => item.key));

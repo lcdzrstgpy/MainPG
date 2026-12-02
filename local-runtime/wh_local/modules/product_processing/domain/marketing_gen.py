@@ -90,30 +90,6 @@ _COMPOSITIONS: dict[str, str] = {
         "centred with generous even empty margins on every side, dark uncluttered studio "
         "background, soft even lighting, no props."
     ),
-    # 扩展版式：对比表格 / 局部放大 / 三大卖点都是「商品居中 + 照片卡」型，
-    # 与信息图 B 同款构图；显示层会按内容包围盒收紧放大商品。
-    "compare_table": (
-        "Square product photo of the exact product in the reference images, the whole product "
-        "centred with even empty margins on every side, clean uncluttered studio background, "
-        "soft even lighting, realistic materials, no props."
-    ),
-    "zoom_lens": (
-        "Square product photo of the exact product in the reference images, the whole product "
-        "centred with even empty margins on every side, clean uncluttered studio background, "
-        "soft even lighting, realistic materials, no props."
-    ),
-    "feature_trio": (
-        "Square product photo of the exact product in the reference images, the whole product "
-        "centred with even empty margins on every side, clean uncluttered studio background, "
-        "soft even lighting, realistic materials, no props."
-    ),
-    # 大字海报：满幅铺底构图，商品占上 2/3，下 1/3 干净背景给大标题压图。
-    "stat_poster": (
-        "Square photo of the exact product in the reference images filling the frame edge to "
-        "edge like an editorial cover, the product is the clear focal point in the upper two "
-        "thirds of the frame, the lower third is clean uncluttered background with nothing in "
-        "it so a large headline can overlay the bottom, dramatic soft light, realistic materials."
-    ),
     # 白底主图：角度/朝向按尺寸画布需要固定——正立、正面、全身入画、四周留白。
     "white_main": (
         "Square studio product photo of the exact product in the reference images, standing "

@@ -249,6 +249,74 @@ def test_render_blocks_exposes_part_centres_for_callouts() -> None:
     parts = blocks.get("callout_parts") or []
     assert len(parts) == 1
     assert parts[0]["x"] == 400.0 and parts[0]["y"] == 200.0
+    # 内容模块种子随 blocks 下发：商品维度稳定，供信息图轮换内容组合。
+    assert blocks.get("variant_seed") == 0
+
+
+def _scene_copy() -> MarketingCopy:
+    return MarketingCopy(
+        headline="Premium Kitchen Organizer Set",
+        subline="Everything in its place",
+        bullets=[
+            "Great For Home",
+            "Perfect For Office",
+            "Stainless Steel",
+            "12 Inch Wide",
+        ],
+    )
+
+
+def test_infographic_hero_content_modules_rotate_by_seed() -> None:
+    """同一模板按商品种子换内容模块：规格标签 vs 对比条。"""
+
+    common = dict(
+        hero=_photo(),
+        copy=_copy(),
+        details=_details(4),
+        category_id="hand_tools",
+    )
+    specs = build_infographic_html("infographic_hero", variant_seed=0, **common)
+    compare = build_infographic_html("infographic_hero", variant_seed=1, **common)
+    assert 'class="mod mod-specs"' in specs
+    assert "Multi Size" in specs
+    assert 'class="mod mod-compare"' in compare
+    assert "Everything included" in compare
+    assert specs != compare
+
+
+def test_infographic_details_content_modules_rotate_by_seed() -> None:
+    """细节标注：圆镜 / 规格胶囊 / 场景条，按可用内容+种子轮换。"""
+
+    common = dict(
+        hero=_photo(),
+        copy=_scene_copy(),
+        details=_details(5),
+        callout_parts=_parts(5),
+        category_id="home_kitchen",
+    )
+    lens = build_infographic_html("infographic_details", variant_seed=0, **common)
+    specs = build_infographic_html("infographic_details", variant_seed=1, **common)
+    uses = build_infographic_html("infographic_details", variant_seed=2, **common)
+    assert 'class="lens"' in lens
+    assert 'class="pspecs"' in specs and "Stainless Steel" in specs
+    assert 'class="puse"' in uses and "Great For Home" in uses
+
+
+def test_infographic_details_lineup_keeps_original_structure() -> None:
+    """套装清单不加单品内容模块，保持原结构。"""
+
+    html = build_infographic_html(
+        "set_lineup",
+        hero=_photo(),
+        copy=_scene_copy(),
+        details=_details(5),
+        callout_parts=_parts(5),
+        category_id="home_kitchen",
+        variant_seed=2,
+    )
+    assert 'class="lens"' not in html
+    assert 'class="pspecs"' not in html
+    assert 'class="puse"' not in html
 
 
 def test_compose_routes_infographic_templates(monkeypatch) -> None:

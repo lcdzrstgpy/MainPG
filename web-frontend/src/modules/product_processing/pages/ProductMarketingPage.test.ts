@@ -136,12 +136,17 @@ test("精选处理用「重要信息」替代产出说明（每方案独立，�
   assert.match(page, /keyInfo: typeof value\.keyInfo === 'string'/);
 });
 
-test("精选拆单件/套装双入口（mode 贯穿提交与路由）", () => {
-  // 同一组件两个侧栏入口：单件走原链路，套装强制数件数 + 本地合成 hero。
+test("套装精选入口暂时隐藏，单件精选与套装能力保留", () => {
+  // 2026-12-02 用户要求：先专心做单品精选，侧栏不再暴露套装入口；
+  // 页面组件与后端套装链路保留，恢复时把入口加回 modules.ts 即可。
   const shell = readFileSync(new URL("../../../app/layout/WorkspaceShell.tsx", import.meta.url), "utf8");
+  const modules = readFileSync(new URL("../../../app/navigation/modules.ts", import.meta.url), "utf8");
   const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
   assert.match(page, /mode\?: 'single' \| 'set'/);
   assert.match(page, /marketing_mode: mode/);
+  assert.ok(!modules.includes("marketingSetStart"));
+  assert.ok(!modules.includes('label: "套装精选"'));
+  // 路由与组件能力保留，避免以后恢复入口时重写页面
   assert.match(shell, /case "product_processing_marketing_set":/);
   assert.match(shell, /mode="single"/);
   assert.match(shell, /mode="set"/);

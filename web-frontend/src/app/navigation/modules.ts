@@ -148,14 +148,6 @@ const marketingStart: WorkspaceModule = {
   label: "单件精选",
 };
 
-/** 侧栏里的「套装精选」入口：多件套商品出营销图（强制数件数 + 本地合成 hero 保件数）。 */
-const marketingSetStart: WorkspaceModule = {
-  ...productProcessingMarketing,
-  id: "product_processing_marketing_set",
-  label: "套装精选",
-  description: "多件套商品出营销图（强制数件数 + 本地合成 hero 保件数）",
-};
-
 const productProcessingMarketingHistory: WorkspaceModule = {
   id: "product_processing_marketing_history",
   label: "历史记录",
@@ -500,7 +492,9 @@ const marketingWorkflow: WorkspaceNavigationGroup = {
   iconClass: "iconfont icon-star",
   description: "单物/套装选品出图与精选历史",
   defaultChildId: "product_processing_marketing",
-  children: [marketingStart, marketingSetStart, productProcessingMarketingHistory],
+  // 套装精选入口暂时隐藏（2026-12-02 用户要求：先专心做单品精选），
+  // 页面组件与后端能力保留，后续恢复只需把入口加回来。
+  children: [marketingStart, productProcessingMarketingHistory],
 };
 
 const comboWorkflow: WorkspaceNavigationGroup = {
@@ -607,7 +601,6 @@ export const workspacePageModules: WorkspaceModule[] = [
   productProcessing,
   productProcessingHistory,
   productProcessingMarketing,
-  marketingSetStart,
   productProcessingMarketingHistory,
   productProcessingSourcing,
   temuPublish,

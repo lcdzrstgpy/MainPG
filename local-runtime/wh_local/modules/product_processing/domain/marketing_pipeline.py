@@ -74,11 +74,6 @@ class BlockPlan:
     candidates: int = 2
 
 
-# 扩展版式库：独立构图（不走 S1-S4 骨架、hero 提示词不注入结构预留区）。
-SHOWCASE_TEMPLATES = ("compare_table", "zoom_lens", "feature_trio", "stat_poster")
-_SHOWCASE_TEMPLATES = SHOWCASE_TEMPLATES
-
-
 PLANS: dict[str, BlockPlan] = {
     "headline_hero": BlockPlan("headline_hero", hero=True, details=0, label="大字卖点"),
     "action_proof": BlockPlan("action_proof", hero=True, details=0, label="细节特写"),
@@ -102,12 +97,6 @@ PLANS: dict[str, BlockPlan] = {
     "set_cards": BlockPlan("set_cards", hero=False, details=8, label="件件一卡"),
     "set_value": BlockPlan("set_value", hero=True, details=8, label="组合价值"),
     "set_flow": BlockPlan("set_flow", hero=False, details=8, label="协同流程"),
-    # 扩展版式库（用户要求多加好看的模板）：对比表格 / 局部放大 / 三大卖点 /
-    # 大字海报。单件与套装共用；局部放大需要真实细节微距，其余靠 hero + 短词。
-    "compare_table": BlockPlan("compare_table", hero=True, details=0, label="对比表格"),
-    "zoom_lens": BlockPlan("zoom_lens", hero=True, details=3, label="局部放大"),
-    "feature_trio": BlockPlan("feature_trio", hero=True, details=0, label="三大卖点"),
-    "stat_poster": BlockPlan("stat_poster", hero=True, details=0, label="大字海报"),
     # 白底主图：不叠任何文字，生成后本地抠图 → 纯白 1:1，兼作尺寸画布底图。
     "white_main": BlockPlan("white_main", hero=True, details=0, label="白底主图", candidates=1),
 }
@@ -156,7 +145,13 @@ def render_blocks(
       作为第一张参考（比旧版只给营销短词好，但仍有重绘幻觉风险）。
     没有 ``specs_factory`` 时一律退回旧的「营销短词」提示词，行为不变。
     """
-    blocks: dict[str, Any] = {"hero": b"", "details": [], "category_id": category_id}
+    blocks: dict[str, Any] = {
+        "hero": b"",
+        "details": [],
+        "category_id": category_id,
+        # 内容模块种子（商品标题 crc32）：同一商品稳定、不同商品不同。
+        "variant_seed": int(category_seed or 0),
+    }
     if hero_override:
         # 多件套：直接用原始干净图合成的 hero，保证每一件都在，不交给 AI 重绘。
         blocks["hero"] = hero_override
@@ -167,7 +162,6 @@ def render_blocks(
             prompt_skeleton = (
                 ""
                 if plan.template.startswith("infographic_")
-                or plan.template in _SHOWCASE_TEMPLATES
                 else skeleton
             )
             blocks["hero"] = render(
@@ -312,6 +306,9 @@ def compose(
     details: list[tuple[bytes, str]] = list(blocks.get("details") or [])
     detail_source = str(blocks.get("detail_source") or "")
     category_id = str(blocks.get("category_id") or "")
+    # 内容模块种子：同一商品稳定、不同商品不同——模板骨架不变，信息图内容
+    # （规格标签/对比条/圆镜/场景条）按种子自动轮换。
+    variant_seed = int(blocks.get("variant_seed") or 0)
     # 件数角标（如 3-PIECE SET）：全家福与套装清单右上角，缩略图下件数一眼可辨。
     set_count = int(blocks.get("set_count") or 0)
     badge = f"{set_count}-PIECE SET" if set_count > 1 else ""
@@ -333,6 +330,7 @@ def compose(
             category_id=category_id,
             engine_notes=engine_notes,
             style_template=style_template,
+            variant_seed=variant_seed,
         )
 
     if plan.template == "set_scene" and hero:
@@ -475,91 +473,6 @@ def compose(
             engine_notes.append(f"{plan.template}:skipped:no-part-coords")
         return None
 
-    if plan.template in _SHOWCASE_TEMPLATES:
-        # 扩展版式：独立构图，不走 S1-S4 骨架。浏览器不可用/缺块时落到通用
-        # 「照片+文案」排版兜底（不 return，继续往下走）。
-        if plan.template == "zoom_lens":
-            if detail_source == "label" or len(details) < 2:
-                # 放大镜要真实微距：短词重画的假特写 / 细节不足 2 张都不出。
-                if engine_notes is not None:
-                    engine_notes.append("zoom_lens:skipped:details")
-                return None
-            try:
-                from .infographic_composer import render_zoom_lens  # noqa: PLC0415
-
-                rendered = render_zoom_lens(
-                    hero=hero,
-                    details=details,
-                    copy=copy,
-                    category_id=category_id,
-                    style_template=style_template,
-                    badge=badge,
-                )
-            except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
-                rendered = b""
-            if rendered:
-                if engine_notes is not None:
-                    engine_notes.append("zoom_lens:html")
-                return rendered
-        elif plan.template == "compare_table":
-            if hero:
-                try:
-                    from .infographic_composer import (  # noqa: PLC0415
-                        render_compare_table,
-                    )
-
-                    rendered = render_compare_table(
-                        hero=hero,
-                        copy=copy,
-                        details=details,
-                        category_id=category_id,
-                        style_template=style_template,
-                        badge=badge,
-                    )
-                except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
-                    rendered = b""
-                if rendered:
-                    if engine_notes is not None:
-                        engine_notes.append("compare_table:html")
-                    return rendered
-        elif plan.template == "feature_trio":
-            if hero:
-                try:
-                    from .infographic_composer import (  # noqa: PLC0415
-                        render_feature_trio,
-                    )
-
-                    rendered = render_feature_trio(
-                        hero=hero,
-                        copy=copy,
-                        category_id=category_id,
-                        style_template=style_template,
-                        badge=badge,
-                    )
-                except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
-                    rendered = b""
-                if rendered:
-                    if engine_notes is not None:
-                        engine_notes.append("feature_trio:html")
-                    return rendered
-        elif plan.template == "stat_poster" and hero:
-            try:
-                from .infographic_composer import render_stat_poster  # noqa: PLC0415
-
-                rendered = render_stat_poster(
-                    hero=hero,
-                    copy=copy,
-                    category_id=category_id,
-                    style_template=style_template,
-                    badge=badge,
-                )
-            except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断出图
-                rendered = b""
-            if rendered:
-                if engine_notes is not None:
-                    engine_notes.append("stat_poster:html")
-                return rendered
-
     if skeleton and plan.template != "white_main" and hero:
         # 细节卡缺位时不再整张不出：骨架会用短词/图标卡补齐内容，
         # 用户看到的是一张完整的图，而不是被砍掉的版式。
@@ -685,6 +598,7 @@ def _compose_infographic(
     engine_notes: list[str] | None = None,
     style_template: str = "auto",
     badge: str = "",
+    variant_seed: int = 0,
 ) -> bytes:
     """信息图（A+ 风格）渲染；浏览器不可用时降级 PIL 版式，不让整张不出。"""
 
@@ -710,6 +624,7 @@ def _compose_infographic(
             category_id=category_id,
             style_template=style_template,
             badge=badge,
+            variant_seed=variant_seed,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""

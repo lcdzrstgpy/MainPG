@@ -72,25 +72,24 @@ test("image service nests the existing workflows one level deeper", () => {
     "dimension_canvas",
   ]);
 
-  // 精选处理与产品处理/POD定制同级：单件/套装两个入口 + 共用历史记录。
+  // 精选处理与产品处理/POD定制同级：单件入口 + 共用历史记录。
+  // 套装精选入口暂时隐藏（先专心做单品精选），页面组件与后端能力保留。
   const marketingWorkflow = findGroup("marketing_workflow");
   assert.equal(marketingWorkflow?.label, "精选处理");
   assert.equal(marketingWorkflow?.defaultChildId, "product_processing_marketing");
   assert.deepEqual(marketingWorkflow?.children.map((child) => child.id), [
     "product_processing_marketing",
-    "product_processing_marketing_set",
     "product_processing_marketing_history",
   ]);
   assert.deepEqual(marketingWorkflow?.children.map((child) => child.label), [
     "单件精选",
-    "套装精选",
     "历史记录",
   ]);
   assert.ok(
     workspacePageModules.some((module) => module.id === "product_processing_marketing_history"),
   );
   assert.ok(
-    workspacePageModules.some((module) => module.id === "product_processing_marketing_set"),
+    !workspacePageModules.some((module) => module.id === "product_processing_marketing_set"),
   );
 
   // 海外上架（原「发布商品」）：草稿库在前、发布页在后；默认进来停在草稿库
