@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from io import BytesIO
 
@@ -1531,6 +1532,99 @@ def compose_set_flow(
     return buffer.getvalue()
 
 
+def _scrim_bottom(image: Image.Image, *, bottom_ratio: float = 0.46) -> Image.Image:
+    """底部渐变遮罩：编号环版式的标题与标签压在下缘。"""
+
+    overlay = Image.new("L", image.size, 0)
+    draw = ImageDraw.Draw(overlay)
+    height = image.size[1]
+    band = int(height * bottom_ratio)
+    for offset in range(band):
+        alpha = int(170 * (offset / max(1, band)) ** 1.5)
+        draw.line([(0, height - band + offset), (image.size[0], height - band + offset)], fill=alpha)
+    return _apply_scrim(image, overlay)
+
+
+def _compose_callout_ring_fallback(
+    image: Image.Image, copy: MarketingCopy, canvas: int
+) -> bytes:
+    """没有部位坐标时的「编号圆环」版式。
+
+    不再复用 headline_hero：主图中央画一圈编号点，标题与编号标签压在下缘，
+    与大字卖点版式（左上标题 + 橙色短线）明显不同。
+    """
+
+    image = _scrim_bottom(image, bottom_ratio=0.48)
+    draw = ImageDraw.Draw(image, "RGBA")
+    labels = [
+        str(item or "").strip()
+        for item in (copy.bullets or ())
+        if str(item or "").strip()
+    ][:4]
+
+    cx, cy = int(canvas * 0.52), int(canvas * 0.40)
+    rx, ry = int(canvas * 0.31), int(canvas * 0.27)
+    draw.ellipse(
+        [cx - rx, cy - ry, cx + rx, cy + ry],
+        outline=(255, 255, 255, 70),
+        width=max(2, int(canvas * 0.0022)),
+    )
+    dot_r = int(canvas * 0.020)
+    num_font = _font(int(canvas * 0.022), bold=True)
+    angles = (-140, -40, 40, 140)
+    for index, angle in enumerate(angles[: len(labels)], start=1):
+        rad = math.radians(angle)
+        px = int(cx + rx * math.cos(rad))
+        py = int(cy + ry * math.sin(rad))
+        draw.ellipse(
+            [px - dot_r, py - dot_r, px + dot_r, py + dot_r],
+            fill=(255, 122, 47),
+            outline=(255, 255, 255, 220),
+            width=max(1, int(canvas * 0.0015)),
+        )
+        draw.text((px, py), str(index), font=num_font, fill=(20, 20, 22), anchor="mm")
+
+    title_lines, title_font = _fit_lines(
+        draw,
+        copy.headline,
+        base_size=int(canvas * 0.055),
+        bold=True,
+        max_width=int(canvas * 0.52),
+        max_lines=2,
+        min_size=int(canvas * 0.020),
+    )
+    y = int(canvas * 0.730)
+    line_height = int(getattr(title_font, "size", int(canvas * 0.050)) * 1.02)
+    for line in title_lines:
+        draw.text((int(canvas * 0.055) + 3, y + 3), line, font=title_font, fill=(0, 0, 0, 160))
+        draw.text((int(canvas * 0.055), y), line, font=title_font, fill=(255, 255, 255))
+        y += line_height
+    draw.rectangle(
+        [
+            int(canvas * 0.055),
+            y + int(canvas * 0.010),
+            int(canvas * 0.055) + int(canvas * 0.10),
+            y + int(canvas * 0.010) + int(canvas * 0.005),
+        ],
+        fill=(255, 122, 47),
+    )
+    label_font = _font(int(canvas * 0.0175), bold=True)
+    label_x = int(canvas * 0.63)
+    label_y = int(canvas * 0.745)
+    for index, label in enumerate(labels, start=1):
+        draw.text(
+            (label_x, label_y),
+            f"{index:02d}   {label[:26]}",
+            font=label_font,
+            fill=(245, 246, 250),
+        )
+        label_y += int(canvas * 0.042)
+
+    buffer = BytesIO()
+    image.convert("RGB").save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
 def compose_callout_ring(
     hero_bytes: bytes,
     parts: list[dict],
@@ -1538,11 +1632,11 @@ def compose_callout_ring(
     *,
     canvas_size: int = CANVAS_SIZE,
 ) -> bytes:
-    """圆环标注版式：hero 大图 + 编号点/引线 + 左上标题 + 四角圆形细节裁切。
+    """圆环标注版式：hero 大图 + 编号点/引线 + 标题 + 四角圆形细节裁切。
 
     ``parts`` = [{"label": str, "x": 0-1000, "y": 0-1000}]，坐标由视觉模型给出；
     坐标缺失时退化为「只画编号列表，不画点和引线」；一个部位都没标出来时
-    退化为居中大标题版式（避免只剩左上标题压在产品上，看起来像排版滑位）。
+    使用独立的「编号圆环」版式，而不是复用 headline_hero 的同一张画面。
     """
     canvas = canvas_size
     hero = Image.open(BytesIO(hero_bytes)).convert("RGB")
@@ -1552,11 +1646,7 @@ def compose_callout_ring(
     top = (hero.height - canvas) // 2
     image = hero.crop((left, top, left + canvas, top + canvas))
     if not parts:
-        image = _scrim(image, top_ratio=0.38)
-        image = _draw_headline_hero(image, copy)
-        buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=90)
-        return buffer.getvalue()
+        return _compose_callout_ring_fallback(image, copy, canvas)
     image = _scrim(image, top_ratio=0.22)
 
     draw = ImageDraw.Draw(image)

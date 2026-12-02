@@ -20,7 +20,7 @@ test("精选处理是独立界面（画廊 + 粘性面板），不复用 AI 处�
   assert.match(page, /pm-page/);
   assert.match(page, /商品画廊/);
   assert.match(page, /marketing_templates/);
-  assert.match(page, /精选版式（选 1–4 个，另自动产出 1 张纯白底主图）/);
+  assert.match(page, /精选版式（选 1–4 个，另自动产出纯白底主图；主图含多件时逐件各一张）/);
   assert.match(page, /headline_hero/);
   assert.match(page, /infographic_details/);
   // 草稿池口径必须与 AI 处理一致：待处理池（view=summary + 排除 processed/processing/deleted）
@@ -150,4 +150,36 @@ test("套装精选入口暂时隐藏，单件精选与套装能力保留", () =>
   assert.match(shell, /case "product_processing_marketing_set":/);
   assert.match(shell, /mode="single"/);
   assert.match(shell, /mode="set"/);
+});
+
+test("单件精选支持管理 SKU（改名/删除/恢复/批量删除，保存回草稿）", () => {
+  const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /MarketingSkuDrawer/);
+  assert.match(page, /管理 SKU/);
+  assert.match(page, /pm-card-wrap/);
+  assert.match(page, /draftSkuCount/);
+  assert.match(page, /source_variant_records/);
+
+  const drawer = readFileSync(
+    new URL("../components/MarketingSkuDrawer.tsx", import.meta.url),
+    "utf8",
+  );
+  // 与 AI 处理草稿池同口径：组合名可改、可删除/恢复、按序号批量删除
+  assert.match(drawer, /sku_name_edits/);
+  assert.match(drawer, /sku_name_deletes/);
+  assert.match(drawer, /method: 'PATCH'/);
+  assert.match(drawer, /删除该范围/);
+  assert.match(drawer, /不会进入本次精选处理/);
+  assert.match(drawer, /source_variant_records/);
+});
+
+test("单件精选卡片提供可点击的原链接", () => {
+  const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /原链接/);
+  assert.match(page, /draftSourceUrl/);
+  assert.match(page, /product_link/);
+  assert.match(page, /target="_blank"/);
+  assert.match(page, /rel="noreferrer noopener"/);
+  // 只放行 http(s)，避免把 javascript: 之类地址渲染成可点链接
+  assert.match(page, /parsed\.protocol === 'http:'/);
 });

@@ -867,7 +867,7 @@ background_plan / composition_plan / scene_plan / video_shot_plan / detail_plan
 | `WH_PRODUCT_OCR_GATE` | 0 | 1=开启 OCR 质量门（默认关闭，对齐 POD 生图管线） |
 | `WH_PRODUCT_OCR_MAX_REPAIRS` | 1 | 重绘轮数上限（0-4） |
 | `WH_PRODUCT_OCR_WORKERS` | 2 | OCR 并行推理数（1-2） |
-| `WH_PRODUCT_MAX_CONCURRENT_TASKS` | 1 | 产品任务并发数（1-8） |
+| `WH_PRODUCT_MAX_CONCURRENT_TASKS` | 3 | 产品任务并发数（1-8） |
 | provider 配置 `premium_image_model` | `gpt-image-2-4k` | 精品 4K 模型 |
 | provider 配置 `premium_image_size` | `4096x4096` | 精品 4K 尺寸 |
 | provider 配置 `reference_image_model` | - | 普通四宫格/详情图参考模型 |

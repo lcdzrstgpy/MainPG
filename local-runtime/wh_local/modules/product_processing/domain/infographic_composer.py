@@ -360,6 +360,27 @@ def _details_html(details: Sequence[tuple[bytes, str]]) -> str:
     return "".join(rows)
 
 
+def _text_detail_rows(copy: Any) -> str:
+    """没有真实细节图时的文本清单：编号 + 卖点短词。
+
+    仍然属于「细节标注」版式（左侧清单 + 右侧主图），但不再复用卖点信息图，
+    避免两个版式输出同一张画面。
+    """
+
+    labels = [
+        str(item or "").strip()
+        for item in (getattr(copy, "bullets", ()) or ())
+        if str(item or "").strip()
+    ][:5]
+    if not labels:
+        return ""
+    return "".join(
+        f'<div class="drow is-text"><span class="didx">{index:02d}</span>'
+        f'<div class="dcopy"><b>{_escape(label)}</b></div></div>'
+        for index, label in enumerate(labels, start=1)
+    )
+
+
 def _callout_svg(
     parts: Sequence[dict], *, size: int, accent: str, accent_light: str
 ) -> str:
@@ -662,7 +683,7 @@ def _details_document(
         "0 26px 60px rgba(60,48,32,.16)" if bright else "0 26px 60px rgba(0,0,0,.5)"
     )
     brand_ink = "rgba(31,35,40,.45)" if bright else "rgba(255,255,255,.55)"
-    rows = _details_html(details)
+    rows = _details_html(details) or _text_detail_rows(copy)
     # 内容模块：同一模板按商品种子换内容（圆镜/规格/场景）；套装清单保持原结构。
     module_html = ""
     if kind != "set_lineup":
@@ -723,6 +744,12 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   width:{size * 0.026}px;height:{size * 0.026}px;border-radius:50%;background:var(--acc);
   display:flex;align-items:center;justify-content:center;font-size:{size * 0.016}px;
   font-family:{body_font};font-weight:800;color:#fff}}
+/* 没有真实细节图时的文本清单：左侧序号 + 短词，仍是细节版式自己的样子。 */
+.drow.is-text{{gap:{size * 0.018}px;padding:{size * 0.014}px {size * 0.016}px;
+  border-left:{size * 0.004:.0f}px solid var(--acc)}}
+.drow.is-text .didx{{font-family:{body_font};font-size:{size * 0.019}px;font-weight:800;
+  letter-spacing:1px;color:var(--acc);min-width:{size * 0.042}px}}
+.drow.is-text .dcopy b{{font-size:{size * 0.017}px}}
 .pane{{position:absolute;left:36.5%;top:8%;width:59.5%;height:84%;border-radius:{size * 0.014}px;
   overflow:hidden;border:2px solid var(--acc);
   background:radial-gradient(circle at 50% 36%,rgba(255,255,255,.42),rgba(255,255,255,0) 64%),{pane_bg};

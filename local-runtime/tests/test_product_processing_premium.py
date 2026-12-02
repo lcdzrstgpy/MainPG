@@ -177,9 +177,11 @@ def test_compose_callout_ring_with_and_without_coords() -> None:
     # 无坐标也不炸：退化为编号列表
     fallback = compose_callout_ring(hero, [{"label": "No Coords", "x": -1, "y": -1}], copy)
     assert Image.open(BytesIO(fallback)).size == (1600, 1600)
-    # 一个部位都没标出来（视觉模型失败）：退化为居中大标题，而不是只剩左上标题
+    # 一个部位都没标出来（视觉模型失败）：走独立的编号圆环版式，
+    # 不能再输出与 headline_hero 相同的画面。
     empty = compose_callout_ring(hero, [], copy)
     assert Image.open(BytesIO(empty)).size == (1600, 1600)
+    assert empty != compose_marketing_image(hero, "headline_hero", copy)
 
 
 def test_feature_strip_labels_never_overflow_their_cell() -> None:
@@ -1626,6 +1628,8 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     assert copy_calls[0][2] == "把手必须是两只"
     # 只有 2 个版式；白底主图由本地抠图派生，不再多一次生图
     assert len(forwarded) == 2
+    # 最高档保留 2 张 hero 候选择优
+    assert all(item["plan"].candidates == 2 for item in forwarded)
     assert all(item["subject"] == "two-piece pliers" for item in forwarded)
     assert all(item["instructions"] == "the handle must have two pieces" for item in forwarded)
     # 每个版式拿到自己的差异化文案（标题互不相同，不再复读同一份）
@@ -1722,6 +1726,198 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
         ai_notes=notes,
     )
     assert "Operator key information" not in forwarded[0]["instructions"]
+
+    # 标准档省钱：版式 hero 只出 1 张候选（最高档才二选一）
+    forwarded.clear()
+    notes.clear()
+    service._generate_marketing_images(
+        1,
+        2,
+        title="Pliers",
+        category="",
+        reference_urls=["https://img.example/a.jpg"],
+        workspace_id="local",
+        templates=["headline_hero"],
+        image_tier="standard",
+        ai_notes=notes,
+    )
+    assert forwarded[0]["plan"].candidates == 1
+
+
+def _multi_item_source_bytes() -> bytes:
+    image = Image.new("RGB", (800, 800), (238, 238, 238))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((40, 40, 360, 360), fill=(40, 40, 40))
+    draw.rectangle((420, 420, 760, 760), fill=(60, 60, 60))
+    draw.rectangle((420, 40, 760, 360), fill=(90, 90, 90))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _multi_item_service(monkeypatch, *, hero: bytes = b"hero", composed: bytes | None = b"jpeg"):
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return "{}"
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    service = object.__new__(service_module.ProductProcessingService)
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._marketing_reference_bytes = lambda _value: _multi_item_source_bytes()
+    service._marketing_white_main_from_bytes = lambda _content, **_kwargs: b"local-white"
+    persisted: list[str] = []
+
+    def fake_persist(_parts, *_args, **_kwargs):
+        persisted.append("white")
+        return [f"preview://extra-{len(persisted)}"]
+
+    service._persist_media_for_preview = fake_persist
+    monkeypatch.setattr(pipeline, "render_blocks", lambda **_kwargs: {"hero": hero, "details": []})
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: composed)
+    return service, persisted
+
+
+def _extra_items(count: int) -> list[dict]:
+    boxes = [
+        [0.05, 0.05, 0.45, 0.45],
+        [0.50, 0.50, 0.92, 0.92],
+        [0.50, 0.05, 0.92, 0.45],
+        [0.05, 0.55, 0.45, 0.95],
+        [0.55, 0.55, 0.95, 0.95],
+    ]
+    return [
+        {"name": f"item {index + 1}", "bbox": boxes[index], "primary": index == 0}
+        for index in range(count)
+    ]
+
+
+def test_extra_white_mains_generate_one_per_non_primary_item(monkeypatch) -> None:
+    """主图识别出多件时：主物品之外每件各一张，且最多 3 张。"""
+    service, persisted = _multi_item_service(monkeypatch)
+    notes: list[str] = []
+
+    paths = service._marketing_extra_white_mains(
+        task_id=1,
+        draft_id=2,
+        workspace_id="local",
+        distinct_items=_extra_items(5),
+        item_source_url="https://img.example/a.jpg",
+        tier="highest",
+        category_id="",
+        category_seed=0,
+        render=lambda *_args, **_kwargs: b"ai-hero",
+        ai_notes=notes,
+        mode="single",
+    )
+
+    assert len(paths) == 3
+    assert len(persisted) == 3
+    assert "marketing:white-main:extra:count:3" in notes
+
+
+def test_extra_white_mains_are_skipped_in_set_mode(monkeypatch) -> None:
+    service, persisted = _multi_item_service(monkeypatch)
+
+    paths = service._marketing_extra_white_mains(
+        task_id=1,
+        draft_id=2,
+        workspace_id="local",
+        distinct_items=_extra_items(2),
+        item_source_url="https://img.example/a.jpg",
+        tier="highest",
+        category_id="",
+        category_seed=0,
+        render=lambda *_args, **_kwargs: b"ai-hero",
+        ai_notes=[],
+        mode="set",
+    )
+
+    assert paths == []
+    assert persisted == []
+
+
+def test_extra_white_mains_fall_back_to_local_cutout(monkeypatch) -> None:
+    """AI 构图失败时退回本地抠白底，不能因为单件失败丢图或阻断主流程。"""
+    service, persisted = _multi_item_service(monkeypatch, hero=b"", composed=None)
+    notes: list[str] = []
+
+    paths = service._marketing_extra_white_mains(
+        task_id=1,
+        draft_id=2,
+        workspace_id="local",
+        distinct_items=_extra_items(2),
+        item_source_url="https://img.example/a.jpg",
+        tier="highest",
+        category_id="",
+        category_seed=0,
+        render=lambda *_args, **_kwargs: b"",
+        ai_notes=notes,
+        mode="single",
+    )
+
+    assert len(paths) == 1
+    assert len(persisted) == 1
+    assert "marketing:white-main:extra:1:ok" in notes
+
+
+def test_marketing_reference_color_prefers_main_and_drops_other_colors() -> None:
+    """主图优先：同色系候选保留，异色候选不参与参考图挑选。"""
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    service = object.__new__(ProductProcessingService)
+    service._marketing_reference_bytes = lambda value: str(value).encode()
+    service._marketing_subject_rgb_blocks = lambda content: (
+        [(220.0, 30.0, 30.0)] * 9
+        if b"red" in content
+        else ([(20.0, 20.0, 20.0)] * 9 if b"black" in content else [])
+    )
+
+    kept = service._marketing_filter_same_color(
+        ["https://img.example/red-a.jpg", "https://img.example/black-b.jpg", "https://img.example/red-c.jpg"],
+        [(220.0, 30.0, 30.0)] * 9,
+        {},
+    )
+
+    assert kept == ["https://img.example/red-a.jpg", "https://img.example/red-c.jpg"]
+
+
+def test_marketing_majority_sku_images_picks_most_common_color() -> None:
+    """主图不可用时的兜底：SKU 数最多的颜色优先，同色不同尺码累计票数。"""
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    variants = [
+        {"attributes": {"颜色": "红色"}, "image_url": "https://img.example/red-1.jpg"},
+        {"attributes": {"颜色": "红色"}, "image_url": "https://img.example/red-2.jpg"},
+        {"attributes": {"颜色": "红色"}, "image_url": "https://img.example/red-2.jpg"},
+        {"attributes": {"颜色": "黑色"}, "image_url": "https://img.example/black-1.jpg"},
+        {"attributes": {"颜色": "黑色"}, "image_url": "https://img.example/black-2.jpg"},
+    ]
+
+    assert ProductProcessingService._marketing_majority_sku_images(variants) == [
+        "https://img.example/red-1.jpg",
+        "https://img.example/red-2.jpg",
+    ]
+    assert ProductProcessingService._marketing_majority_sku_images([]) == []
+    assert ProductProcessingService._marketing_majority_sku_images(
+        [{"attributes": {"规格": "均码"}, "image_url": "https://img.example/spec.jpg"}]
+    ) == []
+
+
+def test_default_task_concurrency_is_three(monkeypatch) -> None:
+    from wh_local.modules.product_processing import service as service_module
+
+    monkeypatch.delenv("WH_PRODUCT_MAX_CONCURRENT_TASKS", raising=False)
+    assert service_module._max_concurrent_tasks() == 3
+    monkeypatch.setenv("WH_PRODUCT_MAX_CONCURRENT_TASKS", "1")
+    assert service_module._max_concurrent_tasks() == 1
+    monkeypatch.setenv("WH_PRODUCT_MAX_CONCURRENT_TASKS", "99")
+    assert service_module._max_concurrent_tasks() == 8
 
 
 def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch) -> None:

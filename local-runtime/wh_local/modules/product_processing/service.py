@@ -228,6 +228,10 @@ _SOURCE_IMAGE_MIN_EDGE = 300
 # 视为同款不同色（如米色商品混入黑色变体），直接跳过；同色不同角度不受影响。
 _DETAIL_COLOR_MAX_DISTANCE = 145.0
 
+# 生图参考颜色约束：候选图主体色块与主图主体色块的距离超过该值，视为异色款，
+# 不参与参考图挑选——主图优先，避免红色主图被黑色变体图挤掉。
+_REFERENCE_COLOR_MAX_DISTANCE = 145.0
+
 # 细节特写「AI 同风格重绘」与真实裁切的均色距离上限：超过说明模型换了色/换了件
 # （黄柄画成红柄），直接回退原图裁切；光影明暗差异（约 50-90）不受影响。
 _DETAIL_STYLE_MAX_DISTANCE = 150.0
@@ -2242,11 +2246,11 @@ def _image_prompt_profile() -> str:
 
 
 def _max_concurrent_tasks() -> int:
-    """进程内最多同时执行的产品处理任务数（默认 4=受限并行）。
+    """进程内最多同时执行的产品处理任务数（默认 3=受限并行）。
 
     可经 WH_PRODUCT_MAX_CONCURRENT_TASKS 覆盖（上限 8）。客户端直连模式下 AI 请求
     直接发往火山方舟/无印，并发过高会触发上游限流并放大超时重试（180s×3），整体
-    反而比串行更慢；默认 4 在「本地图片合成填隙」与「直连上游限流」之间取平衡，
+    反而比串行更慢；默认 3 在「本地图片合成填隙」与「直连上游限流」之间取平衡，
     可据实测在 2~4 间调整。图片侧为每任务实例内的信号量（默认 4），多任务并发时
     图片总在途可能达任务数 x4，需结合无印/中转承载合理设置。
     """
@@ -2254,7 +2258,7 @@ def _max_concurrent_tasks() -> int:
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        value = 4
+        value = 3
     return max(1, min(value, 8))
 
 
@@ -4470,12 +4474,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         key_info: str = "",
         ai_notes: list[str] | None = None,
         mode: str = "single",
+        distinct_items: list[dict[str, Any]] | None = None,
+        item_source_url: str = "",
+        sku_variants: list[dict[str, Any]] | None = None,
     ) -> tuple[list[str], str]:
         """营销图生成（分块 → 拼版）：hero 与细节块各自走 Pro，再确定性拼版。
 
         ``image_tier``：``highest`` 用 Seedream Pro，``standard`` 用 Flash。
         ``mode``：``set``=套装模式（强制数件数 + 本地合成 hero 保件数，择优/终检
         加件数判据）；其它一律单件（行为与旧版一致）。
+        ``distinct_items`` / ``item_source_url``：视觉第一张图识别出的多件物品与
+        该图来源值；单件模式且至少 2 件时，为主物品之外的每件额外生成一张白底图，
+        追加进返回值第一项（调用方仍把 white_main_path 插到轮播第 4 格）。
+        参考色规则：``item_source_url``（主图）可读时，只保留与主图主体同色系的
+        参考图；主图不可用时用 ``sku_variants`` 里 SKU 数最多的颜色规格图兜底。
         返回 ``(营销图路径列表, 白底主图路径)``；模板只是「块组合 + 排版函数」，
         任何块失败都不拖垮整张图（版式自动降级）。
         """
@@ -4510,8 +4522,54 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001 - 图库读不到不影响原有参考图
             pass
         reference_cache: dict[str, bytes] = {}
+        # 参考色规则：主图优先，SKU 多数兜底。主图可读时只让同色系候选参与
+        # 「最干净参考图」挑选，避免红色主图被图库里的黑色变体图挤掉。
+        preferred_candidates = candidates
+        anchor_blocks: list[tuple[float, float, float]] = []
+        anchor_bytes = b""
+        anchor_value = str(item_source_url or "").strip()
+        if anchor_value:
+            anchor_bytes = self._marketing_reference_bytes(anchor_value)
+            if anchor_bytes:
+                reference_cache[anchor_value] = anchor_bytes
+                anchor_blocks = self._marketing_subject_rgb_blocks(anchor_bytes)
+        if anchor_bytes:
+            if anchor_blocks:
+                same_color = self._marketing_filter_same_color(
+                    candidates, anchor_blocks, reference_cache
+                )
+                if same_color:
+                    preferred_candidates = (
+                        [anchor_value, *[value for value in same_color if value != anchor_value]]
+                        if anchor_value
+                        else same_color
+                    )
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:reference:color-anchor:{len(same_color)}"
+                        )
+                else:
+                    preferred_candidates = [
+                        anchor_value,
+                        *[value for value in candidates if value != anchor_value],
+                    ]
+            else:
+                # 主图能读到但取不出色块：仍把主图排第一，不跳到 SKU 兜底。
+                preferred_candidates = [
+                    anchor_value,
+                    *[value for value in candidates if value != anchor_value],
+                ]
+        elif sku_variants:
+            sku_images = self._marketing_majority_sku_images(sku_variants)
+            if sku_images:
+                preferred_candidates = [
+                    *sku_images,
+                    *[value for value in candidates if value not in sku_images],
+                ]
+                if ai_notes is not None:
+                    ai_notes.append("marketing:reference:color-sku-majority")
         refs = self._marketing_pick_references(
-            candidates, ai_notes=ai_notes, bytes_cache=reference_cache, limit=4
+            preferred_candidates, ai_notes=ai_notes, bytes_cache=reference_cache, limit=4
         )
         if not refs:
             if ai_notes is not None:
@@ -4811,20 +4869,48 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 终检用的真实商品参考图（最多 1 张，压到视觉尺寸）。
         judge_refs = self._marketing_judge_reference_urls(refs)
 
-        def _make_render(structure_hint: str, verify=None, tier: str = "highest", gate=None):
-            """hero 候选生成 + 参考图排序 + 终检；打分时带上结构留白要求。"""
+        def _make_render(
+            structure_hint: str,
+            verify=None,
+            tier: str = "highest",
+            gate=None,
+            refs_override: list[str] | None = None,
+            judge_override: list[str] | None = None,
+            set_count_override: int | None = None,
+            allow_pro_upgrade: bool = False,
+        ):
+            """hero 候选生成 + 参考图排序 + 终检；打分时带上结构留白要求。
+
+            ``refs_override`` / ``judge_override`` / ``set_count_override`` 供
+            「逐件白底」把参考图、终检基准与件数判据换成单件裁切图；不传时沿用
+            本商品的整组参考图与件数。
+            ``allow_pro_upgrade``：版式 hero 在标准档只出 1 张候选时，终检不过
+            仍允许补 1 张 Pro（白底/逐件图不走这条，避免额外开销）。
+            """
 
             def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
+                effective_refs = (
+                    list(refs_override) if refs_override is not None else list(block_refs)
+                )
+                effective_judge_refs = (
+                    list(judge_override) if judge_override is not None else judge_refs
+                )
+
                 def _attempt(tier_value: str, attempt_count: int) -> tuple[bytes, bool]:
                     seen = {"count": 0}
+                    # 候选已并行生成：计数加锁，保证每个候选拿到唯一序号，
+                    # 「一半候选追加缩小约束」仍然生效且不会重复。
+                    seen_lock = threading.Lock()
                     state = {"passed": False}
 
                     def _one(text: str, refs_in: list[str]) -> bytes:
-                        seen["count"] += 1
+                        with seen_lock:
+                            seen["count"] += 1
+                            candidate_index = seen["count"]
                         text_in = text
                         # 多候选取景轮换：一半候选追加「缩小商品」约束，专门救那些
                         # 无视留白、把商品画到画面外的候选（详情块 count=1，不受影响）。
-                        if attempt_count >= 2 and seen["count"] % 2 == 0:
+                        if attempt_count >= 2 and candidate_index % 2 == 0:
                             text_in = (
                                 f"{text} Zoom out: the product occupies only about 55% of the "
                                 "frame height, with wide empty margins on every side."
@@ -4847,24 +4933,34 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
                     content = generate_best(
                         prompt=prompt,
-                        refs=block_refs,
+                        refs=effective_refs,
                         render=_one,
                         complete=lambda messages: judge.complete(
                             messages, timeout=VISION_TIMEOUT_SECONDS
                         ),
                         count=max(1, int(attempt_count)),
                         structure_hint=structure_hint,
-                        reference_data_urls=judge_refs,
+                        reference_data_urls=effective_judge_refs,
                         verify=_verify if callable(verify) else None,
                         gate=gate,
-                        set_count=set_count,
+                        set_count=(
+                            set_count_override
+                            if set_count_override is not None
+                            else set_count
+                        ),
                     )
                     return content, state["passed"]
 
                 content, passed = _attempt(tier, count)
                 # 标准档（Flash）实测会加件/改孔/换标：整组候选都没过终检时，
-                # 用 Pro 补一张（只补 1 张，避免成本失控）。详情块 count=1，不升级。
-                if content and count >= 2 and str(tier) == "standard" and not passed:
+                # 用 Pro 补一张（只补 1 张，避免成本失控）。详情块 count=1 不升级；
+                # 标准档的版式 hero 即使省成 1 张候选，也允许补 Pro 保底。
+                if (
+                    content
+                    and (count >= 2 or allow_pro_upgrade)
+                    and str(tier) == "standard"
+                    and not passed
+                ):
                     upgraded, upgraded_passed = _attempt("highest", 1)
                     if upgraded:
                         content = upgraded
@@ -5032,7 +5128,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 else refs
             )
             try:
-                plan = plan_for(template)
+                base_plan = plan_for(template)
+                # 标准档（Flash）省成本：版式 hero 只出 1 张，不再二选一；最高档仍保留
+                # 2 张择优。单候选没过终检时仍可走 Pro 补救（allow_pro_upgrade），
+                # 不会因为省候选把标准档直接降成坏图。
+                allow_pro_upgrade = base_plan.candidates > 1
+                plan = (
+                    replace(base_plan, candidates=1)
+                    if str(image_tier).strip().lower() == "standard"
+                    and base_plan.candidates > 1
+                    else base_plan
+                )
                 copy = copies.get(template)
                 structure_hint = _INFOGRAPHIC_HINTS.get(template) or judge_hint(skeleton)
                 render = _make_render(
@@ -5042,6 +5148,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
+                    allow_pro_upgrade=allow_pro_upgrade,
                 )
 
                 set_template_hero = b""
@@ -5391,7 +5498,164 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             except Exception as exc:  # noqa: BLE001
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:white-main:failed:{exc}")
+        # 主图识别到多件可售物品：为主物品之外的每件各生成一张白底图，追加进
+        # values（调用方随后把 white_main 插到第 4 格，额外图自然落在轮播其余位置）。
+        values.extend(
+            self._marketing_extra_white_mains(
+                task_id=task_id,
+                draft_id=draft_id,
+                workspace_id=workspace_id,
+                distinct_items=distinct_items,
+                item_source_url=item_source_url,
+                tier=image_tier,
+                category_id=category_id,
+                category_seed=category_seed,
+                render=_make_render,
+                ai_notes=ai_notes,
+                mode=mode,
+            )
+        )
         return values, white_main_path
+
+    def _marketing_extra_white_mains(
+        self,
+        *,
+        task_id: int,
+        draft_id: int,
+        workspace_id: str,
+        distinct_items: list[dict[str, Any]] | None,
+        item_source_url: str,
+        tier: str,
+        category_id: str,
+        category_seed: int,
+        render: Callable[..., bytes],
+        ai_notes: list[str] | None,
+        mode: str,
+    ) -> list[str]:
+        """主图多件时逐件生成白底图；单件失败只记 notes，绝不阻断主流程。"""
+        if str(mode or "").strip().lower() == "set":
+            return []
+        items = [item for item in (distinct_items or []) if isinstance(item, Mapping)]
+        if len(items) < 2 or not str(item_source_url or "").strip():
+            return []
+        source = self._marketing_reference_bytes(str(item_source_url))
+        if not source:
+            if ai_notes is not None:
+                ai_notes.append("marketing:white-main:extra:no-source")
+            return []
+        # 视觉输入会按 EXIF 旋正后再缩放；裁切必须使用同一朝向，否则 bbox 会错位。
+        try:
+            from io import BytesIO  # noqa: PLC0415
+
+            from PIL import Image, ImageOps  # noqa: PLC0415
+
+            with Image.open(BytesIO(source)) as opened:
+                if opened.getexif():
+                    upright = ImageOps.exif_transpose(opened).convert("RGB")
+                    buffer = BytesIO()
+                    upright.save(buffer, format="PNG")
+                    source = buffer.getvalue()
+        except Exception:  # noqa: BLE001 - 旋正失败沿用原图
+            pass
+        def _area(item: Mapping[str, Any]) -> float:
+            try:
+                x1, y1, x2, y2 = (float(value) for value in (item.get("bbox") or []))
+            except (TypeError, ValueError):
+                return 0.0
+            return max(0.0, (x2 - x1) * (y2 - y1))
+
+        primaries = [item for item in items if bool(item.get("primary"))]
+        # 视觉契约保证恰好一个 primary；手工回执缺标记时按面积最大者视为主物品。
+        primary = primaries[0] if primaries else max(items, key=_area)
+        extras = [item for item in items if item is not primary]
+
+        extras.sort(key=_area, reverse=True)
+
+        from .domain.detail_specs import crop_reference_bytes, png_data_url  # noqa: PLC0415
+        from .domain.marketing_pipeline import (  # noqa: PLC0415
+            compose as compose_plan,
+            plan_for,
+            render_blocks,
+        )
+        from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+        paths: list[str] = []
+        for index, item in enumerate(extras[:3], start=1):
+            self._raise_if_task_stopped(task_id, workspace_id)
+            try:
+                bbox = [float(value) for value in (item.get("bbox") or [])]
+                if len(bbox) != 4:
+                    continue
+                crop = crop_reference_bytes(source, tuple(bbox), pad_ratio=0.06)
+                if not crop:
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:white-main:extra:{index}:crop-failed")
+                    continue
+                crop_url = png_data_url(crop)
+                composed = b""
+                if crop_url:
+                    white_plan = plan_for("white_main")
+                    white_blocks = render_blocks(
+                        plan=white_plan,
+                        copy=None,
+                        refs=[crop_url],
+                        render=render(
+                            "",
+                            tier=tier,
+                            gate=lambda candidate: self._marketing_hero_margins_ok(
+                                candidate, "white_main"
+                            ),
+                            refs_override=[crop_url],
+                            judge_override=[self._marketing_vision_data_url(crop)],
+                            set_count_override=1,
+                        ),
+                        category_id=category_id,
+                        category_seed=category_seed,
+                        subject=str(item.get("name") or ""),
+                        instructions=(
+                            "Render only the single complete product shown in the "
+                            "reference crop; ignore any partial object at the crop edges."
+                        ),
+                    )
+                    composed = compose_plan(
+                        plan=white_plan, copy=None, blocks=white_blocks
+                    ) or b""
+                if not composed:
+                    composed = self._marketing_white_main_from_bytes(
+                        crop, min_edge=200, min_score=0.0
+                    )
+                if not composed:
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:white-main:extra:{index}:empty")
+                    continue
+                part = GeneratedMedia(
+                    stage="marketing_white_main",
+                    content=composed,
+                    content_type="image/jpeg",
+                    suffix=".jpg",
+                    provider="local-synthesis",
+                    model="premium_composer",
+                    reference_count=1,
+                    attempt_count=1,
+                )
+                urls = self._persist_media_for_preview(
+                    [part], task_id, draft_id, workspace_id
+                )
+                if urls:
+                    if urls[0] not in paths:
+                        paths.append(urls[0])
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:white-main:extra:{index}:ok")
+                elif ai_notes is not None:
+                    ai_notes.append(f"marketing:white-main:extra:{index}:persist-failed")
+            except Exception as exc:  # noqa: BLE001 - 单件失败不影响其它图
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:white-main:extra:{index}:failed:{str(exc)[:120]}"
+                    )
+        if ai_notes is not None and paths:
+            ai_notes.append(f"marketing:white-main:extra:count:{len(paths)}")
+        return paths
 
     def _marketing_reference_values(self, draft: dict[str, Any], *, workspace_id: str) -> list[str]:
         """精选处理的参考图：组合来源图优先，其次原图 URL（http 校验）。"""
@@ -5440,10 +5704,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return unique[:limit]
         loaded: list[tuple[str, bytes]] = []
         for value in unique[:max_candidates]:
-            try:
-                content = self._marketing_reference_bytes(value)
-            except Exception:  # noqa: BLE001 - 单张读不到就跳过
-                content = b""
+            content = (bytes_cache or {}).get(value, b"")
+            if not content:
+                try:
+                    content = self._marketing_reference_bytes(value)
+                except Exception:  # noqa: BLE001 - 单张读不到就跳过
+                    content = b""
             if content:
                 loaded.append((value, content))
                 if bytes_cache is not None:
@@ -5626,10 +5892,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         styled_count = 0
         style_fallback = 0
+        prepared: list[tuple[bytes, str, bool, str]] = []
+        prepared_keys: set[str] = set()
         for index, label in picked:
             label_text = str(label or "").strip()
             label_key = re.sub(r"[^a-z0-9]+", "", label_text.casefold())
-            if label_key and label_key in seen_labels:
+            if label_key and (label_key in seen_labels or label_key in prepared_keys):
                 label_skipped += 1
                 continue
             content = usable[index]
@@ -5688,19 +5956,37 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 else:
                     chinese_skipped += 1
                     continue
-            # 同风格重绘：白底/灰底供应商近景 → 主图同场景/光线的微距特写。
+            prepared.append((cropped, label_text, had_person, label_key))
+            if label_key:
+                prepared_keys.add(label_key)
+
+        # 同风格重绘是网络等待：最多 3 张并行；裁切/OCR/颜色等本地闸门仍在
+        # 上面的串行段完成，避免本地 CPU 推理互相抢核。
+        styled_results: list[bytes] = []
+        if prepared:
+            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+            def _style_one(item: tuple[bytes, str, bool, str]) -> bytes:
+                cropped, label_text, _had_person, _label_key = item
+                return self._marketing_style_detail(
+                    cropped,
+                    label_text,
+                    category_id=category_id,
+                    style_template=style_template,
+                    image_tier=image_tier,
+                    reference_data_url=reference_url,
+                    ai_notes=ai_notes,
+                    pro_state=pro_state,
+                )
+
+            with ThreadPoolExecutor(max_workers=min(3, len(prepared))) as pool:
+                styled_results = list(pool.map(_style_one, prepared))
+
+        for (cropped, label_text, had_person, label_key), styled in zip(
+            prepared, styled_results
+        ):
             # 不合格（换色/换件/画出字/重绘失败）自动回退这张原图裁切；
             # 源裁切带模特时只认「重绘后无人」的结果，回退也不用带人的原图。
-            styled = self._marketing_style_detail(
-                cropped,
-                label_text,
-                category_id=category_id,
-                style_template=style_template,
-                image_tier=image_tier,
-                reference_data_url=reference_url,
-                ai_notes=ai_notes,
-                pro_state=pro_state,
-            )
             if had_person:
                 if styled and not self._marketing_has_person_vision(
                     styled, ai_notes=ai_notes
@@ -5941,6 +6227,74 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         matched = sum(1 for distance in mins if distance <= threshold)
         return matched < max(1, (len(mins) + 1) // 2)
 
+    def _marketing_filter_same_color(
+        self,
+        values: list[str],
+        anchor_blocks: list[tuple[float, float, float]],
+        bytes_cache: dict[str, bytes],
+    ) -> list[str]:
+        """只保留与主图主体同色系的参考图；采不出色块的图直接跳过，交给兜底。"""
+
+        if not anchor_blocks:
+            return []
+        kept: list[str] = []
+        # 与 _marketing_pick_references 的 max_candidates 对齐，避免为过滤多下载图片。
+        for value in values[:6]:
+            content = bytes_cache.get(value, b"")
+            if not content:
+                content = self._marketing_reference_bytes(value)
+                if content:
+                    bytes_cache[value] = content
+            if not content:
+                continue
+            blocks = self._marketing_subject_rgb_blocks(content)
+            if not blocks:
+                continue
+            if not self._marketing_palette_mismatch(
+                blocks, anchor_blocks, _REFERENCE_COLOR_MAX_DISTANCE
+            ):
+                kept.append(value)
+        return kept
+
+    @staticmethod
+    def _marketing_majority_sku_images(variants: Sequence[dict[str, Any]] | None) -> list[str]:
+        """SKU 兜底：按颜色分组统计 SKU 数，返回最多颜色那组的规格图。
+
+        主图读不到或无法取色时使用；颜色来自采集属性（颜色/color/colour），
+        同色不同尺码会自然累计票数，符合「哪个颜色卖得最多」的直觉。
+        """
+
+        groups: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for record in variants or []:
+            if not isinstance(record, Mapping):
+                continue
+            attributes = record.get("attributes")
+            if not isinstance(attributes, Mapping):
+                continue
+            color = ""
+            for key, value in attributes.items():
+                name = str(key or "").strip().casefold()
+                if name in {"颜色", "color", "colour", "颜色分类"}:
+                    color = str(value or "").strip()
+                    break
+            if not color:
+                continue
+            group_key = color.casefold()
+            entry = groups.get(group_key)
+            if entry is None:
+                entry = {"count": 0, "images": []}
+                groups[group_key] = entry
+                order.append(group_key)
+            entry["count"] += 1
+            image = str(record.get("image_url") or record.get("imageUrl") or "").strip()
+            if image and image not in entry["images"]:
+                entry["images"].append(image)
+        if not groups:
+            return []
+        winner = max(order, key=lambda key: groups[key]["count"])
+        return list(groups[winner]["images"])
+
     def _marketing_style_detail(
         self,
         crop: bytes,
@@ -6118,8 +6472,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return b""
         return self._marketing_white_main_from_bytes(content)
 
-    def _marketing_white_main_from_bytes(self, content: bytes) -> bytes:
-        """原始商品图 → 纯白底主图（多件套也会保留全部件）。"""
+    def _marketing_white_main_from_bytes(
+        self,
+        content: bytes,
+        *,
+        min_edge: int = 800,
+        min_score: float = 0.5,
+    ) -> bytes:
+        """原始商品图 → 纯白底主图（多件套也会保留全部件）。
+
+        ``min_edge`` / ``min_score``：逐件白底的裁切图通常远小于整图、且可能带
+        环境背景，兜底时用更宽松的阈值；默认值保持原整图行为。
+        """
         if not content:
             return b""
         # 先清中文贴图再抠图：否则火焰/「加绒加厚」会被当成主体一起抠进白底主图。
@@ -6135,9 +6499,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 width, height = opened.size
         except Exception:  # noqa: BLE001
             return b""
-        if max(width, height) < 800:
+        if max(width, height) < max(1, int(min_edge)):
             return b""
-        if self._marketing_reference_score(content) < 0.5:
+        if float(min_score) > 0 and self._marketing_reference_score(content) < float(min_score):
             return b""
         try:
             from .domain.dimension_source_reuse import (  # noqa: PLC0415
@@ -15097,6 +15461,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     key_info=str(settings.get("marketing_key_info") or ""),
                     ai_notes=ai_notes,
                     mode=str(settings.get("marketing_mode") or "single"),
+                    distinct_items=list(vision_identity.get("distinct_items") or []),
+                    item_source_url=(
+                        vision_reference_urls[0] if vision_reference_urls else ""
+                    ),
+                    sku_variants=list(raw.get("source_variant_records") or []),
                 )
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")

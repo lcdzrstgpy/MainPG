@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
 import type { DraftCollectionBatch } from '../api/productProcessingApi';
+import { MarketingSkuDrawer, type MarketingSkuDraft } from '../components/MarketingSkuDrawer';
+import type { DraftVariant } from '../types';
 import './ProductMarketingPage.css';
 
 /**
@@ -127,6 +129,17 @@ type PoolDraft = {
     currency?: string;
     source_title?: string;
     category?: string;
+    product_link?: string;
+    source_url?: string;
+    platform?: string;
+    source_platform?: string;
+    price_currency?: string;
+    image_url?: string;
+    main_image_url?: string;
+    source_image_urls?: string[];
+    source_variant_records?: DraftVariant[];
+    sku_name_edits?: Record<string, string>;
+    sku_name_deletes?: string[];
   } | null;
 };
 
@@ -251,6 +264,24 @@ function draftPriceValue(draft: PoolDraft): number {
   return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
+/** 草稿的 SKU 数：0 = 单规格，画卡上不显示 SKU 数。 */
+function draftSkuCount(draft: PoolDraft): number {
+  const records = draft.raw_payload?.source_variant_records;
+  return Array.isArray(records) ? records.length : 0;
+}
+
+/** 原链接：只放行 http(s)，避免 javascript: 等危险地址。 */
+function draftSourceUrl(draft: PoolDraft): string {
+  const raw = String(draft.raw_payload?.product_link || draft.raw_payload?.source_url || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
 function draftTimeValue(draft: PoolDraft): number {
   const parsed = Date.parse(String(draft.created_at || ''));
   return Number.isFinite(parsed) ? parsed : 0;
@@ -291,6 +322,8 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   const [results, setResults] = useState<SubmitResult[]>([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  /** 当前打开「管理 SKU」抽屉的草稿；null = 关闭。 */
+  const [skuDraftId, setSkuDraftId] = useState<number | null>(null);
 
   useEffect(() => {
     saveSchemes(schemes);
@@ -330,6 +363,19 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
     () => schemes.find((scheme) => scheme.key === activeKey) || schemes[0] || defaultScheme('A', mode),
     [schemes, activeKey],
   );
+
+  const skuDraft = useMemo(
+    () => (skuDraftId === null ? null : drafts.find((draft) => draft.id === skuDraftId) || null),
+    [drafts, skuDraftId],
+  );
+
+  const handleSkuSaved = (updated: MarketingSkuDraft) => {
+    const next = updated as PoolDraft;
+    setDrafts((current) =>
+      current.map((draft) => (draft.id === next.id ? { ...draft, ...next } : draft)),
+    );
+    setNotice(`商品 #${next.id} 的 SKU 已更新`);
+  };
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -681,8 +727,10 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                 const owner = assignments[draft.id];
                 const picked = owner === activeKey;
                 const price = formatDraftPrice(draft);
+                const skuCount = draftSkuCount(draft);
+                const sourceUrl = draftSourceUrl(draft);
                 return (
-                  <li key={draft.id}>
+                  <li key={draft.id} className="pm-card-wrap">
                     <button
                       type="button"
                       className={`pm-card${picked ? ' is-picked' : ''}${owner && !picked ? ' is-other' : ''}`}
@@ -708,9 +756,31 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                       <span className="pm-card-meta">
                         #{draft.id}
                         {draft.source_type === 'onebound_api' ? ' · 1688' : draft.source_type === 'web_manual_capture' ? ' · 插件' : ''}
+                        {skuCount ? ` · ${skuCount} SKU` : ''}
                         {price ? ` · ${price}` : ''}
                       </span>
                     </button>
+                    <div className="pm-card-actions">
+                      {sourceUrl && (
+                        <a
+                          className="pm-card-link"
+                          href={sourceUrl}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          title="打开原链接"
+                        >
+                          原链接
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="pm-card-sku"
+                        onClick={() => setSkuDraftId(draft.id)}
+                        title={skuCount ? `管理 SKU（${skuCount} 个，可改名或删除）` : '单规格商品，无需管理 SKU'}
+                      >
+                        管理 SKU{skuCount ? ` · ${skuCount}` : ''}
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -808,7 +878,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
             <span>
               {mode === 'set'
                 ? '精选版式（选 1–6 个，套装会额外产出 1 张纯白底主图）'
-                : '精选版式（选 1–4 个，另自动产出 1 张纯白底主图）'}
+                : '精选版式（选 1–4 个，另自动产出纯白底主图；主图含多件时逐件各一张）'}
             </span>
             <div className="pm-templates">
               {templatesForMode(mode).map((item) => {
@@ -840,7 +910,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                 onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'standard' }))}
               >
                 <strong>标准</strong>
-                <em>更快更省（Flash：可能改件/变色）</em>
+                <em>更快更省</em>
               </button>
               <button
                 type="button"
@@ -849,7 +919,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                 onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'highest' }))}
               >
                 <strong>最高</strong>
-                <em>Pro 出图：保真与质感更好（推荐）</em>
+                <em>出图更保真、质感更好</em>
               </button>
             </div>
           </div>
@@ -903,6 +973,14 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
           </button>
         </aside>
       </div>
+
+      {skuDraft && (
+        <MarketingSkuDrawer
+          draft={skuDraft}
+          onClose={() => setSkuDraftId(null)}
+          onSaved={handleSkuSaved}
+        />
+      )}
     </div>
   );
 }

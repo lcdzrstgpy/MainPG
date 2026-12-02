@@ -18,9 +18,9 @@ from .doubao_ark import (
 )
 
 
-# v6：主体识别同一次调用里返回 precision_profile（小件/多零件/带字/外形比例），
-# 供 AI 处理链路决定是否切到精小品模式；v5 旧回执缺该字段时按普通品处理。
-PROMPT_VERSION = "doubao-subject-v6"
+# v7：同一次调用里额外返回 distinct_items（第一张图里可分离的多件物品 + 归一化
+# bbox），供「单件精选」逐件生成白底图；v6 旧回执缺该字段时按单件处理。
+PROMPT_VERSION = "doubao-subject-v7"
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 MAX_VISION_IMAGES = 6
@@ -64,6 +64,9 @@ Return exactly one JSON object with no Markdown and no additional text:
     "reason": ""
   },
   "excluded_elements": ["background, props, people, or packaging that are not the product"],
+  "distinct_items": [
+    {"name": "short English item name", "bbox": [0.06, 0.18, 0.48, 0.86], "primary": true}
+  ],
   "confidence": "high or medium or low",
   "uncertainty_reason": "empty when confident; otherwise explain the visual ambiguity"
 }
@@ -82,6 +85,13 @@ precision_profile rules (this routes the image prompt, so answer only from visib
 - part_count = approximate number of distinct visible parts or repeating units on the product; 0 when not applicable; never above 500.
 - dominant_shape = the product silhouette: wide when width/height >= 1.3, tall when <= 0.77, otherwise square.
 - reason = one short English sentence; empty when the product is ordinary.
+
+distinct_items rules (only used to generate one white-background image per item):
+- Annotate ONLY the FIRST supplied image; ignore every other image.
+- When 2 or more such items are visible, list at most 4 complete, physically separate items that belong to the same listing and that a buyer would receive. The item matching sellable_subject must be present with "primary": true; all other items use "primary": false.
+- bbox = normalized [left, top, right, bottom] in 0..1 of the FIRST image; make the box generous enough to contain the whole item.
+- Include separate units or variants shown together. Exclude people, hands, packaging, decorative props, background objects, text overlays, collage panels, and any item that is cut off or too occluded to be separated.
+- Return an empty array when only one sellable item is visible or the items cannot be separated.
 """
 
 DoubaoVisionError = DoubaoArkError
@@ -101,6 +111,9 @@ class SubjectAnalysis:
     usage_scene: dict[str, str] = field(default_factory=dict)
     # 精小品路由信号：小件/多零件/带字/平片/外形比例。旧回执缺该字段时为空。
     precision_profile: dict[str, Any] = field(default_factory=dict)
+    # 第一张图里可分离的多件物品（含 name / bbox / primary），用于逐件白底图；
+    # 旧回执缺该字段时为空，行为退化为单件。
+    distinct_items: tuple[dict[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         payload = {
@@ -116,6 +129,8 @@ class SubjectAnalysis:
         # 只在模型真的给出识别信号时才写回：历史回执/手工构造的 analysis 保持原形状。
         if self.precision_profile:
             payload["precision_profile"] = dict(self.precision_profile)
+        if self.distinct_items:
+            payload["distinct_items"] = [dict(item) for item in self.distinct_items]
         return payload
 
 
@@ -137,9 +152,11 @@ def append_subject_analysis(
         if not payload.get("sellable_subject"):
             return str(prompt or "")
         normalized = _subject_analysis_from_payload(payload)
-    # precision_profile 只用于本地路由，不进入生图提示词，避免给模型增加无关字段。
+    # precision_profile 只用于本地路由、distinct_items 只用于逐件白底裁切，
+    # 都不进入生图提示词，避免给模型增加无关字段或让它照抄 bbox。
     identity_payload = normalized.as_dict()
     identity_payload.pop("precision_profile", None)
+    identity_payload.pop("distinct_items", None)
     subject_json = json.dumps(
         identity_payload,
         ensure_ascii=False,
@@ -304,6 +321,7 @@ def _subject_analysis_from_payload(payload: dict[str, Any]) -> SubjectAnalysis:
     measurements = _measurement_map(payload.get("explicit_measurements"))
     usage_scene = _usage_scene_map(payload.get("usage_scene"))
     precision_profile = _precision_profile_map(payload.get("precision_profile"))
+    distinct_items = _distinct_items_list(payload.get("distinct_items"))
     if not subject or not explanation or confidence not in {"high", "medium", "low"}:
         raise DoubaoVisionError(
             "Doubao vision subject output failed validation",
@@ -329,6 +347,7 @@ def _subject_analysis_from_payload(payload: dict[str, Any]) -> SubjectAnalysis:
         explicit_measurements=measurements,
         usage_scene=usage_scene,
         precision_profile=precision_profile,
+        distinct_items=distinct_items,
     )
 
 
@@ -371,6 +390,76 @@ def _precision_profile_map(value: Any) -> dict[str, Any]:
     if reason and not _contains_instruction_like_text(reason):
         result["reason"] = reason
     return result
+
+
+def _distinct_items_list(value: Any) -> tuple[dict[str, Any], ...]:
+    """解析第一张图里的多件物品；任何异常项只丢弃该条，不判整条视觉失败。
+
+    坐标统一成归一化 [x1,y1,x2,y2]；兼容模型偶尔按 0–100 输出。过滤过小、
+    过窄、重叠（IoU>0.75）的框，最多保留 4 条，并保证恰好一个 primary。
+    """
+    if not isinstance(value, list):
+        return ()
+    items: list[dict[str, Any]] = []
+    for raw in value[:8]:
+        if not isinstance(raw, Mapping):
+            continue
+        name = _bounded_text(raw.get("name"), limit=80, allow_empty=True)
+        if not name or _contains_instruction_like_text(name):
+            continue
+        bbox_raw = raw.get("bbox")
+        if not isinstance(bbox_raw, (list, tuple)) or len(bbox_raw) != 4:
+            continue
+        try:
+            coords = [float(item) for item in bbox_raw]
+        except (TypeError, ValueError):
+            continue
+        if any(item != item for item in coords):  # NaN
+            continue
+        if max(coords) > 1.5:
+            coords = [item / 100.0 for item in coords]
+        x1, y1, x2, y2 = (min(1.0, max(0.0, item)) for item in coords)
+        width = x2 - x1
+        height = y2 - y1
+        if width < 0.04 or height < 0.04:
+            continue
+        area = width * height
+        if area < 0.02 or area > 0.9:
+            # 过小的框裁不出商品；接近整图的框通常把多件一起框住，会产出重复白底。
+            continue
+        items.append(
+            {
+                "name": name,
+                "bbox": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
+                "primary": bool(raw.get("primary")),
+                "area": area,
+            }
+        )
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        if any(_bbox_iou(item["bbox"], other["bbox"]) > 0.75 for other in kept):
+            continue
+        kept.append(item)
+    if not kept:
+        return ()
+    primaries = [item for item in kept if item["primary"]]
+    winner = max(primaries or kept, key=lambda item: item["area"])
+    for item in kept:
+        item["primary"] = item is winner
+        item.pop("area", None)
+    return tuple(kept[:4])
+
+
+def _bbox_iou(left: list[float], right: list[float]) -> float:
+    ax1, ay1, ax2, ay2 = left
+    bx1, by1, bx2, by2 = right
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    intersection = (ix2 - ix1) * (iy2 - iy1)
+    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - intersection
+    return intersection / union if union > 0 else 0.0
 
 
 _MEASUREMENT_LIMITS = {

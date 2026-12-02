@@ -315,14 +315,10 @@ def compose(
 
     if plan.template in {"infographic_hero", "infographic_details"}:
         # 信息图是独立的多区块版式，不参与 S1-S4 骨架与「细节缺坐标就跳过」的规则。
-        # 没有可用的真实细节图时，「细节标注」降级成卖点信息图，不硬凑空标注。
-        kind = plan.template
-        if kind == "infographic_details" and not details:
-            kind = "infographic_hero"
-            if engine_notes is not None:
-                engine_notes.append("infographic_details:fallback:infographic_hero")
+        # 「细节标注」没有真实细节图时仍走自己的文本清单版式，不再降级成卖点信息图
+        # ——否则两个版式会输出几乎一样的图，用户选 4 个版式只得到 2 种画面。
         return _compose_infographic(
-            kind=kind,
+            kind=plan.template,
             hero=hero,
             copy=copy,
             details=details,

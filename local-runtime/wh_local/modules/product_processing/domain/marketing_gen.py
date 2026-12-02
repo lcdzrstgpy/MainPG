@@ -649,11 +649,25 @@ def generate_best(
     全部不合格时保留原候选，避免因为门槛过严反而丢图。
     """
     candidates: list[bytes] = []
-    for _ in range(max(1, count)):
+    # 多候选并行生成：生图是网络等待，串行会白白多等一轮；图片侧有全局信号量
+    # 限流，这里只把小批量候选并发起来，不放大上游压力。
+    if count > 1:
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        def _render_one(_index: int) -> bytes:
+            try:
+                return render(prompt, refs)
+            except Exception:  # noqa: BLE001
+                return b""
+
+        with ThreadPoolExecutor(max_workers=min(2, count)) as pool:
+            results = list(pool.map(_render_one, range(max(1, count))))
+    else:
         try:
-            content = render(prompt, refs)
+            results = [render(prompt, refs)]
         except Exception:  # noqa: BLE001
-            continue
+            results = []
+    for content in results:
         if content:
             candidates.append(content)
     if not candidates:

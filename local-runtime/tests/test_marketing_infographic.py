@@ -319,6 +319,28 @@ def test_infographic_details_lineup_keeps_original_structure() -> None:
     assert 'class="puse"' not in html
 
 
+def test_infographic_details_without_photos_keeps_its_own_text_rows() -> None:
+    """没有细节图时，「细节标注」仍输出自己的编号清单，而不是卖点信息图。"""
+
+    hero_html = build_infographic_html(
+        "infographic_hero",
+        hero=_photo(),
+        copy=_copy(),
+        details=[],
+        category_id="hand_tools",
+    )
+    details_html = build_infographic_html(
+        "infographic_details",
+        hero=_photo(),
+        copy=_copy(),
+        details=[],
+        category_id="hand_tools",
+    )
+    assert details_html != hero_html
+    assert details_html.count('class="drow is-text"') == 4
+    assert "PRODUCT <span>DETAILS</span>" in details_html
+
+
 def test_compose_routes_infographic_templates(monkeypatch) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 
@@ -369,7 +391,7 @@ def test_compose_infographic_falls_back_to_pil_when_browser_unavailable(monkeypa
     assert out[:2] == b"\xff\xd8"
     assert notes[-1] == "infographic_details:pil-fallback"
 
-    # 啥都没有：降级成大字卖点，而不是丢图
+    # 啥都没有：仍保留细节版式的降级，不再冒充卖点信息图
     notes.clear()
     out = compose(
         plan=plan_for("infographic_details"),
@@ -379,4 +401,4 @@ def test_compose_infographic_falls_back_to_pil_when_browser_unavailable(monkeypa
         skeleton="S1",
     )
     assert out[:2] == b"\xff\xd8"
-    assert notes[-1] == "infographic_hero:pil-fallback"
+    assert notes[-1] == "infographic_details:pil-fallback"
