@@ -288,6 +288,85 @@ def test_ark_image_request_sends_data_uri_refs_and_disables_watermark(monkeypatc
     assert captured["json"]["image"][0].startswith("data:image/png;base64,")
 
 
+def test_gptcoming_image_request_uses_4k_pixel_size_and_single_n(monkeypatch) -> None:
+    """gptcoming（GPT 中转）生图：size 传字面 4K 像素串、单次 n=1、参考图用 data URI。
+
+    回归保护（实测）：
+    - 该平台 4K 是超分渠道，只认字面像素串（``2880x2880``），套方舟的 1K/2K/4K
+      档位会被静默降档；
+    - 一次请求塞多段 role + n>1 会把每张都画成「四宫格拼图」，因此必须 n=1，由上层
+      并发 4 次（roles-multi）；
+    - 它不接受方舟专有的 ``watermark`` / ``output_format`` 字段。
+    """
+    captured: dict[str, object] = {}
+
+    class _Resp:
+        ok = True
+        status_code = 200
+
+        def iter_content(self, chunk_size: int = 64 * 1024):
+            yield b'{"data":[{"url":"https://cdn.example/out.png"}]}'
+
+        def close(self) -> None:
+            return
+
+    def fake_post(url, *, headers=None, json=None, **_kwargs):
+        captured["url"] = url
+        captured["json"] = json
+        return _Resp()
+
+    monkeypatch.setattr(media_module._SESSION, "post", fake_post)
+    monkeypatch.setattr(
+        media_module, "_download_provider_result_image", lambda _url: (b"image-bytes", "image/png")
+    )
+
+    processor = ProductImageProcessor(lambda: {})
+    content, content_type = processor._request_gptcoming_image(
+        {
+            "base_url": "https://api.gptcoming.cn/v1",
+            "api_key": "secret",
+            "model": "gpt-image-2.6-flare-稳定",
+            "reference_model": "gpt-image-2.6-flare-稳定",
+            "image_size": "2880x2880",
+        },
+        "panel role",
+        [(b"ref-bytes", "a.png", "image/png")],
+        timeout_seconds=30,
+    )
+
+    assert content == b"image-bytes"
+    assert content_type == "image/png"
+    assert captured["url"] == "https://api.gptcoming.cn/v1/images/generations"
+    assert captured["json"]["model"] == "gpt-image-2.6-flare-稳定"
+    assert captured["json"]["size"] == "2880x2880"
+    assert captured["json"]["n"] == 1
+    assert captured["json"]["image"][0].startswith("data:image/png;base64,")
+    assert "watermark" not in captured["json"]
+    assert "output_format" not in captured["json"]
+
+
+def test_gptcoming_providers_keep_pixel_size_and_force_single_image_mode(monkeypatch) -> None:
+    """gptcoming 链路：provider 尺寸不被方舟档位白名单吞掉，且强制走 count=1（roles-multi）。"""
+    pool = ProductImageProcessor._providers(
+        {
+            "image": {
+                "base_url": "https://api.gptcoming.cn/v1",
+                "api_key": "secret",
+                "model": "gpt-image-2.6-flare-稳定",
+                "reference_model": "gpt-image-2.6-flare-稳定",
+                "image_size": "2880x2880",
+            }
+        }
+    )
+
+    assert [item["image_size"] for item in pool] == ["2880x2880"]
+    assert media_module._gptcoming_image_size("4K") == "2880x2880"
+
+    monkeypatch.setenv("WH_PP_IMAGE_PROVIDER", "gptcoming")
+    assert provider_config_module.resolve_ai_provider()["image_provider"] == "gptcoming"
+    assert service_module._effective_image_generation_count(4) == 1
+
+
 def test_wuyin_result_download_never_downgrades_https_to_http(monkeypatch) -> None:
     class _SubmitResponse:
         ok = True

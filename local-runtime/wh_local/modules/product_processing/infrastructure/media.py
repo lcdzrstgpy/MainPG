@@ -106,6 +106,11 @@ WUYIN_NANO_BANANA_1K_ONLY = ("nanobanana2lite",)
 # 而我们卖的是商品图，绝不能带第三方水印。域名用于识别链路。
 ARK_IMAGE_HOST_SUFFIX = "ark.cn-beijing.volces.com"
 ARK_IMAGE_SIZE_DEFAULT = "2K"
+# GPT 中转（gptcoming）：OpenAI 兼容 /images/generations，参考图以 data URI 直传。
+# size 走字面像素串（该平台 4K 档实测 2880x2880 可出图，属于超分渠道），不能套方舟的
+# 1K/2K/4K 档位换算；也不接受 watermark/output_format 这类方舟专有字段。
+GPTOCOMING_IMAGE_HOST_SUFFIX = "api.gptcoming.cn"
+GPTOCOMING_IMAGE_SIZE_DEFAULT = "2880x2880"
 WUYIN_IMAGE_DETAIL_PATH = "/api/async/detail"
 # image_gpt_2.5 只提供 1K 档，尺寸字段是像素串 aspectRatio（没有 size）。
 WUYIN_IMAGE_ASPECT_RATIO_2_5 = {
@@ -1306,7 +1311,11 @@ class ProductImageProcessor:
                 if single:
                     models = [single]
             reference_model = str(section.get("reference_model") or "").strip()
-            image_size = _normalized_image_size(section.get("image_size"))
+            # gptcoming 走字面像素尺寸（4K=2880x2880），不能被方舟档位的白名单收敛成 2K。
+            if parsed.netloc.lower() == GPTOCOMING_IMAGE_HOST_SUFFIX:
+                image_size = _gptcoming_image_size(section.get("image_size"))
+            else:
+                image_size = _normalized_image_size(section.get("image_size"))
             for model in models:
                 providers.append(
                     {
@@ -1507,6 +1516,14 @@ class ProductImageProcessor:
                 timeout_seconds=timeout_seconds,
                 image_size=image_size,
             )
+        if _is_gptcoming_image_provider(provider):
+            return self._request_gptcoming_image(
+                provider,
+                prompt,
+                references,
+                timeout_seconds=timeout_seconds,
+                image_size=image_size,
+            )
         files: Any
         if len(references) == 1:
             content, filename, content_type = references[0][:3]
@@ -1626,6 +1643,82 @@ class ProductImageProcessor:
         item = ((response_payload.get("data") or [{}])[0] if isinstance(response_payload, dict) else {})
         if not isinstance(item, dict):
             raise MediaProcessingError("provider response is incompatible")
+        url = str(item.get("url") or "").strip()
+        if not url or not is_safe_external_url(url):
+            raise MediaProcessingError(
+                "provider response does not contain a safe image result: "
+                + _provider_message(response_payload),
+                status_class=_submit_rejection_class(response_payload),
+            )
+        return _download_provider_result_image(url)
+
+    def _request_gptcoming_image(
+        self,
+        provider: dict[str, str],
+        prompt: str,
+        references: list[tuple[bytes, str, str] | tuple[bytes, str, str, str]],
+        *,
+        timeout_seconds: float,
+        image_size: str | None = None,
+    ) -> tuple[bytes, str]:
+        """GPT 中转（gptcoming）同步生图：OpenAI 兼容 ``/images/generations``。
+
+        与方舟链路的差异：参考图同样用 Base64 data URI 直传（``image`` 字段支持 URL
+        或 data URI），但 **size 传字面像素串**（如 ``2880x2880``），且不带方舟专有的
+        ``watermark`` / ``output_format`` 字段。单次请求固定 ``n=1``；roles-multi
+        由上层并发 4 次，每次一份 role 提示词，避免一次塞多段 role 被画成四宫格拼图。
+        """
+        images: list[str] = []
+        for reference in references:
+            content, _filename, content_type = reference[:3]
+            images.append(
+                "data:"
+                + (str(content_type) or "image/png")
+                + ";base64,"
+                + base64.b64encode(content).decode("ascii")
+            )
+        payload: dict[str, Any] = {
+            "model": str(provider.get("reference_model") or provider.get("model") or "").strip(),
+            "prompt": prompt,
+            "size": _gptcoming_image_size(image_size or provider.get("image_size")),
+            "n": 1,
+        }
+        if images:
+            payload["image"] = images
+        _LOGGER.info(
+            "Gptcoming image request | model=%s | size=%s | refs=%d",
+            payload["model"],
+            payload["size"],
+            len(images),
+        )
+        global_ai_request_limiter().acquire()
+        response = _SESSION.post(
+            f"{str(provider['base_url']).rstrip('/')}/images/generations",
+            headers={
+                "Authorization": f"Bearer {provider['api_key']}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=max(1.0, min(float(timeout_seconds), IMAGE_EDIT_REQUEST_TIMEOUT_SECONDS)),
+            stream=True,
+        )
+        try:
+            if not response.ok:
+                raise MediaProcessingError(
+                    f"provider returned HTTP {response.status_code}",
+                    status_code=response.status_code,
+                )
+            response_payload = _bounded_response_json(response)
+        finally:
+            response.close()
+        item = ((response_payload.get("data") or [{}])[0] if isinstance(response_payload, dict) else {})
+        if not isinstance(item, dict):
+            raise MediaProcessingError("provider response is incompatible")
+        if item.get("b64_json"):
+            try:
+                return base64.b64decode(str(item["b64_json"])), "image/png"
+            except Exception as exc:
+                raise MediaProcessingError("provider returned invalid image data") from exc
         url = str(item.get("url") or "").strip()
         if not url or not is_safe_external_url(url):
             raise MediaProcessingError(
@@ -2202,6 +2295,26 @@ def _ark_image_size(value: str | None) -> str:
 
 def _is_wuyin_image_provider(provider: dict[str, str]) -> bool:
     return urlsplit(str(provider.get("base_url") or "")).netloc.lower() == "api.wuyinkeji.com"
+
+
+def _is_gptcoming_image_provider(provider: dict[str, str]) -> bool:
+    """是否 GPT 中转（gptcoming）生图链路。"""
+    host = urlsplit(str(provider.get("base_url") or "")).netloc.lower()
+    return host == GPTOCOMING_IMAGE_HOST_SUFFIX
+
+
+def _gptcoming_image_size(value: str | None) -> str:
+    """gptcoming 只接受字面像素尺寸；非像素串（含空值/档位）回落到默认 4K 档。
+
+    该平台 4K 为超分渠道，实测 ``2880x2880`` 可稳定出图（约 ¥0.015/张）。
+    """
+    raw = str(value or "").strip().lower()
+    if re.fullmatch(r"\d{3,5}x\d{3,5}", raw):
+        return raw
+    default = str(os.environ.get("WH_PP_IMAGE_SIZE", "")).strip().lower()
+    if re.fullmatch(r"\d{3,5}x\d{3,5}", default):
+        return default
+    return GPTOCOMING_IMAGE_SIZE_DEFAULT
 
 
 def _plausible_public_http_url(value: str) -> bool:

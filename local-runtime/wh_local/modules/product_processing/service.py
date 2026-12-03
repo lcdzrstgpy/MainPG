@@ -1842,10 +1842,15 @@ def _effective_image_generation_count(value: Any) -> int:
     nanoBanana / Gemini 系模型不遵守严格 2x2 运输四宫格契约（会出自由拼版），
     本地切分必然失败；这类链路改用单图模式：4 张并行独立方图，无需切分。
     开关与切换权都在服务器（后台「出图链路」的链路模式/模型），客户端只照做。
+
+    gptcoming（GPT 中转）同理：它一次请求给多段 role 会被画成「四宫格拼图」，
+    必须 4 次并发、每张一份 role 提示词（roles-multi），所以这里也收敛成 1。
     """
     count = _image_generation_count(value, default=4)
     plan = granted_image_plan()
     if str(plan.get("image_mode") or "").strip().lower() == "single":
+        return 1
+    if str(resolve_ai_provider().get("image_provider") or "") == "gptcoming":
         return 1
     return count
 
@@ -12686,6 +12691,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         scene_style: str = "ornate",
     ) -> GridImageOutput:
         """精品模式：一次 4K 四宫格，本地拆成四张不降采样的高清轮播图。"""
+        if str(resolve_ai_provider().get("image_provider") or "") == "gptcoming":
+            # gptcoming 一次请求画不出可切分的严格四宫格（会被画成拼图），精品模式
+            # 同样改走 4 路并发 standalone（roles-multi），尺寸由 provider 的 4K 档决定。
+            return self._generate_grid_images(
+                task_id,
+                draft_id,
+                raw,
+                optimized_title,
+                category,
+                reference_urls,
+                target_language,
+                target_site,
+                ai_notes=ai_notes,
+                vision_subject=vision_subject,
+                vision_identity=vision_identity,
+                workspace_id=workspace_id,
+                batch_image_prompt=batch_image_prompt,
+                image_preset=image_preset,
+                panel_plan_override=panel_plan_override,
+                scene_style=scene_style,
+                main_background=main_background,
+                background_template=background_template,
+            )
         if not _ai_enabled() or not reference_urls:
             return GridImageOutput()
         media_types = _media_types()
