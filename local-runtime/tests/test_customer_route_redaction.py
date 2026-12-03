@@ -78,6 +78,8 @@ def test_login_returns_local_token_and_only_public_account_fields() -> None:
         "role": "operator",
         "workspace_code": "workspace-1",
         "workspace_name": "Workspace One",
+        # 本机账号的独立工作区：前端用它作为 X-Workspace-ID 隔离草稿/历史。
+        "workspace_id": "acct_customer-1",
         # POD 使用协议：登录时带出「是否已确认」的布尔标记（2026-10-21 并入
         # deepseek/POD-change 后新增）。只是个开关，不含任何敏感信息。
         "pod_agreement_confirmed": False,

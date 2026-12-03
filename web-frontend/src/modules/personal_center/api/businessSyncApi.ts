@@ -22,6 +22,11 @@ export type BusinessSyncPlan = {
   workspace_id: string;
   date_from: string | null;
   date_to: string | null;
+  /** 素材根目录（本机），导入时会按新机器路径改写。 */
+  asset_root: string;
+  /** 当前范围内将打包的素材文件数与体积。 */
+  asset_files: number;
+  asset_bytes: number;
   tables: BusinessSyncTable[];
   total_rows: number;
 };
@@ -41,6 +46,8 @@ export type BusinessSyncResult = {
   workspace_id: string;
   exported_at?: string;
   app_version?: string;
+  asset_files?: number;
+  asset_bytes?: number;
   tables: BusinessSyncTableResult[];
   inserted: number;
   updated: number;
@@ -56,12 +63,14 @@ export type BusinessSyncJob = {
   done: number;
   total: number;
   message: string;
-  result:
+      result:
     | {
         path?: string;
         bytes?: number;
         tables?: number | BusinessSyncTableResult[];
         rows?: number;
+        asset_files?: number;
+        asset_bytes?: number;
         inserted?: number;
         updated?: number;
         skipped?: number;
@@ -106,7 +115,7 @@ export function businessSyncDownloadUrl(jobId: string): string {
 /**
  * 上传业务数据包。
  *
- * 与整机迁移一样走裸 fetch + FormData；只是包体小得多（只含 JSONL，不含素材）。
+ * 与整机迁移一样走裸 fetch + FormData；包里含采集品记录与图片素材，不含凭证。
  */
 export async function uploadBusinessSyncArchive(file: File): Promise<BusinessSyncJob> {
   const body = new FormData();

@@ -7,14 +7,16 @@ import { StartupUpdateGate } from "../modules/app_update/components/StartupUpdat
 import { RuntimeUpdateNotifier } from "../modules/app_update/components/RuntimeUpdateNotifier";
 import { GlobalToast } from "../shared/components/GlobalToast";
 import { BackendOfflineNotice } from "../shared/components/BackendOfflineNotice";
-import { apiUrl, getAuthAccount, getAuthToken, httpJson, releaseAuthSession, toUserMessage } from "../transport/http/client";
+import { apiUrl, getAuthAccount, getAuthToken, httpJson, releaseAuthSession, saveAuthSession, toUserMessage } from "../transport/http/client";
 import type { BrandLogoRect } from "../shared/brand";
 
 type MeResponse = {
   user_id?: string;
   username?: string;
   role?: string;
+  workspace_id?: string;
   workspace_code?: string;
+  workspace_name?: string;
 };
 
 // 会话失效原因透传到登录页的临时键（"被顶替"等场景给用户一句明确解释）。
@@ -61,6 +63,12 @@ export function App() {
       .then((me) => {
         setEnteredWorkspace(true);
         setAccountRole(me.role ?? "operator");
+        if (me.workspace_id) {
+          // 刷新本地账号缓存里的 workspace_id：草稿/历史等请求靠它做账号隔离。
+          // 旧版本登录缓存里没有该字段，不更新会一直带着旧的共享工作区。
+          const current = getAuthAccount<Record<string, unknown>>() ?? {};
+          saveAuthSession(token, { ...current, ...me });
+        }
       })
       .catch(() => {
         // 会话失效(401/过期)已由 httpJson 触发 auth:session-expired 统一清 token 回登录页；

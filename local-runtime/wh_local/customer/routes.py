@@ -193,7 +193,11 @@ def create_customer_router(
                 "user_id": session.user_id,
                 "token": session.token,
                 "expires_at": session.expires_at,
-                "account": _public_account(customer),
+                "account": {
+                    **_public_account(customer),
+                    # 前端用 workspace_id 做业务数据隔离键（X-Workspace-ID）。
+                    "workspace_id": session.workspace_id,
+                },
             }
         except Exception as exc:
             handle_auth_error(exc)

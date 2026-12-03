@@ -1,7 +1,7 @@
-"""业务数据同步 HTTP 路由：系统设置 →「数据迁移」里的「业务数据同步」区块使用。
+"""业务数据同步 HTTP 路由：系统设置 →「数据迁移」里的「采集品与业务数据迁移」区块使用。
 
-与整机迁移的区别：这里只合并业务表（订单、对账、店铺指标等），
-逐行 upsert，导入后不需要重启；素材与凭证不随包走。
+与整机迁移的区别：这里逐行合并业务表与采集品记录，并还原图片素材，
+导入后不需要重启；账号密码等凭证不随包走。
 """
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from fastapi.responses import FileResponse
 
 from . import business_sync
 
-#: 业务数据包只含 JSONL，2GB 足够覆盖超大工作区；挡的是误选整机迁移包或素材。
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
+#: 采集品图片会随包迁移，体积可能到数 GB；这里挡的是误选整机迁移包。
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -59,7 +59,12 @@ def create_business_sync_router(
         if db_path is None:
             raise HTTPException(status_code=404, detail="当前环境没有本地数据库")
         try:
-            return business_sync.collect_sync_plan(db_path, date_from, date_to)
+            return business_sync.collect_sync_plan(
+                db_path,
+                date_from,
+                date_to,
+                getattr(_session, "workspace_id", None),
+            )
         except business_sync.SyncError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
@@ -72,7 +77,11 @@ def create_business_sync_router(
         _session: Any = Depends(require_session),
     ) -> dict[str, Any]:
         try:
-            job = jobs.start_export(date_from, date_to)
+            job = jobs.start_export(
+                date_from,
+                date_to,
+                getattr(_session, "workspace_id", None),
+            )
         except business_sync.SyncError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -119,7 +128,7 @@ def create_business_sync_router(
                     if written > MAX_UPLOAD_BYTES:
                         raise HTTPException(
                             status_code=413,
-                            detail="业务数据包超过 2GB 上限，请确认选的是 .mainpgsync 同步包",
+                            detail="业务数据包超过 8GB 上限，请缩小日期范围后分批导出",
                         )
                     dst.write(chunk)
         except HTTPException:
@@ -129,7 +138,9 @@ def create_business_sync_router(
             target.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"同步包保存失败：{exc}") from exc
         try:
-            job = jobs.start_import(target)
+            job = jobs.start_import(
+                target, getattr(_session, "workspace_id", None)
+            )
         except RuntimeError as exc:
             target.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail=str(exc)) from exc

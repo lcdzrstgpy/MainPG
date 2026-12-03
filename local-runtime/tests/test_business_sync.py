@@ -35,6 +35,25 @@ SCHEMA = [
     "CREATE TABLE profit_activity_settings ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT, save_root TEXT, note TEXT, "
     "updated_at TEXT)",
+    "CREATE TABLE product_processing_media_assets ("
+    "id TEXT PRIMARY KEY, workspace_id TEXT, managed_path TEXT, byte_size INTEGER, "
+    "created_at TEXT, updated_at TEXT)",
+    "CREATE TABLE product_processing_tasks ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT, status TEXT, "
+    "created_at TEXT, updated_at TEXT)",
+    "CREATE TABLE product_processing_task_items ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, product_draft_id INTEGER, "
+    "created_at TEXT, updated_at TEXT)",
+    "CREATE TABLE product_processing_drafts ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT, product_name TEXT, "
+    "handoff_id TEXT, handoff_idempotency_key TEXT, image_path TEXT, "
+    "created_at TEXT, updated_at TEXT)",
+    "CREATE TABLE product_processing_source_images ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, product_draft_id INTEGER, task_id INTEGER, "
+    "url TEXT, local_path TEXT, created_at TEXT)",
+    "CREATE TABLE product_processing_media_bindings ("
+    "id TEXT PRIMARY KEY, workspace_id TEXT, asset_id TEXT, product_draft_id INTEGER, "
+    "task_id INTEGER, task_item_id INTEGER, created_at TEXT, updated_at TEXT)",
 ]
 
 
@@ -173,29 +192,35 @@ def test_merge_keeps_newer_local_and_remaps_workspace(packages) -> None:
 
     conn = sqlite3.connect(str(dst_db))
     try:
-        rows = {
-            row[0]: row
-            for row in conn.execute(
+        rows = list(
+            conn.execute(
                 "SELECT id, workspace_id, amount, updated_at FROM order_profit_items"
             )
-        }
-        # 源端更新 → 覆盖，workspace 改为本机。
-        assert rows["item-shared"][1] == "ws-home"
-        assert rows["item-shared"][2] == pytest.approx(120.0)
-        # 本机独有行保留；源端独有行补进来。
-        assert "item-only-dst" in rows and "item-only-src" in rows
-        assert rows["item-only-src"][1] == "ws-home"
+        )
+        by_id = {row[0]: row for row in rows}
+        # 跨账号导入是复制：本机原有行保持不动，源端行以新主键补进来。
+        assert by_id["item-shared"][1] == "ws-home"
+        assert by_id["item-shared"][2] == pytest.approx(90.0)
+        copied = [row for row in rows if row[1] == "ws-home" and row[2] > 100]
+        assert len(copied) == 1 and copied[0][0] != "item-shared"
+        assert "item-only-src" not in by_id
+        assert any(row[1] == "ws-home" for row in rows if row[2] == 55.0)
         # 设置表按 workspace 命中，汇率更新。
         assert conn.execute(
             "SELECT exchange_rate FROM order_profit_settings WHERE workspace_id='ws-home'"
         ).fetchone()[0] == pytest.approx(7.1)
-        # 账号：办公机密码不覆盖本机密码，实例列也不动。
-        account = conn.execute(
-            "SELECT shop_name, password_enc, instance_tag FROM store_accounts WHERE id='acc-src'"
+        # 账号复制一份：办公机密码等凭证列不随包走，本机原账号不受影响。
+        copied_account = conn.execute(
+            "SELECT password_enc, instance_tag, workspace_id FROM store_accounts "
+            "WHERE shop_name='办公店'"
         ).fetchone()
-        assert account[0] == "办公店"
-        assert account[1] == "HOME-CIPHER"
-        assert account[2] == "tag-home"
+        assert copied_account is not None
+        assert not copied_account[0] and not copied_account[1]
+        assert copied_account[2] == "ws-home"
+        home_account = conn.execute(
+            "SELECT shop_name, password_enc FROM store_accounts WHERE id='acc-src'"
+        ).fetchone()
+        assert home_account[0] == "家里店" and home_account[1] == "HOME-CIPHER"
         # 无主键表按 (workspace, shop_name) 命中，不产生重复行。
         metrics = conn.execute(
             "SELECT COUNT(1), MAX(gmv) FROM store_metrics WHERE shop_name='办公店'"
@@ -373,3 +398,197 @@ def test_rejects_invalid_date_range(packages) -> None:
         business_sync.collect_sync_plan(dst_db, "2026-12-05", "2026-12-01")
     with pytest.raises(business_sync.SyncError):
         business_sync.collect_sync_plan(dst_db, "2026-12-01", None)
+
+
+def test_collected_product_assets_travel_with_package(packages, tmp_path: Path) -> None:
+    _archive, src_db, dst_db = packages
+    src_asset = src_db.parent / "product-processing-assets" / "output" / "a.jpg"
+    src_asset.parent.mkdir(parents=True, exist_ok=True)
+    src_asset.write_bytes(b"fake-jpeg-bytes")
+
+    src = sqlite3.connect(str(src_db))
+    src.execute(
+        "INSERT INTO product_processing_media_assets VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            "asset-1",
+            "ws-office",
+            str(src_asset),
+            len(b"fake-jpeg-bytes"),
+            "2026-12-01T00:00:00+00:00",
+            "2026-12-01T00:00:00+00:00",
+        ),
+    )
+    src.commit()
+    src.close()
+
+    plan = business_sync.collect_sync_plan(src_db)
+    assert plan["asset_files"] == 1
+
+    package = tmp_path / "with-assets.mainpgsync"
+    exported = business_sync.export_package(src_db, package)
+    assert exported["asset_files"] == 1
+    assert "assets/output/a.jpg" in _zip_names(package)
+
+    merged = business_sync.merge_package(package, dst_db)
+    assert merged["asset_files"] == 1
+    dst_asset = dst_db.parent / "product-processing-assets" / "output" / "a.jpg"
+    assert dst_asset.read_bytes() == b"fake-jpeg-bytes"
+    with sqlite3.connect(str(dst_db)) as conn:
+        managed = conn.execute(
+            "SELECT managed_path FROM product_processing_media_assets WHERE workspace_id = 'ws-home'"
+        ).fetchone()
+    assert managed and managed[0] == str(dst_asset)
+
+
+def test_plan_and_export_only_include_current_account(packages, tmp_path: Path) -> None:
+    """同机多账号时，导出只能带当前账号工作区的数据，不能串到别人。"""
+    _archive, src_db, _dst_db = packages
+    src = sqlite3.connect(str(src_db))
+    src.execute(
+        "INSERT INTO order_profit_items VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            "item-other-account",
+            "ws-other",
+            "SN-9",
+            9.0,
+            "2026-12-02T08:00:00+00:00",
+            "2026-12-02 09:00:00",
+        ),
+    )
+    src.commit()
+    src.close()
+
+    plan = business_sync.collect_sync_plan(src_db, workspace_id="ws-other")
+    rows = {item["table"]: item["rows"] for item in plan["tables"]}
+    assert rows["order_profit_items"] == 1
+    assert plan["workspace_id"] == "ws-other"
+
+    scoped = tmp_path / "scoped.mainpgsync"
+    business_sync.export_package(src_db, scoped, workspace_id="ws-office")
+    with zipfile.ZipFile(scoped) as payload:
+        items = [
+            json.loads(line)
+            for line in payload.read("data/order_profit_items.jsonl").decode("utf-8").splitlines()
+            if line.strip()
+        ]
+    assert {row["id"] for row in items} == {"item-shared", "item-only-src"}
+    assert all(row["workspace_id"] == "ws-office" for row in items)
+
+
+def test_import_remaps_rows_to_target_account(packages, tmp_path: Path) -> None:
+    """在另一台电脑用另一个账号导入时，所有行归到导入账号的工作区。"""
+    archive, _src_db, dst_db = packages
+    result = business_sync.merge_package(archive, dst_db, target_workspace_id="acct_home")
+    assert result["workspace_id"] == "acct_home"
+    with sqlite3.connect(str(dst_db)) as conn:
+        copied = list(
+            conn.execute(
+                "SELECT id, workspace_id, amount FROM order_profit_items "
+                "WHERE workspace_id = 'acct_home'"
+            )
+        )
+        original = conn.execute(
+            "SELECT workspace_id FROM order_profit_items WHERE id = 'item-shared'"
+        ).fetchone()
+        settings = {
+            row[0] for row in conn.execute("SELECT workspace_id FROM order_profit_settings")
+        }
+    # 复制到新账号：两行都进来了，但主键重新生成，旧账号原行不动。
+    assert len(copied) == 2
+    assert all(row[1] == "acct_home" for row in copied)
+    assert {row[0] for row in copied}.isdisjoint({"item-shared", "item-only-src"})
+    assert {round(row[2]) for row in copied} == {120, 55}
+    assert original[0] == "ws-home"
+    assert "acct_home" in settings
+
+
+def test_same_db_cross_account_import_copies_collected_products(tmp_path: Path) -> None:
+    """同一台电脑把旧账号数据导入新账号：复制一份并换新主键，旧账号保留。"""
+    db = tmp_path / "same" / "workbench.sqlite3"
+    conn = _make_db(db, "ws-old")
+    conn.execute(
+        "INSERT INTO product_processing_media_assets VALUES "
+        "('asset-1', 'ws-old', '', 100, '2026-11-01', '2026-11-01')"
+    )
+    conn.execute(
+        "INSERT INTO product_processing_tasks VALUES "
+        "(1, 'ws-old', 'done', '2026-11-01', '2026-11-01')"
+    )
+    conn.execute(
+        "INSERT INTO product_processing_drafts VALUES "
+        "(1, 'ws-old', '商品A', 'h-1', 'hk-1', '', '2026-11-01', '2026-11-01')"
+    )
+    conn.execute(
+        "INSERT INTO product_processing_task_items VALUES "
+        "(1, 1, 1, '2026-11-01', '2026-11-01')"
+    )
+    conn.execute(
+        "INSERT INTO product_processing_source_images VALUES "
+        "(1, 1, 1, 'https://img/1.jpg', '', '2026-11-01')"
+    )
+    conn.execute(
+        "INSERT INTO product_processing_media_bindings VALUES "
+        "('b-1', 'ws-old', 'asset-1', 1, 1, 1, '2026-11-01', '2026-11-01')"
+    )
+    conn.commit()
+    conn.close()
+
+    package = tmp_path / "collected.mainpgsync"
+    business_sync.export_package(db, package, workspace_id="ws-old")
+    result = business_sync.merge_package(package, db, target_workspace_id="acct-new")
+    assert result["inserted"] > 0
+
+    with sqlite3.connect(str(db)) as local:
+        local.row_factory = sqlite3.Row
+        drafts = list(local.execute("SELECT id, workspace_id, handoff_id FROM product_processing_drafts"))
+        old = [row for row in drafts if row["workspace_id"] == "ws-old"]
+        new = [row for row in drafts if row["workspace_id"] == "acct-new"]
+        assert len(old) == 1 and len(new) == 1
+        new_draft_id = new[0]["id"]
+        assert new_draft_id != old[0]["id"]
+        assert new[0]["handoff_id"] != "h-1"
+
+        item = local.execute(
+            "SELECT task_id, product_draft_id FROM product_processing_task_items "
+            "WHERE product_draft_id = ?",
+            (new_draft_id,),
+        ).fetchone()
+        assert item is not None and item["task_id"] != 1
+        source = local.execute(
+            "SELECT product_draft_id, task_id FROM product_processing_source_images "
+            "WHERE product_draft_id = ?",
+            (new_draft_id,),
+        ).fetchone()
+        assert source is not None and source["task_id"] == item["task_id"]
+        binding = local.execute(
+            "SELECT asset_id, product_draft_id, task_id FROM product_processing_media_bindings "
+            "WHERE workspace_id = 'acct-new'"
+        ).fetchone()
+        assert binding is not None
+        assert binding["asset_id"] != "asset-1"
+        assert binding["product_draft_id"] == new_draft_id
+        assert binding["task_id"] == item["task_id"]
+        assets = local.execute(
+            "SELECT COUNT(1) FROM product_processing_media_assets"
+        ).fetchone()[0]
+        assert assets == 2
+
+        counts_before = {
+            table: local.execute(f'SELECT COUNT(1) FROM "{table}"').fetchone()[0]
+            for table in (
+                "product_processing_drafts",
+                "product_processing_tasks",
+                "product_processing_task_items",
+                "product_processing_source_images",
+                "product_processing_media_assets",
+                "product_processing_media_bindings",
+            )
+        }
+    # 同一个包再导入一次：复用固定的新 id，不产生重复行。
+    business_sync.merge_package(package, db, target_workspace_id="acct-new")
+    with sqlite3.connect(str(db)) as local:
+        counts_after = {
+            table: local.execute(f'SELECT COUNT(1) FROM "{table}"').fetchone()[0]
+            for table in counts_before
+        }
+    assert counts_after == counts_before

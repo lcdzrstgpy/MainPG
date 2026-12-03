@@ -37,7 +37,7 @@ function jobPercent(job: BusinessSyncJob | null): number {
  * 业务数据同步：白天在办公电脑、晚上在家用电脑时的「合并」方案。
  *
  * 与上方整机迁移的区别：
- *  - 只带业务表（订单、对账、店铺指标、选品记录等），不带素材文件；
+ *  - 带采集品表（草稿、任务、选品候选等）与业务表，采集品图片素材随包一起走；
  *  - 逐行比较更新时间，只覆盖比目标机更旧的行，本机新采集的数据不会被冲掉；
  *  - 导入后立即生效，不需要重启工作台。
  */
@@ -141,9 +141,9 @@ export function BusinessSyncSection() {
       link.click();
       link.remove();
       showToast(
-        `业务数据包已开始下载（${formatBytes(finished.result?.bytes ?? 0)}，${
+        `采集品数据包已开始下载（${formatBytes(finished.result?.bytes ?? 0)}，${
           dateFrom && dateTo ? `范围 ${dateFrom} ~ ${dateTo}` : "全量"
-        }），请在两台电脑间传这个文件`,
+        }，含素材 ${finished.result?.asset_files ?? 0} 个），请在两台电脑间传这个文件`,
         "success",
       );
     } catch (error) {
@@ -202,10 +202,10 @@ export function BusinessSyncSection() {
       <div className="personal-card-title">
         <span className="iconfont icon-swap" aria-hidden="true" />
         <div>
-          <h2>业务数据同步（日常合并）</h2>
+          <h2>采集品与业务数据迁移</h2>
           <small>
-            白天在办公电脑采集、晚上回家继续看：按日期范围导出业务数据包，带到另一台电脑导入即可。
-            只合并订单、对账、店铺指标、选品记录等业务数据，逐行比较更新时间，
+            把办公电脑上采集的商品（草稿、处理任务、图片素材）连同订单、对账、店铺指标等业务数据
+            打成一个包，带到另一台电脑导入后即可继续处理。逐行比较更新时间，
             <b>不会覆盖本机更新的数据</b>，导入后立即生效、不用重启。
           </small>
         </div>
@@ -227,9 +227,9 @@ export function BusinessSyncSection() {
       {plan && (
         <p className="storage-hint">
           本次将同步 {plan.tables.filter((item) => item.available && item.rows > 0).length} 张表、
-          共 {plan.total_rows} 行业务记录。
-          为安全起见<b>不包含</b>账号密码、接口密钥与机器信息；素材图片也不在包内，
-          换新电脑要连素材一起搬时请用上方的「整机迁移」。
+          共 {plan.total_rows} 行记录，并打包采集品素材 {plan.asset_files} 个
+          （{formatBytes(plan.asset_bytes)}）。
+          账号密码、接口密钥与机器信息<b>不随包走</b>；导入后图片会自动还原到新电脑的素材目录。
         </p>
       )}
 
@@ -275,7 +275,7 @@ export function BusinessSyncSection() {
         {!rangeReady
           ? "按日期导出时，开始日期和结束日期都要填写，且开始日期不能晚于结束日期。"
           : dateFrom && dateTo
-            ? `只导出 ${dateFrom} ~ ${dateTo} 的业务数据（按下单/采集日期筛选）；汇率、店铺账号等配置表始终完整导出。`
+            ? `只导出 ${dateFrom} ~ ${dateTo} 采集/处理的业务数据及对应图片素材；汇率、店铺账号等配置表始终完整导出。`
             : "未选日期时导出全部历史数据；数据量较大时建议先选日期范围，包会小很多。"}
       </p>
 
@@ -305,7 +305,13 @@ export function BusinessSyncSection() {
           <p className="storage-hint">
             新增 {importResult.inserted ?? 0} 行、更新 {importResult.updated ?? 0} 行、
             跳过 {importResult.skipped ?? 0} 行
-            {importResult.conflict ? `、${importResult.conflict} 行因时间异常未覆盖` : ""}。
+            {importResult.conflict ? `、${importResult.conflict} 行因时间异常未覆盖` : ""}
+            {importResult.asset_files
+              ? `；还原采集品素材 ${importResult.asset_files} 个（${formatBytes(
+                  importResult.asset_bytes ?? 0,
+                )}）`
+              : ""}
+            。
           </p>
           {tableResults.some((item) => item.inserted > 0 || item.updated > 0) && (
             <ul className="storage-category-list">
