@@ -6,9 +6,12 @@ export type BusinessSyncTable = {
   note: string;
   key_columns: string[];
   time_column: string | null;
+  /** 按日期范围导出时使用的业务日期列；空表示配置表，始终完整导出。 */
+  date_column: string | null;
   excluded_columns: string[];
   rows: number;
   available: boolean;
+  filtered?: boolean;
 };
 
 export type BusinessSyncPlan = {
@@ -17,6 +20,8 @@ export type BusinessSyncPlan = {
   app_version: string;
   database: string;
   workspace_id: string;
+  date_from: string | null;
+  date_to: string | null;
   tables: BusinessSyncTable[];
   total_rows: number;
 };
@@ -65,12 +70,25 @@ export type BusinessSyncJob = {
     | null;
 };
 
-export function fetchBusinessSyncPlan(): Promise<BusinessSyncPlan> {
-  return httpJson<BusinessSyncPlan>("/api/business-sync/plan");
+function rangeQuery(dateFrom?: string, dateTo?: string): string {
+  const params = new URLSearchParams();
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  const query = params.toString();
+  return query ? `?${query}` : "";
 }
 
-export function startBusinessSyncExport(): Promise<BusinessSyncJob> {
-  return httpJson<BusinessSyncJob>("/api/business-sync/export", { method: "POST" });
+export function fetchBusinessSyncPlan(dateFrom?: string, dateTo?: string): Promise<BusinessSyncPlan> {
+  return httpJson<BusinessSyncPlan>(`/api/business-sync/plan${rangeQuery(dateFrom, dateTo)}`);
+}
+
+export function startBusinessSyncExport(
+  dateFrom?: string,
+  dateTo?: string,
+): Promise<BusinessSyncJob> {
+  return httpJson<BusinessSyncJob>(`/api/business-sync/export${rangeQuery(dateFrom, dateTo)}`, {
+    method: "POST",
+  });
 }
 
 export function fetchBusinessSyncJob(

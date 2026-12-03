@@ -17,7 +17,6 @@ manifest 记录格式版本、导出时间、源 workspace、每张表的列 / �
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import sqlite3
@@ -54,6 +53,9 @@ class TableSpec:
     key_columns: tuple[str, ...]
     #: 新旧判定的时间列；为空表示「存在即不覆盖」。
     time_column: str | None = None
+    #: 按日期范围导出时使用的业务日期列（如 order_time / stat_date）。
+    #: 为空表示配置类表，始终完整导出。
+    date_column: str | None = None
     #: 不随包导出 / 不写入的列（凭证、机器实例、自增主键等）。
     exclude_columns: tuple[str, ...] = ()
     #: lww=时间新者胜；claims=首见取小、末见取大；insert_only=只补缺不覆盖。
@@ -63,69 +65,114 @@ class TableSpec:
 
 TABLE_REGISTRY: dict[str, TableSpec] = {
     "order_profit_batches": TableSpec(
-        "order_profit_batches", ("id",), "updated_at", note="采集批次"
+        "order_profit_batches", ("id",), "updated_at", date_column="captured_at", note="采集批次"
     ),
     "order_profit_items": TableSpec(
-        "order_profit_items", ("id",), "updated_at", note="订单明细（含成本、头程、利润）"
+        "order_profit_items",
+        ("id",),
+        "updated_at",
+        date_column="order_time",
+        note="订单明细（含成本、头程、利润）",
     ),
     "order_settlements": TableSpec(
-        "order_settlements", ("id",), "updated_at", note="对账结算（按 PO）"
+        "order_settlements",
+        ("id",),
+        "updated_at",
+        date_column="arrive_time",
+        note="对账结算（按 PO）",
     ),
     "finance_entries": TableSpec(
-        "finance_entries", ("id",), "updated_at", note="财务流水"
+        "finance_entries", ("id",), "updated_at", date_column="entry_time", note="财务流水"
     ),
     "order_shop_claims": TableSpec(
         "order_shop_claims",
         ("parent_order_sn", "sub_order_sn", "sku_id", "shop_name"),
         None,
+        date_column="last_seen_at",
         mode="claims",
         note="店铺认领记录（首见/末见合并）",
     ),
     "order_profit_settings": TableSpec(
-        "order_profit_settings", ("workspace_id",), "updated_at", note="汇率/佣金/头程单价"
+        "order_profit_settings",
+        ("workspace_id",),
+        "updated_at",
+        note="汇率/佣金/头程单价（配置表，始终完整导出）",
     ),
     "store_accounts": TableSpec(
         "store_accounts",
         ("id",),
         "updated_at",
         exclude_columns=("password_enc", "instance_tag", "instance_pid"),
-        note="店铺账号（不含密码与实例信息）",
+        note="店铺账号（配置表，不含密码与实例信息）",
     ),
     "store_metrics": TableSpec(
-        "store_metrics", ("shop_name",), "updated_at", note="店铺看板指标"
+        "store_metrics",
+        ("shop_name",),
+        "updated_at",
+        date_column="captured_at",
+        note="店铺看板指标",
     ),
     "traffic_snapshots": TableSpec(
-        "traffic_snapshots", ("id",), "updated_at", note="流量快照"
+        "traffic_snapshots", ("id",), "updated_at", date_column="stat_date", note="流量快照"
     ),
     "sales_snapshots": TableSpec(
-        "sales_snapshots", ("id",), "updated_at", note="销量快照"
+        "sales_snapshots", ("id",), "updated_at", date_column="stat_date", note="销量快照"
     ),
     "daily_selection_runs": TableSpec(
-        "daily_selection_runs", ("run_id",), "updated_at", note="每日选品批次"
+        "daily_selection_runs",
+        ("run_id",),
+        "updated_at",
+        date_column="created_at",
+        note="每日选品批次",
     ),
     "daily_selection_candidates": TableSpec(
-        "daily_selection_candidates", ("run_id", "candidate_id"), "updated_at", note="选品候选"
+        "daily_selection_candidates",
+        ("run_id", "candidate_id"),
+        "updated_at",
+        date_column="created_at",
+        note="选品候选",
     ),
     "daily_selection_handoffs": TableSpec(
-        "daily_selection_handoffs", ("handoff_id",), "created_at", note="选品交接"
+        "daily_selection_handoffs",
+        ("handoff_id",),
+        "created_at",
+        date_column="created_at",
+        note="选品交接",
     ),
     "plugin_onebound_capture_batches": TableSpec(
-        "plugin_onebound_capture_batches", ("batch_id",), "updated_at", note="OneBound 采集批次"
+        "plugin_onebound_capture_batches",
+        ("batch_id",),
+        "updated_at",
+        date_column="created_at",
+        note="OneBound 采集批次",
     ),
     "plugin_onebound_capture_items": TableSpec(
-        "plugin_onebound_capture_items", ("batch_id", "offer_id"), "updated_at", note="OneBound 采集明细"
+        "plugin_onebound_capture_items",
+        ("batch_id", "offer_id"),
+        "updated_at",
+        date_column="created_at",
+        note="OneBound 采集明细",
     ),
     "product_sourcing_sources": TableSpec(
-        "product_sourcing_sources", ("id",), "updated_at", note="货源关联"
+        "product_sourcing_sources",
+        ("id",),
+        "updated_at",
+        date_column="created_at",
+        note="货源关联",
     ),
     "product_declared_prices": TableSpec(
-        "product_declared_prices", ("id",), "updated_at", note="申报价"
+        "product_declared_prices",
+        ("id",),
+        "updated_at",
+        date_column="created_at",
+        note="申报价",
     ),
     "profit_activity_records": TableSpec(
         "profit_activity_records",
         ("site_code", "skc"),
         "updated_at",
         exclude_columns=("id",),
+        date_column="created_at",
         note="利润活动档案（按站点+SKC 命中）",
     ),
     "profit_activity_settings": TableSpec(
@@ -216,6 +263,25 @@ def _is_future(epoch: float | None) -> bool:
     return epoch is not None and epoch > (time.time() + 86400)
 
 
+def _normalize_date_range(date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
+    """校验 YYYY-MM-DD 日期范围；两端都为空表示全量。"""
+    def parse(value: str | None) -> str | None:
+        text = (value or "").strip()
+        if not text:
+            return None
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+        except ValueError as exc:
+            raise SyncError(f"日期格式应为 YYYY-MM-DD：{text}") from exc
+
+    start, end = parse(date_from), parse(date_to)
+    if (start and not end) or (end and not start):
+        raise SyncError("按日期导出时，开始日期和结束日期都要填写")
+    if start and end and start > end:
+        raise SyncError("开始日期不能晚于结束日期")
+    return start, end
+
+
 def _zip_member_allowed(name: str, tables: Iterable[str]) -> bool:
     if name == "manifest.json":
         return True
@@ -241,11 +307,31 @@ def _conditions(columns: Iterable[str]) -> str:
     return " AND ".join('"' + column + '" = ?' for column in columns)
 
 
+def _date_filter(
+    spec: TableSpec, columns: Iterable[str], date_from: str | None, date_to: str | None
+) -> tuple[str, list[Any]]:
+    """生成按业务日期过滤的 WHERE 子句；配置类表或未选范围时返回空。"""
+    if not (spec.date_column and date_from and date_to and spec.date_column in set(columns)):
+        return "", []
+    # 时间列混有 "YYYY-MM-DD HH:MM:SS" 与 ISO "T" 两种格式，截日期前缀比较最稳。
+    return (
+        f' WHERE substr("{spec.date_column}", 1, 10) BETWEEN ? AND ?',
+        [date_from, date_to],
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 清单 / 导出
 # --------------------------------------------------------------------------- #
-def collect_sync_plan(db_path: Path) -> dict[str, Any]:
-    """界面用的同步清单：包含哪些表、各多少行、哪些列不随包走。"""
+def collect_sync_plan(
+    db_path: Path, date_from: str | None = None, date_to: str | None = None
+) -> dict[str, Any]:
+    """界面用的同步清单：包含哪些表、各多少行、哪些列不随包走。
+
+    传入日期范围时，行数统计与导出一样按各表的业务日期列过滤，
+    方便用户在导出前就知道这一包会有多大。
+    """
+    date_from, date_to = _normalize_date_range(date_from, date_to)
     tables: list[dict[str, Any]] = []
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -256,14 +342,20 @@ def collect_sync_plan(db_path: Path) -> dict[str, Any]:
                 "note": spec.note,
                 "key_columns": list(spec.key_columns),
                 "time_column": spec.time_column,
+                "date_column": spec.date_column,
                 "excluded_columns": list(spec.exclude_columns),
                 "rows": 0,
                 "available": spec.name in existing,
             }
             if spec.name in existing:
                 try:
+                    columns = _table_columns(conn, spec.name)
+                    where_sql, params = _date_filter(spec, columns, date_from, date_to)
+                    entry["filtered"] = bool(where_sql)
                     entry["rows"] = int(
-                        conn.execute(f'SELECT COUNT(1) FROM "{spec.name}"').fetchone()[0]
+                        conn.execute(
+                            f'SELECT COUNT(1) FROM "{spec.name}"{where_sql}', params
+                        ).fetchone()[0]
                     )
                 except sqlite3.Error:
                     entry["rows"] = 0
@@ -277,16 +369,29 @@ def collect_sync_plan(db_path: Path) -> dict[str, Any]:
         "app_version": _app_version(),
         "database": str(db_path),
         "workspace_id": workspace,
+        "date_from": date_from,
+        "date_to": date_to,
         "tables": tables,
         "total_rows": sum(item["rows"] for item in tables),
     }
 
 
 def export_package(
-    db_path: Path, out_path: Path, *, on_progress: Progress | None = None
+    db_path: Path,
+    out_path: Path,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    on_progress: Progress | None = None,
 ) -> dict[str, Any]:
-    """把注册表内的业务表打成 ``.mainpgsync``，不含素材与凭证。"""
+    """把注册表内的业务表打成 ``.mainpgsync``，不含素材与凭证。
+
+    ``date_from`` / ``date_to``（YYYY-MM-DD，含首尾）给定时，只导出各表业务日期
+    落在范围内（含首尾）的行；汇率、店铺账号这类配置表始终完整导出。
+    数据按表流式写入 zip，避免整表先读进内存。
+    """
     report = on_progress or (lambda *_: None)
+    date_from, date_to = _normalize_date_range(date_from, date_to)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
 
@@ -307,17 +412,22 @@ def export_package(
                         for column in _table_columns(conn, spec.name)
                         if column not in spec.exclude_columns
                     ]
-                    buffer = io.BytesIO()
-                    written = 0
+                    where_sql, params = _date_filter(spec, columns, date_from, date_to)
                     column_sql = _quoted(columns)
-                    for row in conn.execute(f'SELECT {column_sql} FROM "{spec.name}"'):
-                        buffer.write(
-                            json.dumps(dict(row), ensure_ascii=False, default=str).encode("utf-8")
-                        )
-                        buffer.write(b"\n")
-                        written += 1
-                    payload = buffer.getvalue()
-                    archive.writestr(f"data/{spec.name}.jsonl", payload)
+                    digest = hashlib.sha256()
+                    written = 0
+                    total_bytes = 0
+                    with archive.open(f"data/{spec.name}.jsonl", "w") as member:
+                        for row in conn.execute(
+                            f'SELECT {column_sql} FROM "{spec.name}"{where_sql}', params
+                        ):
+                            chunk = (
+                                json.dumps(dict(row), ensure_ascii=False, default=str) + "\n"
+                            ).encode("utf-8")
+                            digest.update(chunk)
+                            member.write(chunk)
+                            total_bytes += len(chunk)
+                            written += 1
                     entries.append(
                         {
                             "table": spec.name,
@@ -326,10 +436,12 @@ def export_package(
                             "columns": columns,
                             "key_columns": list(spec.key_columns),
                             "time_column": spec.time_column,
+                            "date_column": spec.date_column,
+                            "filtered": bool(where_sql),
                             "mode": spec.mode,
                             "rows": written,
-                            "bytes": len(payload),
-                            "sha256": hashlib.sha256(payload).hexdigest(),
+                            "bytes": total_bytes,
+                            "sha256": digest.hexdigest(),
                         }
                     )
                     report(f"导出 {spec.name}", index, len(specs) + 1)
@@ -339,6 +451,8 @@ def export_package(
                     "app_version": _app_version(),
                     "exported_at": _now(),
                     "workspace_id": workspace,
+                    "date_from": date_from,
+                    "date_to": date_to,
                     "tables": entries,
                     "total_rows": sum(entry["rows"] for entry in entries),
                 }
@@ -629,12 +743,17 @@ class SyncJobs:
             job["message"] = message
             job["result"] = result
 
-    def start_export(self) -> dict[str, Any]:
+    def start_export(
+        self, date_from: str | None = None, date_to: str | None = None
+    ) -> dict[str, Any]:
         if self.db_path is None:
             raise RuntimeError("当前环境没有可导出的本地数据库")
+        date_from, date_to = _normalize_date_range(date_from, date_to)
         job = self._new("export")
         export_dir = self.data_dir / EXPORT_DIR_NAME
-        out_path = export_dir / f"MainPG-business-sync-{time.strftime('%Y%m%d-%H%M%S')}{ARCHIVE_SUFFIX}"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        scope = f"{date_from}_{date_to}-" if date_from and date_to else ""
+        out_path = export_dir / f"MainPG-business-sync-{scope}{stamp}{ARCHIVE_SUFFIX}"
 
         def run() -> None:
             try:
@@ -642,7 +761,11 @@ class SyncJobs:
                 for stale in export_dir.glob(f"*{ARCHIVE_SUFFIX}"):
                     stale.unlink(missing_ok=True)
                 result = export_package(
-                    self.db_path, out_path, on_progress=self._progress(job)
+                    self.db_path,
+                    out_path,
+                    date_from=date_from,
+                    date_to=date_to,
+                    on_progress=self._progress(job),
                 )
                 self._finish(job, "done", "", result)
             except Exception as exc:  # noqa: BLE001 - 失败要落回 job

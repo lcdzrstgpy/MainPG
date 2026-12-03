@@ -49,29 +49,45 @@ export function BusinessSyncSection() {
   const [exportJob, setExportJob] = useState<BusinessSyncJob | null>(null);
   const [importJob, setImportJob] = useState<BusinessSyncJob | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
   const busyRef = useRef(false);
   const cancelledRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const refreshPlan = useCallback(async () => {
-    setPlanError("");
-    setLoading(true);
-    try {
-      setPlan(await fetchBusinessSyncPlan());
-    } catch (error) {
-      setPlanError(error instanceof Error ? error.message : "读取同步清单失败");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const rangeReady =
+    (!dateFrom && !dateTo) || Boolean(dateFrom && dateTo && dateFrom <= dateTo);
 
+  // 日期变化后自动重新统计（防抖 300ms），让用户导出前就看到包会多大。
   useEffect(() => {
     cancelledRef.current = false;
-    void refreshPlan();
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setPlanError("");
+      setLoading(true);
+      fetchBusinessSyncPlan(dateFrom || undefined, dateTo || undefined)
+        .then((data) => {
+          if (alive) setPlan(data);
+        })
+        .catch((error) => {
+          if (alive) setPlanError(error instanceof Error ? error.message : "读取同步清单失败");
+        })
+        .finally(() => {
+          if (alive) setLoading(false);
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [dateFrom, dateTo, refreshKey]);
+
+  useEffect(() => {
     return () => {
       cancelledRef.current = true;
     };
-  }, [refreshPlan]);
+  }, []);
 
   const pollJob = useCallback(
     async (
@@ -104,7 +120,10 @@ export function BusinessSyncSection() {
     setBusy(true);
     setExportJob(null);
     try {
-      const started = await startBusinessSyncExport();
+      const started = await startBusinessSyncExport(
+        dateFrom || undefined,
+        dateTo || undefined,
+      );
       setExportJob(started);
       const finished = await pollJob("export", started.job_id, setExportJob);
       if (!finished) {
@@ -122,7 +141,9 @@ export function BusinessSyncSection() {
       link.click();
       link.remove();
       showToast(
-        `业务数据包已开始下载（${formatBytes(finished.result?.bytes ?? 0)}），请在两台电脑间传这个文件`,
+        `业务数据包已开始下载（${formatBytes(finished.result?.bytes ?? 0)}，${
+          dateFrom && dateTo ? `范围 ${dateFrom} ~ ${dateTo}` : "全量"
+        }），请在两台电脑间传这个文件`,
         "success",
       );
     } catch (error) {
@@ -130,7 +151,7 @@ export function BusinessSyncSection() {
     } finally {
       busyRef.current = false;
       setBusy(false);
-      void refreshPlan();
+      setRefreshKey((key) => key + 1);
     }
   };
 
@@ -163,7 +184,7 @@ export function BusinessSyncSection() {
     } finally {
       busyRef.current = false;
       setBusy(false);
-      void refreshPlan();
+      setRefreshKey((key) => key + 1);
     }
   };
 
@@ -174,6 +195,7 @@ export function BusinessSyncSection() {
   const tableResults = Array.isArray(importResult?.tables)
     ? (importResult?.tables as BusinessSyncTableResult[])
     : [];
+  const noteByTable = new Map((plan?.tables ?? []).map((item) => [item.table, item.note]));
 
   return (
     <article className="personal-card storage-card">
@@ -182,12 +204,12 @@ export function BusinessSyncSection() {
         <div>
           <h2>业务数据同步（日常合并）</h2>
           <small>
-            白天在办公电脑采集、晚上回家继续看：导出业务数据包带到另一台电脑导入即可。
+            白天在办公电脑采集、晚上回家继续看：按日期范围导出业务数据包，带到另一台电脑导入即可。
             只合并订单、对账、店铺指标、选品记录等业务数据，逐行比较更新时间，
             <b>不会覆盖本机更新的数据</b>，导入后立即生效、不用重启。
           </small>
         </div>
-        <button type="button" onClick={() => void refreshPlan()} disabled={busy || loading}>
+        <button type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={busy || loading}>
           {loading ? "读取中…" : "重新读取"}
         </button>
       </div>
@@ -211,6 +233,52 @@ export function BusinessSyncSection() {
         </p>
       )}
 
+      <div className="sync-range">
+        <label className="sync-range-field">
+          <span>开始日期</span>
+          <input
+            type="date"
+            value={dateFrom}
+            max={dateTo || undefined}
+            onChange={(event) => setDateFrom(event.target.value)}
+            disabled={busy}
+          />
+        </label>
+        <span className="sync-range-sep">至</span>
+        <label className="sync-range-field">
+          <span>结束日期</span>
+          <input
+            type="date"
+            value={dateTo}
+            min={dateFrom || undefined}
+            onChange={(event) => setDateTo(event.target.value)}
+            disabled={busy}
+          />
+        </label>
+        <button
+          type="button"
+          className="sync-range-clear"
+          onClick={() => {
+            setDateFrom("");
+            setDateTo("");
+          }}
+          disabled={busy || (!dateFrom && !dateTo)}
+        >
+          清除日期（全量）
+        </button>
+      </div>
+
+      <p
+        className={`sync-range-hint${rangeReady ? "" : " storage-hint-error"}`}
+        role={rangeReady ? "status" : "alert"}
+      >
+        {!rangeReady
+          ? "按日期导出时，开始日期和结束日期都要填写，且开始日期不能晚于结束日期。"
+          : dateFrom && dateTo
+            ? `只导出 ${dateFrom} ~ ${dateTo} 的业务数据（按下单/采集日期筛选）；汇率、店铺账号等配置表始终完整导出。`
+            : "未选日期时导出全部历史数据；数据量较大时建议先选日期范围，包会小很多。"}
+      </p>
+
       {runningJob && (
         <p className="storage-hint" role="status">
           {runningJob.kind === "export" ? "正在打包" : "正在合并"}：{runningJob.phase}
@@ -232,11 +300,14 @@ export function BusinessSyncSection() {
       )}
 
       {importResult && (
-        <div className="storage-hint" role="status">
-          上次合并：新增 {importResult.inserted ?? 0} 行、更新 {importResult.updated ?? 0} 行、
-          跳过 {importResult.skipped ?? 0} 行
-          {importResult.conflict ? `、${importResult.conflict} 行因时间异常未覆盖` : ""}。
-          {tableResults.length > 0 && (
+        <div className="storage-group" role="status">
+          <p className="storage-group-title">上次合并结果</p>
+          <p className="storage-hint">
+            新增 {importResult.inserted ?? 0} 行、更新 {importResult.updated ?? 0} 行、
+            跳过 {importResult.skipped ?? 0} 行
+            {importResult.conflict ? `、${importResult.conflict} 行因时间异常未覆盖` : ""}。
+          </p>
+          {tableResults.some((item) => item.inserted > 0 || item.updated > 0) && (
             <ul className="storage-category-list">
               {tableResults
                 .filter((item) => item.inserted > 0 || item.updated > 0)
@@ -244,7 +315,9 @@ export function BusinessSyncSection() {
                   <li key={item.table} className="storage-category">
                     <label>
                       <span className="storage-category-body">
-                        <span className="storage-category-label">{item.table}</span>
+                        <span className="storage-category-label">
+                          {noteByTable.get(item.table) ?? item.table}
+                        </span>
                         <span className="storage-category-hint">
                           新增 {item.inserted} · 更新 {item.updated} · 跳过 {item.skipped}
                         </span>
@@ -258,7 +331,11 @@ export function BusinessSyncSection() {
       )}
 
       <div className="storage-actions">
-        <button type="button" onClick={() => void runExport()} disabled={busy || loading || !plan}>
+        <button
+          type="button"
+          onClick={() => void runExport()}
+          disabled={busy || loading || !plan || !rangeReady}
+        >
           {exportJob?.state === "running" ? "正在打包…" : "导出业务数据包"}
         </button>
         <button

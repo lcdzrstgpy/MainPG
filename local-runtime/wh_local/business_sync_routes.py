@@ -51,18 +51,30 @@ def create_business_sync_router(
         return session
 
     @router.get("/plan")
-    def sync_plan(_session: Any = Depends(require_session)) -> dict[str, Any]:
+    def sync_plan(
+        date_from: str | None = None,
+        date_to: str | None = None,
+        _session: Any = Depends(require_session),
+    ) -> dict[str, Any]:
         if db_path is None:
             raise HTTPException(status_code=404, detail="当前环境没有本地数据库")
         try:
-            return business_sync.collect_sync_plan(db_path)
+            return business_sync.collect_sync_plan(db_path, date_from, date_to)
+        except business_sync.SyncError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"读取同步清单失败：{exc}") from exc
 
     @router.post("/export")
-    def start_export(_session: Any = Depends(require_session)) -> dict[str, Any]:
+    def start_export(
+        date_from: str | None = None,
+        date_to: str | None = None,
+        _session: Any = Depends(require_session),
+    ) -> dict[str, Any]:
         try:
-            job = jobs.start_export()
+            job = jobs.start_export(date_from, date_to)
+        except business_sync.SyncError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return _public_job(job)

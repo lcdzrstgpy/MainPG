@@ -3795,6 +3795,85 @@
   border-radius: 999px;
 }
 
+/* ---- 业务数据同步：日期范围条，沿用胶囊控件与存储卡片的边框/底色 ---- */
+.sync-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--theme-module-border, #dbe5ef);
+  border-radius: 999px;
+  background: var(--theme-module-surface, #fff);
+}
+
+.sync-range-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--theme-text-secondary, #718096);
+}
+
+.sync-range-field input[type="date"] {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--theme-module-border, #dbe5ef);
+  border-radius: 999px;
+  background: var(--theme-module-surface, #fff);
+  color: var(--theme-text-strong, #1f2937);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.sync-range-field input[type="date"]:focus {
+  outline: none;
+  border-color: var(--theme-module-primary-strong, #2563eb);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.sync-range-field input[type="date"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sync-range-sep {
+  font-size: 12.5px;
+  color: var(--theme-text-secondary, #718096);
+}
+
+.sync-range-clear {
+  margin-left: auto;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  color: var(--theme-text-secondary, #718096);
+  cursor: pointer;
+}
+
+.sync-range-clear:not(:disabled):hover {
+  color: var(--theme-module-primary-strong, #2563eb);
+  background: color-mix(in srgb, var(--theme-module-primary-strong, #2563eb) 7%, transparent);
+}
+
+.sync-range-clear:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sync-range-hint {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--theme-text-secondary, #718096);
+}
+
+.sync-range-hint.storage-hint-error {
+  color: #d14343;
+}
+
 /* 胶囊 select 的原生箭头会被圆角端点挤住：改成自绘 chevron。
    background-color 仍由各控件原有规则提供，这里只补箭头图层。 */
 .usage-filters select,

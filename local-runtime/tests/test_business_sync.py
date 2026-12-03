@@ -19,14 +19,15 @@ from wh_local import business_sync
 SCHEMA = [
     "CREATE TABLE workspaces (workspace_id TEXT PRIMARY KEY, name TEXT, created_at TEXT)",
     "CREATE TABLE order_profit_items ("
-    "id TEXT PRIMARY KEY, workspace_id TEXT, order_sn TEXT, amount REAL, updated_at TEXT)",
+    "id TEXT PRIMARY KEY, workspace_id TEXT, order_sn TEXT, amount REAL, updated_at TEXT, "
+    "order_time TEXT)",
     "CREATE TABLE order_profit_settings ("
     "workspace_id TEXT PRIMARY KEY, exchange_rate REAL, updated_at TEXT)",
     "CREATE TABLE store_accounts ("
     "id TEXT PRIMARY KEY, workspace_id TEXT, shop_name TEXT, password_enc TEXT, "
     "instance_tag TEXT, updated_at TEXT)",
     "CREATE TABLE store_metrics ("
-    "workspace_id TEXT, shop_name TEXT, gmv REAL, updated_at TEXT)",
+    "workspace_id TEXT, shop_name TEXT, gmv REAL, updated_at TEXT, captured_at TEXT)",
     "CREATE TABLE order_shop_claims ("
     "workspace_id TEXT, parent_order_sn TEXT, sub_order_sn TEXT, sku_id TEXT, shop_name TEXT, "
     "first_seen_at TEXT, last_seen_at TEXT, "
@@ -74,10 +75,10 @@ def packages(tmp_path: Path):
     dst = _make_db(dst_db, "ws-home")
     try:
         src.executemany(
-            "INSERT INTO order_profit_items VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO order_profit_items VALUES (?, ?, ?, ?, ?, ?)",
             [
-                ("item-shared", "ws-office", "SN-1", 120.0, "2026-12-01T08:00:00+00:00"),
-                ("item-only-src", "ws-office", "SN-2", 55.0, "2026-12-01T08:00:00+00:00"),
+                ("item-shared", "ws-office", "SN-1", 120.0, "2026-12-01T08:00:00+00:00", "2026-12-01 09:00:00"),
+                ("item-only-src", "ws-office", "SN-2", 55.0, "2026-12-01T08:00:00+00:00", "2026-11-20 09:00:00"),
             ],
         )
         src.execute(
@@ -89,8 +90,8 @@ def packages(tmp_path: Path):
             ("acc-src", "ws-office", "办公店", "DPAPI-CIPHER", "tag-office", "2026-12-01T08:00:00+00:00"),
         )
         src.execute(
-            "INSERT INTO store_metrics VALUES (?, ?, ?, ?)",
-            ("ws-office", "办公店", 100.0, "2026-12-02T08:00:00+00:00"),
+            "INSERT INTO store_metrics VALUES (?, ?, ?, ?, ?)",
+            ("ws-office", "办公店", 100.0, "2026-12-02T08:00:00+00:00", "2026-12-02 09:00:00"),
         )
         src.execute(
             "INSERT INTO order_shop_claims VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -101,10 +102,10 @@ def packages(tmp_path: Path):
             ("ws-office", "D:/office", "办公机备注", "2026-12-01T08:00:00+00:00"),
         )
         dst.executemany(
-            "INSERT INTO order_profit_items VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO order_profit_items VALUES (?, ?, ?, ?, ?, ?)",
             [
-                ("item-shared", "ws-home", "SN-1", 90.0, "2026-11-01T08:00:00+00:00"),
-                ("item-only-dst", "ws-home", "SN-9", 10.0, "2026-12-01T08:00:00+00:00"),
+                ("item-shared", "ws-home", "SN-1", 90.0, "2026-11-01T08:00:00+00:00", "2026-12-01 09:00:00"),
+                ("item-only-dst", "ws-home", "SN-9", 10.0, "2026-12-01T08:00:00+00:00", "2026-12-01 10:00:00"),
             ],
         )
         dst.execute(
@@ -116,8 +117,8 @@ def packages(tmp_path: Path):
             ("acc-src", "ws-home", "家里店", "HOME-CIPHER", "tag-home", "2026-11-01T08:00:00+00:00"),
         )
         dst.execute(
-            "INSERT INTO store_metrics VALUES (?, ?, ?, ?)",
-            ("ws-home", "办公店", 90.0, "2026-12-01T08:00:00+00:00"),
+            "INSERT INTO store_metrics VALUES (?, ?, ?, ?, ?)",
+            ("ws-home", "办公店", 90.0, "2026-12-01T08:00:00+00:00", "2026-12-01 09:00:00"),
         )
         dst.execute(
             "INSERT INTO order_shop_claims VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -322,3 +323,53 @@ def test_zip_slip_entries_are_ignored(packages, tmp_path: Path) -> None:
     result = business_sync.merge_package(evil, dst_db)
     assert all(item.get("table") != "evil" for item in result["tables"])
     assert not (tmp_path / "evil.jsonl").exists()
+
+
+def test_export_filters_by_date_range(packages, tmp_path: Path) -> None:
+    _archive, src_db, _dst_db = packages
+    ranged = tmp_path / "ranged.mainpgsync"
+    business_sync.export_package(
+        src_db, ranged, date_from="2026-12-01", date_to="2026-12-01"
+    )
+    with zipfile.ZipFile(ranged) as payload:
+        manifest = json.loads(payload.read("manifest.json"))
+        items = [
+            json.loads(line)
+            for line in payload.read("data/order_profit_items.jsonl").decode("utf-8").splitlines()
+            if line.strip()
+        ]
+        settings = [
+            json.loads(line)
+            for line in payload.read("data/order_profit_settings.jsonl").decode("utf-8").splitlines()
+            if line.strip()
+        ]
+        claims = [
+            json.loads(line)
+            for line in payload.read("data/order_shop_claims.jsonl").decode("utf-8").splitlines()
+            if line.strip()
+        ]
+
+    assert manifest["date_from"] == "2026-12-01"
+    assert manifest["date_to"] == "2026-12-01"
+    # 订单按下单日期过滤：11-20 的那条不进包。
+    assert [row["id"] for row in items] == ["item-shared"]
+    # 配置表始终完整导出，否则合并后汇率/账号会缺失。
+    assert len(settings) == 1
+    # 认领记录按 last_seen_at 过滤：12-03 不在 12-01 范围内。
+    assert claims == []
+
+    plan = business_sync.collect_sync_plan(src_db, "2026-12-01", "2026-12-01")
+    item_entry = next(item for item in plan["tables"] if item["table"] == "order_profit_items")
+    assert item_entry["rows"] == 1
+    assert item_entry["filtered"] is True
+    assert plan["date_from"] == "2026-12-01"
+
+
+def test_rejects_invalid_date_range(packages) -> None:
+    _archive, _src_db, dst_db = packages
+    with pytest.raises(business_sync.SyncError):
+        business_sync.collect_sync_plan(dst_db, "2026-13-01", "2026-12-02")
+    with pytest.raises(business_sync.SyncError):
+        business_sync.collect_sync_plan(dst_db, "2026-12-05", "2026-12-01")
+    with pytest.raises(business_sync.SyncError):
+        business_sync.collect_sync_plan(dst_db, "2026-12-01", None)
