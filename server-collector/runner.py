@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import threading
@@ -24,6 +25,9 @@ from settlement import (
     BILL_URL,
     FINANCE_URLS,
     export_settle_report,
+    collection_range,
+    load_templates,
+    BEIJING,
     parse_fund_detail_with_entries,
     seller_login_url,
     summarize,
@@ -371,7 +375,8 @@ class CollectorRunner:
         profile.mkdir(parents=True, exist_ok=True)
         options: dict[str, Any] = {
             "user_data_dir": str(profile),
-            "headless": bool(self._temu_workflow),
+            # 一定开有头模式：登录验证码、授权页要靠 noVNC 实时画面人工处理，无头会看到黑屏。
+            "headless": os.environ.get("WH_HEADLESS", "0").strip() == "1",
             "viewport": {"width": 1440, "height": 900},
             "args": [
                 "--no-sandbox",
@@ -1015,6 +1020,7 @@ class CollectorRunner:
     # ---------- 订单采集 ----------
 
     def capture_worker(self, job: Job) -> dict[str, Any]:
+        date_range = getattr(job, "_collection_range", None) or collection_range(self._store)
         workflow_session = getattr(job, "_workflow_session", None)
         owns_context = workflow_session is None
         playwright = self._launch() if owns_context else None
@@ -1110,6 +1116,34 @@ class CollectorRunner:
                 )
                 matched = self._merge_details(collected, details)
 
+            # 平台列表未确认日期控件契约；按详情中的下单时间过滤，不把未知日期算进范围。
+            unknown_dates = 0
+            ranged = []
+            observed = []
+            begin = datetime.fromisoformat(date_range["requested_start_at"])
+            end = datetime.fromisoformat(date_range["requested_end_at"])
+            for row in collected:
+                raw = str(row.get("order_time") or "").strip().replace("/", "-")
+                try:
+                    placed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    placed = placed.replace(tzinfo=BEIJING) if placed.tzinfo is None else placed.astimezone(BEIJING)
+                except ValueError:
+                    unknown_dates += 1
+                    continue
+                if begin <= placed <= end:
+                    ranged.append(row)
+                    observed.append(placed)
+            collected = ranged
+            selected_parents = {str(row.get("parent_order_sn") or "") for row in collected}
+            details = {po: detail for po, detail in details.items() if po in selected_parents}
+            range_info = {**date_range,
+                          "actual_start": min(observed).date().isoformat() if observed else None,
+                          "actual_end": max(observed).date().isoformat() if observed else None,
+                          "actual_start_at": min(observed).isoformat() if observed else None,
+                          "actual_end_at": max(observed).isoformat() if observed else None,
+                          "range_filter": "local_order_time", "unknown_date_count": unknown_dates,
+                          "coverage_complete": False,
+                          "coverage_note": "平台列表日期筛选未验证，仅过滤已遍历订单；默认列表范围或页数上限可能导致缺单"}
             job.step = "汇总订单"
             job.progress = 92
             summary = page.evaluate(
@@ -1120,8 +1154,11 @@ class CollectorRunner:
                 collected,
             )
             self._shot(page, job.account_id)
-            pending = sum(1 for po in parents if po not in details)
+            pending = sum(1 for po in selected_parents if po and po not in details)
             notes = []
+            notes.append("已按下单时间过滤请求范围；平台列表日期筛选未验证，不能保证完整覆盖")
+            if unknown_dates:
+                notes.append(f"日期未知已排除 {unknown_dates} 条")
             if pending:
                 notes.append(f"详情待补齐 {pending} 单（下轮继续）")
             if truncated_tabs:
@@ -1133,6 +1170,7 @@ class CollectorRunner:
                 "ok": True,
                 "message": message,
                 "pages": pages_done,
+                **range_info,
                 "items": collected,
                 "details": details,
                 "pending_details": pending,
@@ -1911,7 +1949,8 @@ class CollectorRunner:
     def settlement_worker(self, job: Job) -> dict[str, Any]:
         """在对账中心「导出历史」里下载财务明细，解析 PO 级结算与违规扣款。"""
         options = getattr(job, "_settlement", None) or {}
-        days = max(1, int(options.get("days") or 30))
+        date_range = getattr(job, "_collection_range", None) or collection_range(self._store)
+        range_info = dict(date_range)
         workflow_session = options.get("workflow_session")
         owns_context = workflow_session is None
         playwright = self._launch() if owns_context else None
@@ -1988,6 +2027,9 @@ class CollectorRunner:
                 on_step=lambda text: setattr(job, "step", text),
                 on_page=lambda url: source.update(url=url),
                 gate=self._settle_gate,
+                date_range=date_range,
+                templates=load_templates(self._store, job.account_id),
+                range_info=range_info,
             )
 
             job.step = "解析结算明细"
@@ -1998,7 +2040,7 @@ class CollectorRunner:
             settlement = {
                 "ok": True,
                 "file": file_name,
-                "days": days,
+                **range_info,
                 "fetched_at": _now(),
                 "source_url": source["url"],
                 **totals,
@@ -2034,6 +2076,7 @@ class CollectorRunner:
         """
         from ads import collect_ads
 
+        job._collection_range = collection_range(self._store)
         on_done = getattr(job, "_workflow_on_done", None)
         stages: list[dict[str, Any]] = []
 
@@ -2073,7 +2116,7 @@ class CollectorRunner:
                         "stages": stages, "message": message}
 
             job.step = "对账中心采集"
-            job._settlement = {"days": 90, "workflow_session": job._workflow_session}  # type: ignore[attr-defined]
+            job._settlement = {"workflow_session": job._workflow_session}  # type: ignore[attr-defined]
             settlement = persist(self.settlement_worker(job))
             if not settlement.get("ok"):
                 return stop("settlement", settlement, partial=True)

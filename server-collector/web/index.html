@@ -69,6 +69,13 @@
   .nav-item.on { background: var(--primary-weak); color: var(--primary); font-weight: 600; }
   .nav-item .ic { width: 16px; text-align: center; font-size: 13px; opacity: .85; }
   .nav-sub .nav-item { padding-left: 34px; font-size: 12.5px; }
+  .nav-title .step {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 15px; height: 15px; margin-right: 6px; border-radius: 999px;
+    background: var(--primary-weak); color: var(--primary);
+    font-size: 10px; font-weight: 700; letter-spacing: 0;
+  }
+  .nav-main { font-size: 13.5px; font-weight: 600; }
   .nav-soon {
     margin-left: auto; font-size: 10px; color: var(--dim);
     border: 1px solid var(--line); border-radius: 999px; padding: 0 6px;
@@ -225,6 +232,7 @@
   th, td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; white-space: nowrap; }
   th { position: sticky; top: 0; background: #f8fafc; color: var(--muted); font-weight: 600; z-index: 1; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  th.num { text-align: right; }
   td.num.neg { color: var(--danger); }
   tbody tr:hover { background: #fafcff; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -306,6 +314,18 @@
     opacity: 0; transform: translateY(8px); transition: all .2s ease; pointer-events: none; z-index: 60;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
+  .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .row-actions button { margin: 0; }
+  /* ---------- 流程总控 ---------- */
+  .pipe-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px; }
+  .pipe-step { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #fbfcfe; }
+  .pipe-step.on { border-color: var(--primary); background: var(--primary-weak); }
+  .pipe-step .t { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; }
+  .pipe-step .m { color: var(--muted); font-size: 12px; margin-top: 6px; min-height: 18px; }
+  .pipe-account { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px dashed #eef2f7; }
+  .pipe-account:last-child { border-bottom: 0; }
+  .pipe-account .grow { flex: 1; min-width: 0; }
+  .pipe-logs { max-height: 220px; overflow: auto; font-size: 12px; color: var(--muted); line-height: 1.9; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -316,23 +336,37 @@
     <div><b>TEMU 采集器</b><small>服务器常驻 · profile 复用</small></div>
   </div>
   <nav class="nav" id="nav">
-    <a class="nav-item" href="#/dashboard" data-page="dashboard"><span class="ic">▦</span>看板</a>
-    <div class="nav-title">结算数据采集</div>
+    <a class="nav-item nav-main" href="#/pipeline" data-page="pipeline"><span class="ic">▶</span>流程总控</a>
+    <div class="nav-title"><span class="step">1</span>基础数据</div>
     <div class="nav-sub">
-      <a class="nav-item" href="#/collect/orders" data-page="orders"><span class="ic">↓</span>订单采集</a>
-      <a class="nav-item" href="#/collect/orders/info" data-page="orders-info"><span class="ic">≡</span>订单信息</a>
       <a class="nav-item" href="#/collect/bill" data-page="bill"><span class="ic">↓</span>对账中心采集</a>
       <a class="nav-item" href="#/collect/bill/info" data-page="bill-info"><span class="ic">≡</span>对账信息</a>
+      <a class="nav-item" href="#/collect/orders" data-page="orders"><span class="ic">↓</span>订单采集</a>
+      <a class="nav-item" href="#/collect/orders/info" data-page="orders-info"><span class="ic">≡</span>订单信息</a>
+    </div>
+    <div class="nav-title"><span class="step">2</span>广告推广</div>
+    <div class="nav-sub">
+      <a class="nav-item" href="#/products" data-page="products"><span class="ic">◇</span>商品管理（SKU→SPU）</a>
       <a class="nav-item" href="#/collect/ads" data-page="ads"><span class="ic">○</span>广告推广费采集</a>
     </div>
-    <div class="nav-title">运营</div>
+    <div class="nav-title"><span class="step">3</span>物流头程</div>
+    <div class="nav-sub">
+      <a class="nav-item" href="#/align" data-page="align"><span class="ic">⇄</span>店小秘单号对齐</a>
+      <a class="nav-item" href="#/bind/freight" data-page="bind-freight"><span class="ic">◎</span>发货平台绑定</a>
+    </div>
+    <div class="nav-title"><span class="step">4</span>数据结算</div>
+    <div class="nav-sub">
+      <a class="nav-item" href="#/settlement" data-page="settlement"><span class="ic">￥</span>数据结算汇总</a>
+    </div>
+    <div class="nav-title">更多</div>
+    <a class="nav-item" href="#/dashboard" data-page="dashboard"><span class="ic">▦</span>看板</a>
     <a class="nav-item" href="#/ranking" data-page="ranking"><span class="ic">↗</span>商品销量排行</a>
-    <a class="nav-item" href="#/align" data-page="align"><span class="ic">⇄</span>店小秘单号对齐</a>
-    <div class="nav-title">账号绑定</div>
+    <div class="nav-title">账号与系统</div>
     <div class="nav-sub">
       <a class="nav-item" href="#/bind/temu" data-page="bind-temu"><span class="ic">◎</span>Temu 店铺账号</a>
       <a class="nav-item" href="#/bind/dianxiaomi" data-page="bind-dxm"><span class="ic">◎</span>店小秘账号</a>
-      <a class="nav-item" href="#/bind/freight" data-page="bind-freight"><span class="ic">◎</span>发货平台绑定</a>
+      <a class="nav-item" href="#/settings" data-page="settings"><span class="ic">≡</span>采集设置</a>
+      <a class="nav-item" href="#/admin/data" data-page="admin-data"><span class="ic">⌫</span>数据管理</a>
     </div>
   </nav>
   <div class="sidebar-foot">自动轮换：<span id="sideRot">—</span></div>
@@ -375,7 +409,14 @@
           <button type="button" class="primary" onclick="openLive()">实时画面</button>
         </div>
       </div>
+      <div class="card">
+        <div class="card-head"><h3>店铺</h3><a class="btn-link" href="#/settings">采集设置</a><span class="account-meta">点「采集订单」抓取；验证码可在实时画面里手动完成</span></div>
+        <div class="accounts" id="accounts"><div class="empty">还没有店铺账号</div></div>
+      </div>
+    </section>
 
+    <section class="page" id="page-settings">
+      <div class="page-head"><div><h2>采集设置</h2><div class="desc">绑定成功的店铺自动纳入调度。每天按顺序执行：对账 → SPU 广告 → 店小秘 → 头程 → 汇总；所有时间均为北京时间。</div></div></div>
       <div class="card">
         <div class="card-head">
           <h3>自动轮换</h3>
@@ -392,8 +433,9 @@
         </div>
         <div class="row" style="margin-top:10px">
           <label class="check-inline"><input type="checkbox" id="rotWindow" /> 每天时间窗（北京时间）</label>
-          <label>开始（点）<input type="number" id="rotWindowStart" min="0" max="23" step="1" /></label>
-          <label>结束（点）<input type="number" id="rotWindowEnd" min="1" max="24" step="1" /></label>
+          <label>开始（点）<input type="number" id="rotWindowStart" min="0" max="23" step="1" value="4" /></label>
+          <label>结束（点）<input type="number" id="rotWindowEnd" min="1" max="24" step="1" value="6" /></label>
+          <label>采集范围（月）<input type="number" id="rotMonths" min="1" step="1" value="3" /></label>
         </div>
         <div class="account-meta" style="margin-top:6px">
           开启时间窗后每天会在窗口内随机挑一个时刻跑一轮，同时忽略「轮换间隔」；手动「立即执行一轮」不受限制。
@@ -404,11 +446,7 @@
         <div id="rotState" class="job-line"></div>
         <div id="rotResults" class="job-line"></div>
       </div>
-
-      <div class="card">
-        <div class="card-head"><h3>店铺</h3><span class="account-meta">点「采集订单」抓取；验证码可在实时画面里手动完成</span></div>
-        <div class="accounts" id="accounts"><div class="empty">还没有店铺账号</div></div>
-      </div>
+      <div class="card"><div class="card-head"><h3>各阶段最近采集时间（北京时间）</h3></div><div id="collectionTimes" class="job-line"></div></div>
     </section>
 
     <!-- 订单信息 -->
@@ -613,12 +651,14 @@
               <button class="ghost" type="button" id="reset">清空</button>
             </div>
           </form>
+          <div class="account-meta" id="accountLoginHint" role="status">新增账号保存后自动登录；遇到验证码或风控，请打开实时画面人工验证。绑定成功后自动纳入每日调度。</div>
+          <button type="button" onclick="openLive()">打开实时画面</button>
         </div>
         <div class="card">
           <div class="card-head"><h3>已绑定店铺</h3><span class="account-meta" id="bindCount">—</span></div>
           <div class="table-wrap" style="max-height:520px">
             <table>
-              <thead><tr><th>店铺</th><th>尾号</th><th>站点</th><th>状态</th><th>最近更新</th><th>操作</th></tr></thead>
+              <thead><tr><th>店铺</th><th>尾号</th><th>站点</th><th>登录状态</th><th>采集状态</th><th>最近更新</th><th>操作</th></tr></thead>
               <tbody id="bindList"></tbody>
             </table>
             <div class="empty" id="bindEmpty" hidden>还没有店铺账号</div>
@@ -714,6 +754,141 @@
         </div>
       </div>
     </section>
+    <!-- 流程总控 -->
+    <section class="page" id="page-pipeline">
+      <div class="page-head">
+        <div>
+          <h2>流程总控</h2>
+          <div class="desc">一条链路跑完：① 基础数据 → ② 广告推广费 → ③ 物流头程 → ④ 数据结算。任一阶段失败会停在该阶段，已完成的数据不会丢。</div>
+        </div>
+        <div class="ops">
+          <button type="button" class="primary" id="pipeRun">一键跑完整链路</button>
+          <button type="button" id="pipeRefresh">刷新状态</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>当前进度</h3><span class="account-meta" id="pipeMeta">—</span></div>
+        <div class="progress"><i id="pipeBar" style="width:0%"></i></div>
+        <div class="account-meta" id="pipeMessage" style="margin-top:8px">还没有运行过</div>
+        <div class="pipe-steps" id="pipeSteps"></div>
+        <div id="pipeAccounts" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>最近日志</h3></div>
+        <div class="pipe-logs" id="pipeLogs">—</div>
+      </div>
+    </section>
+
+    <!-- 商品管理 -->
+    <section class="page" id="page-products">
+      <div class="page-head">
+        <div>
+          <h2>商品管理（SKU → SPU）</h2>
+          <div class="desc">广告推广费按 SPU 查询，所以先把出单 SKU 映射到 SPU。自动采集会写入映射，也可以在这里人工修正。</div>
+        </div>
+        <div class="ops">
+          <input type="search" id="skuKeyword" placeholder="搜索 SKU / SPU" />
+          <button type="button" id="skuSearch">搜索</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>新增 / 修正映射</h3></div>
+        <div class="row">
+          <label>店铺<select id="skuAccount"></select></label>
+          <label>SKU<input id="skuInput" placeholder="SKU ID" /></label>
+          <label>SPU<input id="spuInput" placeholder="SPU ID" /></label>
+          <button type="button" class="primary" id="skuSave">保存映射</button>
+        </div>
+        <div class="account-meta" style="margin-top:8px">同一家店铺的同一 SKU 只保留一条映射，再次保存会覆盖。</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>映射列表</h3><span class="account-meta" id="skuCount">—</span></div>
+        <div class="table-wrap" style="max-height:560px">
+          <table>
+            <thead><tr><th>店铺</th><th>SKU</th><th>SPU</th><th>商品</th><th>来源</th><th>更新时间</th><th>操作</th></tr></thead>
+            <tbody id="skuRows"></tbody>
+          </table>
+          <div class="empty" id="skuEmpty" hidden>还没有 SKU→SPU 映射，先跑一次「流程总控」或在上面手动添加</div>
+        </div>
+        <div class="foot">
+          <span id="skuPageInfo"></span>
+          <span class="grow"></span>
+          <div class="pages">
+            <button type="button" id="skuPrev">上一页</button>
+            <button type="button" id="skuNext">下一页</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 数据结算 -->
+    <section class="page" id="page-settlement">
+      <div class="page-head">
+        <div>
+          <h2>数据结算汇总</h2>
+          <div class="desc">把订单回款、对账结算、广告推广费和头程金额合到一张表；没有采集到的数据按 0 计，缺失项会在表里标注。</div>
+        </div>
+        <div class="ops">
+          <button type="button" id="settleRefresh">刷新</button>
+          <button type="button" id="settleExport">导出 CSV</button>
+        </div>
+      </div>
+      <div class="kpi-grid" id="settleKpis"></div>
+      <div class="card">
+        <div class="card-head"><h3>按店铺汇总</h3><span class="account-meta" id="settleMeta">—</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>店铺</th>
+                <th class="num">订单</th>
+                <th class="num">件数</th>
+                <th class="num">销售回款</th>
+                <th class="num">运费回款</th>
+                <th class="num">销售冲回</th>
+                <th class="num">运费冲回</th>
+                <th class="num">对账结算</th>
+                <th class="num">罚款</th>
+                <th class="num">广告费</th>
+                <th class="num">头程</th>
+                <th class="num">预估净额</th>
+                <th>数据时间</th>
+              </tr>
+            </thead>
+            <tbody id="settleRows"></tbody>
+          </table>
+          <div class="empty" id="settleEmpty" hidden>还没有可汇总的数据</div>
+        </div>
+        <div class="foot"><span id="settleFoot"></span></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>每 PO 明细 · 广告计入</h3><span class="account-meta" id="settleOrderMeta">—</span></div>
+        <div class="account-meta">取消勾选后，该 PO 分摊的广告费不再扣除，预估净额相应增加；未分摊广告费仍在店铺汇总中扣除。</div>
+        <div class="table-wrap">
+          <table><thead><tr><th>店铺</th><th>PO</th><th>SKU</th><th>SPU</th><th class="num">件数</th><th class="num">销售回款</th><th class="num">分摊广告费</th><th>计入广告</th><th class="num">实际计入广告费</th><th>订单采集时间</th><th>广告采集时间</th></tr></thead><tbody id="settleOrderRows"></tbody></table>
+          <div class="empty" id="settleOrderEmpty">尚未加载 PO 明细</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-admin-data">
+      <div class="page-head">
+        <div>
+          <h2>数据管理</h2>
+          <div class="desc">测试用：一键清除所有采集数据（快照、订单、对账、广告费、SKU 映射、店小秘配对、头程报价与运行记录）。账号与密码等配置会完整保留，清空后需重新采集一遍。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>清空采集数据</h3></div>
+        <div class="row" style="align-items:center">
+          <input id="clearConfirm" placeholder="输入 DELETE 确认清空" style="max-width:260px" />
+          <button type="button" class="danger" style="flex:0 0 auto" onclick="clearAllData()">一键清除所有数据</button>
+        </div>
+        <div class="account-meta" style="margin-top:12px">
+          此操作会删除采集结果与派生数据，不会删除店铺账号、店小秘账号、发货平台账号及其密码。确认框请准确输入 <b>DELETE</b>（区分大小写）。
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -721,7 +896,7 @@
 
 <div class="live-panel" id="livePanel" hidden>
   <header>
-    <span>服务器实时画面 <span>可以直接点，和本机浏览器一样</span></span>
+    <span>服务器实时画面 <span>登录/采集任务运行时显示浏览器，可直接点击操作</span></span>
     <button type="button" id="liveClose">关闭</button>
   </header>
   <iframe id="liveFrame" title="服务器浏览器实时画面" allow="clipboard-read; clipboard-write"></iframe>
@@ -743,30 +918,40 @@ let billSignature = "";
 const billView = { from: "", to: "", keyword: "", page: 1, size: 100 };
 
 const PAGES = {
-  dashboard: { title: "看板", crumb: "全局概览" },
-  orders: { title: "订单采集", crumb: "结算数据采集 / 订单采集" },
-  "orders-info": { title: "订单信息", crumb: "结算数据采集 / 订单信息" },
-  bill: { title: "对账中心采集", crumb: "结算数据采集 / 对账中心采集" },
-  "bill-info": { title: "对账信息", crumb: "结算数据采集 / 对账信息" },
-  ads: { title: "广告推广费采集", crumb: "结算数据采集 / 广告推广费采集" },
-  ranking: { title: "商品销量排行", crumb: "运营 / 商品销量排行" },
-  align: { title: "店小秘单号对齐", crumb: "运营 / 店小秘单号对齐" },
-  "bind-temu": { title: "Temu 店铺账号绑定", crumb: "账号绑定 / Temu 店铺账号绑定" },
-  "bind-dxm": { title: "店小秘账号绑定", crumb: "账号绑定 / 店小秘账号绑定" },
-  "bind-freight": { title: "发货平台绑定", crumb: "账号绑定 / 发货平台绑定" },
+  dashboard: { title: "看板", crumb: "更多 / 看板" },
+  pipeline: { title: "流程总控", crumb: "流程总控 / 一键全链路" },
+  orders: { title: "订单采集", crumb: "① 基础数据 / 订单采集" },
+  "orders-info": { title: "订单信息", crumb: "① 基础数据 / 订单信息" },
+  bill: { title: "对账中心采集", crumb: "① 基础数据 / 对账中心采集" },
+  "bill-info": { title: "对账信息", crumb: "① 基础数据 / 对账信息" },
+  products: { title: "商品管理（SKU→SPU）", crumb: "② 广告推广 / 商品管理" },
+  ads: { title: "广告推广费采集", crumb: "② 广告推广 / 广告推广费采集" },
+  settlement: { title: "数据结算汇总", crumb: "④ 数据结算 / 数据结算汇总" },
+  ranking: { title: "商品销量排行", crumb: "更多 / 商品销量排行" },
+  align: { title: "店小秘单号对齐", crumb: "③ 物流头程 / 店小秘单号对齐" },
+  "bind-temu": { title: "Temu 店铺账号绑定", crumb: "账号与系统 / Temu 店铺账号绑定" },
+  "bind-dxm": { title: "店小秘账号绑定", crumb: "账号与系统 / 店小秘账号绑定" },
+  "bind-freight": { title: "发货平台绑定", crumb: "③ 物流头程 / 发货平台绑定" },
+  settings: { title: "采集设置", crumb: "账号与系统 / 采集设置" },
+  "admin-data": { title: "数据管理", crumb: "账号与系统 / 数据管理" },
 };
 const ROUTES = {
   "#/dashboard": "dashboard",
+  "#/pipeline": "pipeline",
   "#/collect/orders": "orders",
   "#/collect/orders/info": "orders-info",
   "#/collect/bill": "bill",
   "#/collect/bill/info": "bill-info",
+  "#/products": "products",
   "#/collect/ads": "ads",
+  "#/settlement": "settlement",
   "#/ranking": "ranking",
   "#/align": "align",
   "#/bind/temu": "bind-temu",
   "#/bind/dianxiaomi": "bind-dxm",
   "#/bind/freight": "bind-freight",
+  "#/settings": "settings",
+  "#/admin/data": "admin-data",
 };
 
 function toast(text) {
@@ -851,6 +1036,9 @@ function route() {
   }
   if (page === "bind-dxm") renderDxmList();
   if (page === "bind-freight") renderFreightList();
+  if (page === "pipeline") loadPipeline();
+  if (page === "products") loadSkuMappings();
+  if (page === "settlement" || page === "settings") loadSettlementReport();
 }
 window.addEventListener("hashchange", route);
 
@@ -888,6 +1076,8 @@ function renderShopPicker(force = false) {
       renderOrdersInfoLinks();
       renderBillInfoLink();
       loadOrderStatuses(true);
+      if (currentPage() === "products") loadSkuMappings(1);
+      if (currentPage() === "settlement") loadSettlementReport();
     });
   });
 }
@@ -925,8 +1115,28 @@ function settleBadge(account) {
   }
   const settle = account.last_settlement || {};
   if (settle.ok) return `<span class="badge ok">已抓取</span>`;
-  if (settle.ok === false) return `<span class="badge err">抓取失败</span>`;
+  if (settle.ok === false) {
+    if (String(settle.error || "").includes("仍在生成中")) {
+      return `<span class="badge warn">报表生成中·自动重试</span>`;
+    }
+    return `<span class="badge err">抓取失败</span>`;
+  }
   return `<span class="badge">未抓取</span>`;
+}
+
+function collectBadge(account) {
+  const settle = account.last_settlement || {};
+  if (settle.ok) return `<span class="badge ok">对账已抓取</span>`;
+  if (settle.ok === false) {
+    return String(settle.error || "").includes("仍在生成中")
+      ? `<span class="badge warn">对账生成中·自动重试</span>`
+      : `<span class="badge err">对账失败</span>`;
+  }
+  const workflow = account.temu_workflow || {};
+  if (workflow.status === "failed" || workflow.status === "waiting_human") {
+    return `<span class="badge err">全链路待处理</span>`;
+  }
+  return `<span class="badge">未采集</span>`;
 }
 
 function accountCard(account) {
@@ -970,6 +1180,7 @@ function accountCard(account) {
         <button onclick="doLogin('${account.id}')" ${running ? "disabled" : ""}>登录</button>
         <button class="ghost" onclick="doProbe('${account.id}')" ${running ? "disabled" : ""}>检查登录</button>
         <button onclick="doCapture('${account.id}')" ${running ? "disabled" : ""}>采集订单</button>
+        <button class="primary" onclick="doWorkflow('${account.id}')" ${running ? "disabled" : ""}>全链路采集</button>
         ${account.order_count ? `<a class="btn-link" href="orders.html?account=${encodeURIComponent(account.id)}" target="_blank">订单明细</a>` : ""}
       </div>
     </div>`;
@@ -1091,10 +1302,15 @@ function renderBindList() {
       <td class="mono">${escapeHtml(account.phone_tail || "")}</td>
       <td>${siteLabel(account.site)}</td>
       <td>${statusBadge(account)}</td>
+      <td>${collectBadge(account)}</td>
       <td>${escapeHtml(formatTime(account.last_captured_at))}</td>
       <td>
-        <button class="ghost" onclick="editAccount('${account.id}')">编辑</button>
-        <button class="danger ghost" onclick="removeAccount('${account.id}')">删除</button>
+        <div class="row-actions">
+          <button class="${account.status === "expired" ? "primary" : "ghost"}" onclick="relogin('${account.id}')">${account.status === "expired" ? "重新登录" : "登录"}</button>
+          <button class="ghost" onclick="openLive()">实时画面</button>
+          <button class="ghost" onclick="editAccount('${account.id}')">编辑</button>
+          <button class="danger ghost" onclick="removeAccount('${account.id}')">删除</button>
+        </div>
       </td>
     </tr>`).join("");
 }
@@ -1160,6 +1376,7 @@ function renderSettleCards() {
       ${waitBox}
       ${link}
       <div class="rail-actions">
+        ${busy ? "" : `<button type="button" class="primary" onclick="event.stopPropagation();runSettlement('${account.id}')">采集对账</button>`}
         <button type="button" class="rail-live">实时画面</button>
         ${busy ? `<button type="button" class="rail-pause">${paused ? "继续自动化" : "暂停接管"}</button>` : ""}
         ${waiting && !paused ? `<button type="button" class="primary rail-live">打开实时画面登录</button>` : ""}
@@ -1206,7 +1423,7 @@ function renderAdsCards() {
   box.innerHTML = visibleAccounts().map((a) => {
     const d = a.last_ads || {}, attempt = a.ads_attempt || {}, job = a.job || {};
     const busy = job.status === "running";
-    const coverage = d.fetched_at ? (d.history_limited ? "历史范围受限" : "三个月范围已查询") : "尚未采集";
+    const coverage = d.fetched_at ? (d.history_limited ? "历史范围受限" : d.coverage_complete === true ? "所设月份范围已查询" : "范围或金额仍待核验") : "尚未采集";
     const spendText = d.fetched_at
       ? escapeHtml(d.currency + " " + d.total_spend) + (d.matched_only ? "（仅已出单 SPU）" : "")
       : "费用未知";
@@ -2518,7 +2735,8 @@ function renderRotation(rotation) {
     ["rotGapMin", settings.gap_min_seconds || 40],
     ["rotGapMax", settings.gap_max_seconds || 90],
     ["rotWindowStart", settings.window_start_hour ?? 4],
-    ["rotWindowEnd", settings.window_end_hour ?? 7],
+    ["rotWindowEnd", settings.window_end_hour ?? 6],
+    ["rotMonths", settings.months ?? 3],
   ];
   fields.forEach(([id, value]) => {
     const input = document.getElementById(id);
@@ -2538,6 +2756,11 @@ function renderRotation(rotation) {
   document.getElementById("sideRot").textContent = rotation.running ? "运行中" : (settings.enabled ? "已开启" : "未开启");
 
   const results = (rotation.last_results || []).slice(-6).reverse();
+  const times = (state.accounts || []).map((account) => `<div>${escapeHtml(shopName(account))} · 对账 ${escapeHtml(formatTime(account.settlement_at))} · SPU 广告 ${escapeHtml(formatTime((account.last_ads || {}).fetched_at))} · 订单 ${escapeHtml(formatTime(account.last_captured_at))}</div>`);
+  (state.dxm_accounts || []).forEach((account) => times.push(`<div>店小秘 ${escapeHtml(account.label || account.username)} · ${escapeHtml(formatTime(account.last_align_at))}</div>`));
+  (state.freight_accounts || []).forEach((account) => times.push(`<div>头程 ${escapeHtml(account.label || account.name)} · ${escapeHtml(formatTime(account.last_query_at))}</div>`));
+  times.push(`<div>汇总刷新 · ${escapeHtml(formatTime(settleLoadedAt))}（实时计算；缺少采集时间显示 —）</div>`);
+  document.getElementById("collectionTimes").innerHTML = times.join("");
   document.getElementById("rotResults").innerHTML = results.map((row) =>
     `<div>${escapeHtml(formatTime(row.at))} · ${escapeHtml(row.label || row.account_id)} · ${escapeHtml(
       rotationStatusText(row.status),
@@ -2545,7 +2768,14 @@ function renderRotation(rotation) {
 }
 
 async function saveRotation() {
+  const start = Number(document.getElementById("rotWindowStart").value);
+  const end = Number(document.getElementById("rotWindowEnd").value);
+  const months = Number(document.getElementById("rotMonths").value);
+  if (!Number.isInteger(start) || start < 0 || start > 23 ||
+      !Number.isInteger(end) || end <= start || end > 24 ||
+      !Number.isInteger(months) || months < 1) return toast("请填写有效时间窗（开始早于结束）和正整数月数");
   const payload = {
+    months,
     enabled: document.getElementById("rotEnabled").checked,
     interval_minutes: Number(document.getElementById("rotInterval").value) || 1440,
     gap_min_seconds: Number(document.getElementById("rotGapMin").value) || 40,
@@ -2591,10 +2821,22 @@ document.getElementById("form").addEventListener("submit", async (event) => {
   };
   if (!payload.phone) return toast("请填写手机号");
   try {
-    await api("/accounts", { method: "POST", body: JSON.stringify(payload) });
-    toast("已保存");
+    const saved = await api("/accounts", { method: "POST", body: JSON.stringify(payload) });
     resetForm();
-    refresh();
+    if (!payload.id) {
+      try {
+        await api(`/accounts/${encodeURIComponent(saved.account.id)}/login`, { method: "POST" });
+        document.getElementById("accountLoginHint").textContent = "账号已保存，已启动登录。遇到验证码或风控，请在实时画面人工验证；绑定成功后自动纳入每日调度。";
+        openLive();
+        toast("已保存并启动登录");
+      } catch (error) {
+        document.getElementById("accountLoginHint").textContent = `账号已保存，但自动登录未启动：${error.message}。请在已绑定店铺中重试登录。`;
+        toast("账号已保存，请重试登录");
+      }
+    } else {
+      toast("已保存");
+    }
+    await refresh();
   } catch (error) {
     toast(error.message);
   }
@@ -2646,6 +2888,27 @@ async function doCapture(id) {
   }
 }
 
+async function relogin(id) {
+  try {
+    await api(`/accounts/${id}/login`, { method: "POST" });
+    toast("已开始重新登录，请在实时画面完成验证码或登录");
+    setTimeout(openLive, 1800);
+    refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function doWorkflow(id) {
+  try {
+    await api(`/accounts/${id}/workflow`, { method: "POST" });
+    toast("已开始全链路采集");
+    refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 async function doProbe(id) {
   try {
     await api(`/accounts/${id}/probe`, { method: "POST" });
@@ -2674,6 +2937,24 @@ async function removeAccount(id) {
   try {
     await api(`/accounts/${id}`, { method: "DELETE" });
     toast("已删除");
+    refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function clearAllData() {
+  const input = document.getElementById("clearConfirm");
+  if (!input || input.value.trim() !== "DELETE") {
+    toast("请先输入 DELETE 确认");
+    input && input.focus();
+    return;
+  }
+  if (!confirm("确定清空所有采集数据？账号与密码会保留，此操作不可撤销。")) return;
+  try {
+    const result = await api("/admin/clear-data", { method: "POST" });
+    toast("已清空所有采集数据");
+    input.value = "";
     refresh();
   } catch (error) {
     toast(error.message);
@@ -2710,6 +2991,326 @@ document.getElementById("liveClose").addEventListener("click", () => {
 /* ---------- 轮询 ---------- */
 
 let lastStateSig = "";
+
+/* ---------- 流程总控 ---------- */
+
+const PIPE_STATUS_TEXT = {
+  idle: "未运行", running: "运行中", pending: "待执行", done: "已完成",
+  partial: "部分完成", failed: "失败", skipped: "已跳过", waiting: "待人工接管",
+  completed: "已完成", timeout: "超时",
+};
+let pipeTimer = 0;
+
+function pipeBadge(status) {
+  const text = PIPE_STATUS_TEXT[status] || status || "—";
+  const cls = status === "done" || status === "completed" ? "ok"
+    : status === "failed" ? "err"
+    : status === "running" || status === "partial" || status === "waiting" ? "warn" : "";
+  return `<span class="badge ${cls}">${escapeHtml(text)}</span>`;
+}
+
+function renderPipeline(data) {
+  const steps = data.steps || {};
+  const accounts = data.accounts || [];
+  const meta = [];
+  meta.push(pipeBadge(data.status));
+  if (data.started_at) meta.push(`开始 ${escapeHtml(formatTime(data.started_at))}`);
+  if (data.finished_at) meta.push(`结束 ${escapeHtml(formatTime(data.finished_at))}`);
+  document.getElementById("pipeMeta").innerHTML = meta.join(" · ");
+  const stepList = Object.values(steps);
+  const progress = stepList.length
+    ? stepList.reduce((sum, step) => sum + Number(step.progress || 0), 0) / stepList.length
+    : Number(data.progress || 0);
+  document.getElementById("pipeBar").style.width = `${Math.max(0, Math.min(100, progress))}%`;
+  document.getElementById("pipeMessage").textContent = data.message || (data.status === "idle" ? "还没有运行过" : "");
+  document.getElementById("pipeRun").disabled = data.status === "running";
+  document.getElementById("pipeSteps").innerHTML = Object.entries(steps).map(([key, step]) => `
+    <div class="pipe-step${data.stage === key ? " on" : ""}">
+      <div class="t"><span>${escapeHtml(step.title || key)}</span>${pipeBadge(step.status)}</div>
+      <div class="m">${escapeHtml(step.message || "")}</div>
+    </div>`).join("");
+  document.getElementById("pipeAccounts").innerHTML = accounts.length
+    ? accounts.map((account) => `
+        <div class="pipe-account">
+          <div class="grow">
+            <b>${escapeHtml(account.name)}</b>
+            <div class="account-meta">${escapeHtml(account.message || account.stage || "等待中")}</div>
+          </div>
+          ${pipeBadge(account.status)}
+        </div>`).join("")
+    : `<div class="empty">还没有运行记录</div>`;
+  const logs = (data.logs || []).slice().reverse();
+  document.getElementById("pipeLogs").innerHTML = logs.length
+    ? logs.map((item) => `<div><span class="account-meta">${escapeHtml(formatTime(item.at))}</span> ${escapeHtml(item.message)}</div>`).join("")
+    : "—";
+}
+
+async function loadPipeline() {
+  let data = { status: "idle", steps: {}, accounts: [], logs: [] };
+  try {
+    data = await api("/pipeline/status");
+  } catch (error) {
+    console.error(error);
+  }
+  renderPipeline(data);
+  clearTimeout(pipeTimer);
+  if (data.status === "running" && currentPage() === "pipeline") {
+    pipeTimer = setTimeout(loadPipeline, 3000);
+  }
+}
+
+async function runPipeline() {
+  const ids = selectedShops.length ? selectedShops : (state.accounts || []).map((account) => account.id);
+  if (!ids.length) { toast("还没有店铺账号"); return; }
+  const button = document.getElementById("pipeRun");
+  button.disabled = true;
+  try {
+    await api("/pipeline/run", { method: "POST", body: JSON.stringify({ accounts: ids }) });
+    toast("已启动全流程");
+    await loadPipeline();
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message);
+  }
+}
+
+document.getElementById("pipeRun").addEventListener("click", runPipeline);
+document.getElementById("pipeRefresh").addEventListener("click", loadPipeline);
+
+/* ---------- 商品管理（SKU→SPU） ---------- */
+
+const skuView = { page: 1, size: 50, total: 0 };
+
+function renderSkuAccountSelect() {
+  const select = document.getElementById("skuAccount");
+  const accounts = state.accounts || [];
+  const current = select.value;
+  select.innerHTML = accounts.map((account) =>
+    `<option value="${escapeHtml(account.id)}">${escapeHtml(shopName(account))}</option>`).join("");
+  if (accounts.some((account) => account.id === current)) select.value = current;
+}
+
+async function loadSkuMappings(page) {
+  if (page) skuView.page = page;
+  renderSkuAccountSelect();
+  const keyword = document.getElementById("skuKeyword").value.trim();
+  const accounts = selectedShops.join(",");
+  try {
+    const data = await api(`/sku-spu-mappings?page=${skuView.page}&size=${skuView.size}` +
+      `&keyword=${encodeURIComponent(keyword)}&accounts=${encodeURIComponent(accounts)}`);
+    const rows = data.items || [];
+    skuView.total = Number(data.total || 0);
+    document.getElementById("skuCount").textContent = `${data.mapped || 0} / ${data.total || 0} 已映射`;
+    document.getElementById("skuEmpty").hidden = rows.length > 0;
+    document.getElementById("skuRows").innerHTML = rows.map((row) => `
+      <tr>
+        <td>${escapeHtml(row.shop_name || "")}</td>
+        <td class="mono">${escapeHtml(row.sku_id)}</td>
+        <td class="mono">${row.spu_id ? escapeHtml(row.spu_id) : '<span class="badge warn">未映射</span>'}</td>
+        <td>${escapeHtml(row.goods_name || "—")}</td>
+        <td>${row.source === "manual" ? "人工" : row.spu_id ? "自动" : "—"}</td>
+        <td>${escapeHtml(row.updated_at ? formatTime(row.updated_at) : "—")}</td>
+        <td>
+          <button type="button" class="ghost" onclick="editSkuMapping('${escapeHtml(row.account_id)}','${escapeHtml(row.sku_id)}','${escapeHtml(row.spu_id || "")}')">编辑</button>
+          ${row.spu_id ? `<button type="button" class="danger ghost" onclick="removeSkuMapping('${escapeHtml(row.account_id)}','${escapeHtml(row.sku_id)}')">删除</button>` : ""}
+        </td>
+      </tr>`).join("");
+    const pages = Math.max(1, Math.ceil(skuView.total / skuView.size));
+    document.getElementById("skuPageInfo").textContent = `第 ${skuView.page} / ${pages} 页 · 共 ${skuView.total} 条`;
+    document.getElementById("skuPrev").disabled = skuView.page <= 1;
+    document.getElementById("skuNext").disabled = skuView.page >= pages;
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function editSkuMapping(accountId, sku, spu) {
+  document.getElementById("skuAccount").value = accountId;
+  document.getElementById("skuInput").value = sku;
+  document.getElementById("spuInput").value = spu;
+  document.getElementById("spuInput").focus();
+}
+
+async function saveSkuMapping() {
+  const account_id = document.getElementById("skuAccount").value;
+  const sku_id = document.getElementById("skuInput").value.trim();
+  const spu_id = document.getElementById("spuInput").value.trim();
+  if (!account_id) return toast("先选择店铺");
+  if (!sku_id || !spu_id) return toast("SKU 和 SPU 都要填写");
+  try {
+    await api("/sku-spu-mappings", { method: "POST", body: JSON.stringify({ account_id, sku_id, spu_id }) });
+    toast("映射已保存");
+    document.getElementById("skuInput").value = "";
+    document.getElementById("spuInput").value = "";
+    await loadSkuMappings(1);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function removeSkuMapping(accountId, skuId) {
+  if (!confirm(`删除 ${skuId} 的 SPU 映射？`)) return;
+  try {
+    await api(`/sku-spu-mappings?account_id=${encodeURIComponent(accountId)}&sku_id=${encodeURIComponent(skuId)}`,
+      { method: "DELETE" });
+    toast("已删除映射");
+    await loadSkuMappings();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+document.getElementById("skuSearch").addEventListener("click", () => loadSkuMappings(1));
+document.getElementById("skuKeyword").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") loadSkuMappings(1);
+});
+document.getElementById("skuSave").addEventListener("click", saveSkuMapping);
+document.getElementById("skuPrev").addEventListener("click", () => loadSkuMappings(skuView.page - 1));
+document.getElementById("skuNext").addEventListener("click", () => loadSkuMappings(skuView.page + 1));
+
+/* ---------- 数据结算汇总 ---------- */
+
+let settleReport = null;
+let settleLoadedAt = "";
+let settleOrders = null;
+let settlementRequest = 0;
+let settlementSaving = false;
+
+function renderSettlementReport() {
+  const data = settleReport || { stores: [], totals: {} };
+  const stores = data.stores || [];
+  const totals = data.totals || {};
+  const kpis = [
+    ["店铺", `${totals.store_count || 0} 家`, "参与汇总"],
+    ["订单", `${totals.order_count || 0} 单`, `${totals.quantity || 0} 件`],
+    ["销售回款", money(totals.sales_payback), "订单快照"],
+    ["对账结算", money(totals.settlement_amount), `罚款 ${money(totals.penalty)}`],
+    ["广告推广费", money(Number(totals.ads_included_spend || 0) + Number(totals.ads_unallocated_spend || 0)), `原始 ${money(totals.ads_spend)}；未分摊 ${money(totals.ads_unallocated_spend)} 仍扣除`],
+    ["头程金额", money(totals.freight_cost), "按 PO→XM 归属"],
+    ["预估净额", money(totals.net_amount), "已扣罚款、广告、头程"],
+  ];
+  document.getElementById("settleKpis").innerHTML = kpis.map(([label, value, sub]) =>
+    `<div class="kpi"><div class="k">${label}</div>` +
+    `<div class="v${Number(totals.net_amount) < 0 && label === "预估净额" ? " neg" : ""}">${value}</div>` +
+    `<div class="sub">${sub}</div></div>`).join("");
+  document.getElementById("settleMeta").textContent = stores.length
+    ? `共 ${stores.length} 家店铺 · 预估净额 ${money(totals.net_amount)}`
+    : "—";
+  document.getElementById("settleEmpty").hidden = stores.length > 0;
+  document.getElementById("settleRows").innerHTML = stores.map((row) => `
+    <tr>
+      <td>${escapeHtml(row.shop_name)}</td>
+      <td class="num">${row.order_count || 0}</td>
+      <td class="num">${row.quantity || 0}</td>
+      <td class="num">${money(row.sales_payback)}</td>
+      <td class="num">${money(row.freight_payback)}</td>
+      <td class="num">${money(row.sales_reversal)}</td>
+      <td class="num">${money(row.freight_reversal)}</td>
+      <td class="num">${row.settlement_ok ? money(row.settlement_amount) : "—"}</td>
+      <td class="num">${row.settlement_ok ? money(row.penalty) : "—"}</td>
+      <td class="num">${money(Number(row.ads_included_spend || 0) + Number(row.ads_unallocated_spend || 0))}<div class="account-meta">原始 ${money(row.ads_spend)} · 未分摊 ${money(row.ads_unallocated_spend)} 仍扣除</div></td>
+      <td class="num">${row.freight_cost ? money(row.freight_cost) : "—"}</td>
+      <td class="num"><b>${money(row.net_amount)}</b></td>
+      <td class="account-meta">${escapeHtml(row.captured_at ? formatTime(row.captured_at) : "—")}</td>
+    </tr>`).join("");
+  document.getElementById("settleFoot").textContent =
+    `净额 = 销售回款 + 运费回款 − 冲回 − 罚款 − 计入的广告费 − 头程；未分摊广告费 ${money(totals.ads_unallocated_spend)} 仍扣除。— 表示该阶段还没有数据。`;
+}
+
+function renderSettlementOrders() {
+  const items = (settleOrders && settleOrders.items) || [];
+  const totals = (settleOrders && settleOrders.totals) || {};
+  document.getElementById("settleOrderMeta").textContent = `${items.length} 个 PO · 计入广告 ${money(totals.ads_included_spend)} · 未分摊 ${money(totals.ads_unallocated_spend)} 仍扣除${items.some(row => !row.coverage_complete) ? ' · 订单月份覆盖未核验，当前为已采集订单估算' : ''}`;
+  document.getElementById("settleOrderEmpty").hidden = items.length > 0;
+  document.getElementById("settleOrderEmpty").textContent = "当前店铺没有 PO 明细";
+  document.getElementById("settleOrderRows").innerHTML = items.map((row, index) => `<tr>
+    <td>${escapeHtml(row.shop_name)}</td><td>${escapeHtml(row.parent_order_sn)}</td>
+    <td>${escapeHtml((row.sku_ids || []).join(", "))}</td><td>${escapeHtml((row.spu_ids || []).join(", "))}</td>
+    <td class="num">${escapeHtml(row.quantity)}</td><td class="num">${money(row.sales_payback)}</td>
+    <td class="num">${money(row.ads_spend)}</td>
+    <td><label class="check-inline"><input type="checkbox" data-order-index="${index}" ${row.included ? "checked" : ""} ${settlementSaving ? "disabled" : ""}>计入广告</label></td>
+    <td class="num">${money(row.ads_included_spend)}</td>
+    <td class="account-meta">${escapeHtml(formatTime(row.captured_at))}</td><td class="account-meta">${escapeHtml(formatTime(row.ads_at))}</td>
+  </tr>`).join("");
+}
+
+async function loadSettlementReport() {
+  const request = ++settlementRequest;
+  const accounts = encodeURIComponent(selectedShops.join(","));
+  const results = await Promise.allSettled([
+    api(`/settlement-report?accounts=${accounts}`),
+    api(`/settlement-report/orders?accounts=${accounts}`),
+  ]);
+  if (request !== settlementRequest) return;
+  if (results[0].status === "fulfilled") {
+    settleReport = results[0].value;
+    settleLoadedAt = new Date().toISOString();
+    renderSettlementReport();
+    renderRotation(state.rotation);
+  } else {
+    toast(`店铺汇总加载失败：${results[0].reason.message}`);
+  }
+  if (results[1].status === "fulfilled") {
+    settleOrders = results[1].value;
+    renderSettlementOrders();
+  } else {
+    settleOrders = null;
+    document.getElementById("settleOrderRows").innerHTML = "";
+    document.getElementById("settleOrderMeta").textContent = "加载失败";
+    document.getElementById("settleOrderEmpty").hidden = false;
+    document.getElementById("settleOrderEmpty").textContent = `PO 明细加载失败：${results[1].reason.message}，请点击刷新重试。`;
+  }
+}
+
+document.getElementById("settleOrderRows").addEventListener("change", async (event) => {
+  const input = event.target.closest("input[data-order-index]");
+  if (!input || settlementSaving) return;
+  const row = settleOrders.items[Number(input.dataset.orderIndex)];
+  const included = input.checked;
+  settlementSaving = true;
+  ++settlementRequest;
+  document.querySelectorAll("#settleOrderRows input").forEach((el) => { el.disabled = true; });
+  try {
+    await api(`/settlement-report/orders/${encodeURIComponent(row.parent_order_sn)}/include`, {
+      method: "PUT", body: JSON.stringify({ account_id: row.account_id, included }),
+    });
+    toast(included ? "广告已计入" : "广告已取消计入，净额将相应增加");
+  } catch (error) {
+    input.checked = row.included;
+    toast(`保存失败：${error.message}`);
+  } finally {
+    await loadSettlementReport();
+    settlementSaving = false;
+    document.querySelectorAll("#settleOrderRows input").forEach((el) => { el.disabled = false; });
+  }
+});
+
+function exportSettlementCsv() {
+  const stores = (settleReport && settleReport.stores) || [];
+  if (!stores.length) return toast("没有可导出的数据");
+  const headers = ["店铺", "订单", "件数", "销售回款", "运费回款", "销售冲回", "运费冲回",
+    "对账结算", "罚款", "广告费", "头程", "预估净额"];
+  const lines = [headers.join(",")];
+  stores.forEach((row) => {
+    const values = [
+      row.shop_name, row.order_count, row.quantity,
+      row.sales_payback, row.freight_payback, row.sales_reversal, row.freight_reversal,
+      row.settlement_ok ? row.settlement_amount : "",
+      row.settlement_ok ? row.penalty : "",
+      Number(row.ads_included_spend || 0) + Number(row.ads_unallocated_spend || 0), row.freight_cost, row.net_amount,
+    ];
+    lines.push(values.map((value) => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`).join(","));
+  });
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `数据结算-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+document.getElementById("settleRefresh").addEventListener("click", loadSettlementReport);
+document.getElementById("settleExport").addEventListener("click", exportSettlementCsv);
 
 function stateSignature(value) {
   // server_time 每次都变，不能参与比较，否则等于每轮都重绘。

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { showToast } from "../../../shared/components/toastStore";
 import { orderProfitApi } from "../api/orderProfitApi";
@@ -15,6 +15,7 @@ type SkuCostRow = {
   sku_manual_cost_cny: number | null;
   quantity: number;
   order_lines: number;
+  parent_order_sns: string[];
   updated_at: string;
 };
 
@@ -26,37 +27,53 @@ function parseCost(value: string): number | null {
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
-function csvEscape(value: string) {
-  return `"${value.split('"').join('""')}"`;
-}
+type ImportPreview = Awaited<ReturnType<typeof orderProfitApi.importSkuCosts>>;
 
 export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean }) {
   const [rows, setRows] = useState<SkuCostRow[]>([]);
   const [shop, setShop] = useState("all");
   const [keyword, setKeyword] = useState("");
   const [query, setQuery] = useState("");
+  const [costState, setCostState] = useState("all");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [shopNames, setShopNames] = useState<string[]>([]);
+  const loadVersion = useRef(0);
+
+  useEffect(() => {
+    if (!isActive) return;
+    let cancelled = false;
+    orderProfitApi.skuCosts({ shop: "all" }).then((response) => {
+      if (!cancelled) setShopNames(Array.from(new Set(response.items.map((row) => row.shop_name))));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isActive]);
+
+  useEffect(() => { setPreview(null); }, [shop, importFile]);
 
   const refresh = async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setError("");
+    setRows([]);
+    setDrafts({});
     try {
       const response = await orderProfitApi.skuCosts({ shop, keyword: query });
-      setRows(response.items || []);
-      setDrafts({});
+      if (version === loadVersion.current) setRows(response.items || []);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (version === loadVersion.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (isActive) void refresh();
+    return () => { loadVersion.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive, shop, query]);
 
@@ -67,6 +84,7 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
     const parsed = parseCost(draft);
     return parsed === null || parsed !== row.sku_manual_cost_cny;
   };
+  const visibleRows = rows.filter((row) => costState === "all" || (costState === "filled" ? row.sku_manual_cost_cny !== null : row.sku_manual_cost_cny === null));
   const dirtyRows = rows.filter(isDirty);
   const filledCount = rows.filter((row) => row.sku_manual_cost_cny !== null).length;
   const totalQuantity = useMemo(() => rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0), [rows]);
@@ -74,13 +92,6 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
   const setValue = (row: SkuCostRow, value: string) => {
     const key = keyOf(row);
     setDrafts((previous) => ({ ...previous, [key]: value }));
-    const original = value === "" ? row.sku_manual_cost_cny : parseCost(value);
-    const siblings = rows.filter((item) => item.shop_name === row.shop_name && item.sku_id === row.sku_id);
-    setRows((previous) => previous.map((item) =>
-      siblings.some((sibling) => keyOf(sibling) === keyOf(item))
-        ? { ...item, sku_manual_cost_cny: value === "" ? null : original }
-        : item,
-    ));
   };
 
   const save = async () => {
@@ -112,7 +123,8 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
       const applied = outcomes.flatMap((outcome) => outcome.applied);
       const skipped = outcomes.flatMap((outcome) => outcome.skipped);
       showToast(`已保存 ${applied.length} 个 SKU${skipped.length ? `；${skipped.length} 个未保存` : ""}`, skipped.length ? "error" : "success");
-      await refresh();
+      if (!skipped.length) await refresh();
+      else setError(skipped.map((item) => `${item.sku_id}：${item.reason}`).join("；"));
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : String(cause), "error");
     } finally {
@@ -121,14 +133,9 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
   };
 
   const downloadCsvTemplate = () => {
-    const lines = [["SKU号", "成本"], ...rows.map((row) => [row.sku_id, ""])];
-    const csv = `\uFEFF${lines.map((line) => line.map((value) => csvEscape(String(value))).join(",")).join("\r\n")}`;
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "sku-cost-template.csv";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    void orderProfitApi.skuCostTemplate(shop, "csv").catch((cause) =>
+      showToast(cause instanceof Error ? cause.message : String(cause), "error"),
+    );
   };
 
   const importCosts = async () => {
@@ -136,16 +143,37 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
       showToast("请选择两列 SKU 成本模板", "error");
       return;
     }
+    setSaving(true);
+    setPreview(null);
     try {
-      const result = await orderProfitApi.importSkuCosts(shop, importFile);
-      const applied = result.applied?.length || 0;
-      const issues = [...(result.issues || []), ...(result.skipped || [])];
-      showToast(`导入完成：更新 ${applied} 个 SKU，未导入 ${issues.length} 行`, issues.length ? "error" : "success");
-      if (issues.length) setError(issues.slice(0, 8).map((item) => `${"row" in item ? `第 ${item.row} 行 · ` : ""}${item.sku_id || "(空 SKU)"}：${item.reason}`).join("；"));
-      setImportFile(null);
-      await refresh();
+      setPreview(await orderProfitApi.importSkuCosts(shop, importFile, true));
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : String(cause), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!preview?.items.length) return;
+    setSaving(true);
+    try {
+      const byShop = new Map<string, typeof preview.items>();
+      for (const item of preview.items) {
+        byShop.set(item.shop_name, [...(byShop.get(item.shop_name) || []), item]);
+      }
+      const results = await Promise.all(Array.from(byShop, ([name, items]) => orderProfitApi.saveSkuCosts(name, items)));
+      const applied = results.flatMap((result) => result.applied);
+      const skipped = results.flatMap((result) => result.skipped);
+      await refresh();
+      setError(skipped.map((item) => `${item.sku_id}：${item.reason}`).join("；"));
+      setPreview(null);
+      setImportFile(null);
+      showToast(`已写入 ${applied.length} 个 SKU${skipped.length ? `，${skipped.length} 个未写入` : ""}`, skipped.length ? "error" : "success");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : String(cause), "error");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -168,26 +196,34 @@ export function OrderProfitCostPage({ isActive = true }: { isActive?: boolean })
         <div className="op-filter-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="op-btn op-btn-sm" type="button" onClick={() => void orderProfitApi.skuCostTemplate(shop).catch((cause) => showToast(cause instanceof Error ? cause.message : String(cause), "error"))}>下载 XLSX 模板</button>
           <button className="op-btn op-btn-sm" type="button" onClick={downloadCsvTemplate}>下载 CSV 模板</button>
-          <label className="op-btn op-btn-sm">选择导入文件<input type="file" accept=".xlsx,.csv" onChange={(event) => setImportFile(event.target.files?.[0] || null)} style={{ display: "none" }} /></label>
+          <label className="op-btn op-btn-sm">选择导入文件<input type="file" accept=".xlsx,.csv" disabled={saving} onChange={(event) => setImportFile(event.target.files?.[0] || null)} style={{ display: "none" }} /></label>
           <span className="op-chip">{importFile?.name || "未选择文件"}</span>
-          <button className="op-btn op-btn-primary op-btn-sm" type="button" disabled={!importFile || saving} onClick={() => void importCosts()}>校验并导入</button>
+          <button className="op-btn op-btn-primary op-btn-sm" type="button" disabled={!importFile || saving} onClick={() => void importCosts()}>校验并预览</button>
         </div>
-        <p className="op-hint">空成本跳过、不清除既有值；0 是有效成本；负数、未知 SKU 和重复冲突会列为未导入。推荐使用 XLSX 保留 SKU 文本和前导零。</p>
+        <p className="op-hint">空成本跳过、不清除既有值；0 是有效成本；负数、未知 SKU 和重复冲突会列为未导入。推荐使用 XLSX 保留 SKU 文本和前导零。跨店 SKU 有歧义时，请选择具体店铺。</p>
+        {preview ? <div aria-label="成本导入预览">
+          <p className="op-hint">待写入 {preview.items.length} 个 SKU，问题 {preview.issues.length + preview.skipped.length} 项；确认前不会改变成本。</p>
+          <div className="op-table-wrap"><table className="op-table"><thead><tr><th>店铺</th><th>SKU</th><th>原成本 · CNY</th><th>新成本 · CNY</th><th>变更</th></tr></thead><tbody>{preview.items.map((item) => <tr key={`${item.shop_name}|${item.sku_id}`}><td>{item.shop_name || "—"}</td><td>{item.sku_id}</td><td>{item.previous_cost_cny == null ? "未填写" : money(item.previous_cost_cny)}</td><td>{money(item.unit_cost_cny)}</td><td>{item.previous_cost_cny == null ? "新增" : item.previous_cost_cny === item.unit_cost_cny ? "不变" : "覆盖"}</td></tr>)}</tbody></table></div>
+          {[...preview.issues, ...preview.skipped].map((item, index) => <p className="op-hint is-error" key={index}>{"row" in item ? `第 ${item.row} 行 · ` : ""}{item.sku_id || "空 SKU"}：{item.reason}</p>)}
+          <button className="op-btn op-btn-primary op-btn-sm" type="button" disabled={saving || !preview.items.length} onClick={() => void confirmImport()}>确认写入有效成本</button>
+          <button className="op-btn op-btn-sm" type="button" disabled={saving} onClick={() => setPreview(null)}>取消预览</button>
+        </div> : null}
       </SectionCard>
       <SectionCard title="已采订单 SKU" desc="订单商品仍作为成本填写上下文；同一店铺与 SKU 共用单件成本。" icon="orders" action={<button className="op-btn op-btn-primary op-btn-sm" type="button" disabled={saving || !dirtyRows.length} onClick={() => void save()}>{saving ? "保存中…" : `保存改动（${dirtyRows.length}）`}</button>}>
         <div className="op-filter-row">
-          <label className="op-field op-field-slim"><span>店铺</span><select value={shop} onChange={(event) => setShop(event.target.value)}><option value="all">全部店铺</option>{Array.from(new Set(rows.map((row) => row.shop_name).filter(Boolean))).map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+          <label className="op-field op-field-slim"><span>店铺</span><select value={shop} disabled={saving} onChange={(event) => setShop(event.target.value)}><option value="all">全部店铺</option>{shopNames.filter(Boolean).map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
           <label className="op-field op-field-wide"><span>搜索 SKU / PO / 商品</span><input value={keyword} type="search" onChange={(event) => setKeyword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") setQuery(keyword.trim()); }} placeholder="输入后回车" /></label>
+          <label className="op-field op-field-slim"><span>成本状态</span><select value={costState} onChange={(event) => setCostState(event.target.value)}><option value="all">全部</option><option value="filled">已填成本</option><option value="missing">未填成本</option></select></label>
           <button className="op-btn op-btn-sm" type="button" onClick={() => setQuery(keyword.trim())}>查询</button>
-          <button className="op-btn op-btn-sm" type="button" onClick={() => { setKeyword(""); setQuery(""); }}>清除筛选</button>
+          <button className="op-btn op-btn-sm" type="button" onClick={() => { setKeyword(""); setQuery(""); setCostState("all"); }}>清除筛选</button>
         </div>
         {error ? <p className="op-hint is-error">{error}</p> : null}
         <div className={`op-table-wrap${loading ? " is-loading" : ""}`}>
-          {rows.length ? <table className="op-table"><thead><tr><th>店铺</th><th>商品</th><th>SKU</th><th className="op-num">件数</th><th className="op-num">关联订单行</th><th className="op-num">单件成本 · CNY</th><th className="op-num">成本小计 · CNY</th></tr></thead><tbody>{rows.map((row) => {
+          {visibleRows.length ? <table className="op-table"><thead><tr><th>店铺</th><th>PO 单号</th><th>商品</th><th>SKU</th><th className="op-num">件数</th><th className="op-num">关联订单行</th><th className="op-num">单件成本 · CNY</th><th className="op-num">成本小计 · CNY</th></tr></thead><tbody>{visibleRows.map((row) => {
             const current = drafts[keyOf(row)] ?? (row.sku_manual_cost_cny === null ? "" : String(row.sku_manual_cost_cny));
             const quantity = Number(row.quantity || 0);
             const value = current === "" ? null : parseCost(current);
-            return <tr key={keyOf(row)} className={isDirty(row) ? "is-dirty" : ""}><td>{row.shop_name || "—"}</td><td>{row.goods_name || "—"}</td><td><code>{row.sku_id}</code></td><td className="op-num">{numberText(quantity)}</td><td className="op-num">{numberText(row.order_lines)}</td><td className="op-num"><input className="op-cost-input" type="number" min={0} step="0.01" value={current} placeholder="未填写" aria-label={`${row.shop_name} ${row.sku_id} 单件成本`} onChange={(event) => setValue(row, event.target.value)} /></td><td className="op-num">{value === null ? "—" : money(value * quantity, "CNY")}</td></tr>;
+            return <tr key={keyOf(row)} className={isDirty(row) ? "is-dirty" : ""}><td>{row.shop_name || "—"}</td><td><details><summary>{row.parent_order_sns?.length || 0} 个 PO</summary>{row.parent_order_sns?.map((po) => <div key={po}><code>{po}</code></div>)}</details></td><td>{row.goods_name || "—"}</td><td><code>{row.sku_id}</code></td><td className="op-num">{numberText(quantity)}</td><td className="op-num">{numberText(row.order_lines)}</td><td className="op-num"><input className="op-cost-input" type="number" min={0} step="0.01" value={current} placeholder="未填写" aria-label={`${row.shop_name} ${row.sku_id} 单件成本`} onChange={(event) => setValue(row, event.target.value)} /></td><td className="op-num">{value === null ? "—" : money(value * quantity, "CNY")}</td></tr>;
           })}</tbody></table> : loading ? null : <EmptyBlock title="没有符合条件的 SKU" desc="先完成订单数据采集，或调整店铺和关键词筛选。" art="empty" compact />}
         </div>
       </SectionCard>

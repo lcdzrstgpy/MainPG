@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 
 import { showToast } from "../../../shared/components/toastStore";
 import { orderProfitApi } from "../api/orderProfitApi";
 import { MonthMultiSelect } from "../components/ChartControls";
 import { ShopDataGlyph, type ShopDataGlyphName } from "../components/ShopDataGlyph";
 import { EmptyBlock, Metric, MetricBand, SectionCard } from "../components/ShopDataPrimitives";
-import { amountTone, money, numberText } from "../format";
+import { money, numberText } from "../format";
 import type { OrderProfitOrdersResponse, OrderProfitStore } from "../types";
 
 type OrderStatusPreset = "all" | "pending" | "shipped" | "signed" | "cancelled";
@@ -28,17 +28,33 @@ const STATUS_PATTERN: Record<Exclude<OrderStatusPreset, "all">, RegExp> = {
 // Temu 订单接口有时只返回数字状态码：仅把已确认的码翻译成中文，其余保留原始码并加说明。
 const STATUS_CODE_TEXT: Record<string, string> = { "2": "待发货", "5": "已签收" };
 
-function statusLabel(value: string | null | undefined): string {
-  const text = String(value || "").trim();
+function statusLabel(value: string | number | null | undefined): string {
+  const text = String(value ?? "").trim();
   if (!text) return "—";
   if (!/^\d+$/.test(text)) return text;
   return STATUS_CODE_TEXT[text] || `状态码 ${text}`;
 }
 
-function statusHint(value: string | null | undefined): string {
-  const text = String(value || "").trim();
+function statusHint(value: string | number | null | undefined): string {
+  const text = String(value ?? "").trim();
   if (!text || !/^\d+$/.test(text) || STATUS_CODE_TEXT[text]) return "";
   return "Temu 接口返回的原始状态码，暂未映射为中文";
+}
+
+function matchesStatus(order: OrderProfitOrdersResponse["orders"][number], preset: OrderStatusPreset): boolean {
+  if (preset === "all") return true;
+  const code = String(order.order_status_code || order.order_status || "").trim();
+  if (/^\d+$/.test(code)) {
+    if (preset === "pending") return code === "2";
+    if (preset === "signed") return code === "5";
+    return false;
+  }
+  return STATUS_PATTERN[preset].test(String(order.order_status || ""));
+}
+
+function sumKnown(values: Array<number | null | undefined>): number | null {
+  const known = values.filter((value): value is number => value !== null && value !== undefined && Number.isFinite(Number(value)));
+  return known.length ? known.reduce((sum, value) => sum + Number(value), 0) : null;
 }
 
 function defaultFilters() {
@@ -48,7 +64,6 @@ function defaultFilters() {
     keyword: "",
     orderNumbers: "",
     salesZero: false,
-    profitStatus: "all",
     country: "all",
     penalty: "all",
   };
@@ -83,7 +98,7 @@ export function OrderProfitOrdersTab({
   const [reloadToken, setReloadToken] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [sortKey, setSortKey] = useState<"" | "order_time" | "item_count" | "gmv_total" | "sales_payback" | "profit">("");
+  const [sortKey, setSortKey] = useState<"" | "order_time" | "item_count" | "gmv_total" | "sales_payback">("");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
   useEffect(() => {
@@ -140,6 +155,7 @@ export function OrderProfitOrdersTab({
         if (cancelled) return;
         const list = payload.months || [];
         setAvailableMonths(list);
+        if (!list.length) setData(null);
         // 首次进入对齐到最近有数据的月份，避免空列表。
         if (list.length) {
           setApplied((current) => (current.months.length ? current : { ...current, months: [list[0]] }));
@@ -147,7 +163,10 @@ export function OrderProfitOrdersTab({
         }
       })
       .catch(() => {
-        if (!cancelled) setAvailableMonths([]);
+        if (!cancelled) {
+          setAvailableMonths([]);
+          setData(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -165,23 +184,29 @@ export function OrderProfitOrdersTab({
       .split(/[\s,，;；]+/)
       .map((value) => value.trim())
       .filter(Boolean);
-    const statusPattern = status === "all" ? null : STATUS_PATTERN[status];
     return orders.filter((order) => {
-      if (statusPattern && !statusPattern.test(order.order_status || "")) return false;
+      if (!matchesStatus(order, status)) return false;
       if (numbers.length) {
         const haystack = `${order.parent_order_sn} ${order.items.map((item) => item.sub_order_sn).join(" ")}`;
         if (!numbers.some((value) => haystack.includes(value))) return false;
       }
       // 缺失值（null）不属于「为 0」，避免把没采到当成 0 参与筛选。
       if (applied.salesZero && (order.sales_payback == null || Number(order.sales_payback) !== 0)) return false;
-      if (applied.profitStatus === "profit" && (order.profit == null || order.profit < 0)) return false;
-      if (applied.profitStatus === "loss" && (order.profit == null || order.profit >= 0)) return false;
       if (applied.country !== "all" && order.site !== applied.country) return false;
       if (applied.penalty === "has" && Number(order.penalty) <= 0) return false;
       if (applied.penalty === "none" && Number(order.penalty) > 0) return false;
       return true;
     });
   }, [orders, applied, status]);
+  const filteredSummary = useMemo(() => ({
+    order_count: visibleOrders.length,
+    sales_payback: sumKnown(visibleOrders.map((order) => order.sales_payback)),
+    item_count: visibleOrders.reduce((sum, order) => sum + Number(order.item_count || 0), 0),
+    sales_reversal: sumKnown(visibleOrders.map((order) => order.sales_reversal)),
+    freight_reversal: sumKnown(visibleOrders.map((order) => order.freight_reversal)),
+    settled_total: sumKnown(visibleOrders.map((order) => order.settled_total)),
+    penalty: sumKnown(visibleOrders.map((order) => order.penalty)),
+  }), [visibleOrders]);
   // 点表头排序：数字列按数值、订单时间按字符串；再点一次切换升降序。
   const sortedOrders = useMemo(() => {
     if (!sortKey) return visibleOrders;
@@ -213,41 +238,17 @@ export function OrderProfitOrdersTab({
   useEffect(() => {
     setPage(1);
   }, [status, applied, pageSize, sortKey, sortDir]);
-  // 先给结论：订单量、回款、利润；成本与费用拆到「成本明细」里，避免一屏十个数字。
-  const primaryCards = useMemo(
-    () => [
-      { label: "订单数", value: numberText(summary?.order_count), tone: "is-info", hint: "当前月份与筛选条件下", glyph: "orders" as ShopDataGlyphName },
-      { label: "销售回款", value: money(summary?.sales_payback), tone: "is-positive", hint: "Temu 已回款的销售额", glyph: "wallet" as ShopDataGlyphName },
-      {
-        label: "采集件数",
-        value: numberText(orders.reduce((sum, order) => sum + Number(order.item_count || 0), 0)),
-        tone: "is-info",
-        hint: "当前月份与筛选条件下",
-        glyph: "orders" as ShopDataGlyphName,
-      },
-    ],
-    [summary, orders],
-  );
-  const secondaryCards = useMemo(
-    () => [
-      { label: "已结算总额", value: money(summary?.settled_total), tone: "is-positive" },
-      {
-        label: "销售冲回",
-        value: money(summary?.sales_reversal == null ? null : -summary.sales_reversal),
-        tone: "is-negative",
-      },
-      { label: "采购成本", value: money(summary?.purchase_cost), tone: "" },
-      { label: "头程运费", value: money(summary?.head_freight), tone: "" },
-      {
-        label: "尾程面单费用",
-        value: money(summary?.tail_freight == null ? null : -summary.tail_freight),
-        tone: "",
-      },
-      { label: "平台罚款", value: money(-(summary?.penalty || 0)), tone: "is-negative" },
-      { label: "广告费用", value: money(-(summary?.ad_cost || 0)), tone: "is-negative" },
-    ],
-    [summary],
-  );
+  const primaryCards = [
+    { label: "筛选订单数", value: numberText(filteredSummary.order_count), tone: "is-info", hint: "当前筛选结果", glyph: "orders" as ShopDataGlyphName },
+    { label: "销售回款", value: filteredSummary.sales_payback === null ? "—" : money(filteredSummary.sales_payback), tone: "is-positive", hint: "— 表示无已采金额", glyph: "wallet" as ShopDataGlyphName },
+    { label: "筛选件数", value: numberText(filteredSummary.item_count), tone: "is-info", hint: "当前筛选结果", glyph: "orders" as ShopDataGlyphName },
+  ];
+  const secondaryCards = [
+    { label: "筛选销售冲回", value: filteredSummary.sales_reversal === null ? "—" : money(filteredSummary.sales_reversal), tone: "is-negative" },
+    { label: "筛选运费冲回", value: filteredSummary.freight_reversal === null ? "—" : money(filteredSummary.freight_reversal), tone: "is-negative" },
+    { label: "筛选结算金额", value: filteredSummary.settled_total === null ? "—" : money(filteredSummary.settled_total), tone: "" },
+    { label: "筛选罚款", value: filteredSummary.penalty === null ? "—" : money(filteredSummary.penalty), tone: "is-negative" },
+  ];
 
   const query = () => {
     if (!draft.months.length) {
@@ -261,45 +262,38 @@ export function OrderProfitOrdersTab({
     setDraft(next);
     setApplied(next);
   };
-  const recalculate = async () => {
-    setBusy(true);
-    try {
-      const result = await orderProfitApi.recalculate();
-      showToast(`已按当前台账成本/费率重算 ${result.updated} 行订单`, "success");
-      setReloadToken((value) => value + 1);
-    } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : String(cause), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
   const exportCsv = () => {
     const headers = [
       "店铺", "PO单号", "子订单数", "订单状态", "订单时间", "SKU数", "件数",
-      "销售回款", "运费回款", "采购成本", "尾程", "总利润",
+      "销售回款", "运费回款", "结算金额", "销售冲回", "运费冲回", "罚款", "笔数", "到账时间", "广告推广费", "SKU", "SPU",
     ];
-    const lines = visibleOrders.map((row) => [
-      row.shop_name || row.mall_id, row.parent_order_sn, row.sub_order_count,
-      row.order_status, row.order_time, row.sku_count, row.item_count,
-      row.sales_payback, row.freight_payback,
-      row.purchase_cost, row.tail_freight, row.profit,
-    ]);
+    const lines = visibleOrders.map((row) => {
+      const skuIds = Array.from(new Set(row.items.map((item) => item.sku_id).filter(Boolean))).join(" / ");
+      const spuIds = Array.from(new Set(row.items.map((item) => item.spu_id).filter(Boolean))).join(" / ");
+      return [
+        row.shop_name || row.mall_id, row.parent_order_sn, row.sub_order_count,
+        statusLabel(row.order_status), row.order_time, row.sku_count, row.item_count,
+        row.sales_payback, row.freight_payback, row.settled_total,
+        row.sales_reversal, row.freight_reversal, row.penalty, row.entry_count,
+        row.arrived_at, "— 订单级广告费未关联", skuIds, spuIds,
+      ];
+    });
     const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const text = "\uFEFF" + [headers, ...lines].map((line) => line.map(escape).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `订单利润_${applied.months.join("_") || "全部"}.csv`;
+    link.download = `采集数据信息_${applied.months.join("_") || "全部"}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  const toggle = (parent: string) => {
+  const toggle = (key: string) => {
     setExpanded((current) => {
       const next = new Set(current);
-      if (next.has(parent)) next.delete(parent);
-      else next.add(parent);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -371,7 +365,7 @@ export function OrderProfitOrdersTab({
           <summary>
             <ShopDataGlyph name="search" />
             <span>更多筛选</span>
-            <small>盈利状态 · 国家 · 平台罚款 · 批量订单号</small>
+            <small>国家 · 平台罚款 · 批量订单号</small>
           </summary>
           <div className="op-disclosure-body">
             <div className="op-filter-row op-filter-row-secondary">
@@ -386,14 +380,6 @@ export function OrderProfitOrdersTab({
                     if (event.key === "Enter") query();
                   }}
                 />
-              </label>
-              <label className="op-field">
-                <span>盈利状态</span>
-                <select value={draft.profitStatus} onChange={(event) => setDraft({ ...draft, profitStatus: event.target.value })}>
-                  <option value="all">全部</option>
-                  <option value="profit">仅盈利</option>
-                  <option value="loss">仅亏损</option>
-                </select>
               </label>
               <label className="op-field">
                 <span>国家</span>
@@ -462,7 +448,7 @@ export function OrderProfitOrdersTab({
       <SectionCard
         className="op-section-table"
         title="采集数据信息"
-        desc="筛选历史采集订单；展开可查看订单商品与财务明细。利润核算规则暂未启用。"
+        desc="筛选历史采集订单；展开查看 SKU、冲回、成本参考与运单号。利润核算暂不展示。"
         icon="receipt"
         scene="orders"
         meta={
@@ -499,22 +485,25 @@ export function OrderProfitOrdersTab({
                 <th><button type="button" className={`op-th-sort ${sortKey === "item_count" ? "is-active" : ""}`} onClick={() => toggleSort("item_count")}>SKU/件数<i>{sortArrow("item_count")}</i></button></th>
                 <th className="op-num"><button type="button" className={`op-th-sort ${sortKey === "sales_payback" ? "is-active" : ""}`} onClick={() => toggleSort("sales_payback")}>销售回款<i>{sortArrow("sales_payback")}</i></button></th>
                 <th className="op-num">运费回款</th>
-                <th className="op-num">采购成本</th>
-                <th className="op-num">尾程</th>
-                <th className="op-num"><button type="button" className={`op-th-sort ${sortKey === "profit" ? "is-active" : ""}`} onClick={() => toggleSort("profit")}>总利润<i>{sortArrow("profit")}</i></button></th>
+                <th className="op-num">结算金额</th>
+                <th className="op-num">销售冲回</th>
+                <th className="op-num">运费冲回</th>
+                <th className="op-num">广告推广费</th>
+                <th className="op-num">罚款</th>
+                <th>到账时间 / 笔数</th>
               </tr>
             </thead>
             <tbody>
               {!visibleOrders.length && !loading ? (
                 <tr>
-                  <td colSpan={11}>
+                  <td colSpan={14}>
                     <EmptyBlock
                       compact
                       art="orders"
                       title={orders.length ? "当前筛选没有订单" : "还没有订单数据"}
                       desc={
                         orders.length
-                          ? "调整订单号、盈利状态、国家或罚款筛选后再试。"
+                          ? "调整订单号、国家或罚款筛选后再试。"
                           : "去「数据采集」页签，先在 Temu 订单列表页采集，再打开订单详情页补金额。"
                       }
                       action={
@@ -529,15 +518,14 @@ export function OrderProfitOrdersTab({
                 </tr>
               ) : null}
               {pagedOrders.map((row) => {
-                const open = expanded.has(row.parent_order_sn);
+                const orderKey = `${row.shop_name || row.mall_id}|${row.parent_order_sn}`;
+                const open = expanded.has(orderKey);
                 return (
                   <FragmentRow
-                    key={row.parent_order_sn}
+                    key={orderKey}
                     row={row}
                     open={open}
-                    shop={shop}
-                    onToggle={() => toggle(row.parent_order_sn)}
-                    onCostSaved={() => setReloadToken((value) => value + 1)}
+                    onToggle={() => toggle(orderKey)}
                   />
                 );
               })}
@@ -586,15 +574,11 @@ export function OrderProfitOrdersTab({
 function FragmentRow({
   row,
   open,
-  shop,
   onToggle,
-  onCostSaved,
 }: {
   row: OrderProfitOrdersResponse["orders"][number];
   open: boolean;
-  shop: string;
   onToggle: () => void;
-  onCostSaved: () => void;
 }) {
   return (
     <>
@@ -618,21 +602,22 @@ function FragmentRow({
         </td>
         <td className="op-mono">{row.parent_order_sn}</td>
         <td>
-          <span className="op-badge" title={statusHint(row.order_status)}>{statusLabel(row.order_status)}</span>
+          <span className="op-badge" title={statusHint(row.order_status_code || row.order_status)}>{statusLabel(row.order_status_code || row.order_status)}</span>
         </td>
         <td className="op-muted">{row.order_time || "—"}</td>
         <td>{row.sku_count} / {row.item_count}</td>
         <td className="op-num">{money(row.sales_payback)}</td>
         <td className="op-num">{money(row.freight_payback)}</td>
-        <td className="op-num">
-          <EditableCost row={row} shop={shop} onSaved={onCostSaved} />
-        </td>
-        <td className="op-num">{money(row.tail_freight == null ? null : -row.tail_freight)}</td>
-        <td className={`op-num ${amountTone(row.profit)}`}>{money(row.profit)}</td>
+        <td className="op-num">{money(row.settled_total)}</td>
+        <td className="op-num">{money(row.sales_reversal)}</td>
+        <td className="op-num">{money(row.freight_reversal)}</td>
+        <td className="op-num">{row.ad_cost == null ? "—" : money(row.ad_cost)}</td>
+        <td className="op-num">{row.penalty == null ? "—" : money(row.penalty)}</td>
+        <td>{row.arrived_at || "—"}{row.entry_count ? ` · ${row.entry_count} 笔` : ""}</td>
       </tr>
       {open ? (
         <tr className="op-detail-row">
-          <td colSpan={11}>
+          <td colSpan={14}>
             <div className="op-sub-table-wrap">
               <table className="op-table op-sub-table">
                 <thead>
@@ -644,8 +629,7 @@ function FragmentRow({
                     <th className="op-num">件数</th>
                     <th className="op-num">申报价</th>
                     <th className="op-num">尾程(CNY)</th>
-                    <th className="op-num">采购成本</th>
-                    <th className="op-num">预估利润</th>
+                    <th className="op-num">SKU 成本</th>
                     <th>运单号</th>
                   </tr>
                 </thead>
@@ -663,13 +647,12 @@ function FragmentRow({
                       <td className="op-num">{money(item.declared_price)}</td>
                       <td className="op-num">{money(item.tail_freight_cny)}</td>
                       <td className="op-num">
-                        {item.purchase_cost_cny === null || item.purchase_cost_cny === undefined ? (
-                          <span className="op-chip is-warn">待维护</span>
+                        {item.sku_manual_cost_cny === null || item.sku_manual_cost_cny === undefined ? (
+                          <span className="op-chip is-warn">待填</span>
                         ) : (
-                          money(item.purchase_cost_cny)
+                          money(item.sku_manual_cost_cny ?? item.purchase_cost_cny)
                         )}
                       </td>
-                      <td className={`op-num ${amountTone(item.profit_estimate_cny)}`}>{money(item.profit_estimate_cny)}</td>
                       <td className="op-mono">{item.tracking_no || "—"}</td>
                     </tr>
                   ))}
@@ -683,70 +666,3 @@ function FragmentRow({
   );
 }
 
-/** 采购成本可手工填写：点数字进入编辑，回车保存，留空清除。 */
-function EditableCost({
-  row,
-  shop,
-  onSaved,
-}: {
-  row: OrderProfitOrdersResponse["orders"][number];
-  shop: string;
-  onSaved: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const [saving, setSaving] = useState(false);
-  const current = Number(row.purchase_cost || 0);
-
-  const commit = async () => {
-    const text = value.trim();
-    const next = text === "" ? null : Number(text);
-    if (next !== null && (!Number.isFinite(next) || next < 0)) {
-      showToast("采购成本请填 0 或正数；留空表示清除", "error");
-      return;
-    }
-    setSaving(true);
-    try {
-      await orderProfitApi.updateOrderCost(row.parent_order_sn, next, shop);
-      setEditing(false);
-      onSaved();
-    } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : String(cause), "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!editing) {
-    return (
-      <button
-        type="button"
-        className={`op-cost-cell${current > 0 ? "" : " is-empty"}`}
-        title="点击修改这单的采购成本（按件数分摊到 SKU）"
-        onClick={() => {
-          setValue(current > 0 ? String(current) : "");
-          setEditing(true);
-        }}
-      >
-        {current > 0 ? money(current) : "待填写"}
-      </button>
-    );
-  }
-  return (
-    <input
-      className="op-cost-input"
-      type="number"
-      min={0}
-      step="0.01"
-      autoFocus
-      disabled={saving}
-      value={value}
-      onChange={(event) => setValue(event.target.value)}
-      onBlur={() => void commit()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") void commit();
-        if (event.key === "Escape") setEditing(false);
-      }}
-    />
-  );
-}

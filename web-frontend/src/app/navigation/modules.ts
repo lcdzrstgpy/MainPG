@@ -52,6 +52,8 @@ export type WorkspaceNavigationGroupId =
   | "order_profit"
   | "order_profit_temu_group"
   | "order_profit_freight_group"
+  | "order_profit_cost_workflow"
+  | "order_profit_profit_workflow"
   | "overseas_listing"
   | "personal_center"
   | "system_settings"
@@ -277,18 +279,13 @@ const sourcingLedger: WorkspaceModule = {
   description: "采集货源、Temu 申报价、利润核算与入产品库",
 };
 
-/**
- * 店铺数据侧栏：数据量偏少的页面合并展示。
- * 经营概览 = 首页指标 + 流量 + 销量；账户资金 = 对账流水 + 结算回款。
- * 2026-11-09：成本桥接改造期间，旧的六个子板块先从侧栏隐藏（路由保留），
- * 「店铺绑定」与「链接成本」作为两个独立入口；验收后再清理旧代码。
- */
+/** 业务入口按数据采集、成本填入、利润核算组织，旧数据页面保留路由。 */
 const orderProfitBindingModule: WorkspaceModule = {
   id: "order_profit_binding",
-  label: "账号与采集设置",
+  label: "账号绑定",
   icon: "",
   iconClass: "iconfont icon-user",
-  description: "绑定 TEMU、店小秘与采集平台账号",
+  description: "管理 TEMU 店铺账号绑定",
 };
 
 const orderProfitCostModule: WorkspaceModule = {
@@ -304,7 +301,7 @@ const orderProfitFreightModule: WorkspaceModule = {
   label: "单号数据对齐",
   icon: "",
   iconClass: "iconfont icon-orderedlist",
-  description: "店小秘 XM 单号与头程金额采集和对齐",
+  description: "XM/头程平台自动采集接口待接入；现有对齐链路可在下方打开",
 };
 
 const orderProfitReservedModule: WorkspaceModule = {
@@ -326,7 +323,7 @@ const orderProfitModules: WorkspaceModule[] = [
   },
   {
     id: "order_profit_orders",
-    label: "订单列表",
+    label: "采集数据信息",
     icon: "",
     iconClass: "iconfont icon-orderedlist",
     description: "全部/待发货/已发货/已签收/已取消订单",
@@ -342,7 +339,7 @@ const orderProfitModules: WorkspaceModule[] = [
   },
   {
     id: "order_profit_capture",
-    label: "数据采集",
+    label: "订单信息采集",
     icon: "",
     iconClass: "iconfont icon-cloud-download",
     description: "插件会话、一键采集与实时进度",
@@ -529,7 +526,7 @@ const orderProfitWorkflow: WorkspaceNavigationGroup = {
   label: "数据采集",
   icon: "",
   iconClass: "iconfont icon-cloud-download",
-  description: "TEMU 订单与对账采集及订单信息查询",
+  description: "TEMU 订单与对账采集、历史订单查询及现有 XM 对齐入口",
   defaultChildId: "order_profit_capture",
   children: [
     {
@@ -557,14 +554,32 @@ const orderProfitWorkflow: WorkspaceNavigationGroup = {
       label: "运费平台采集",
       icon: "",
       iconClass: "iconfont icon-orderedlist",
-      description: "店小秘 XM 单号与头程金额对齐",
+      description: "自动采集接口待接入；查看现有店小秘 XM 对齐",
       defaultChildId: "order_profit_freight",
       children: [orderProfitFreightModule],
     },
     orderProfitBindingModule,
-    orderProfitCostModule,
-    orderProfitReservedModule,
   ],
+};
+
+const orderProfitCostWorkflow: WorkspaceNavigationGroup = {
+  id: "order_profit_cost_workflow",
+  label: "成本填入",
+  icon: "",
+  iconClass: "iconfont icon-calculator",
+  description: "按 SKU 维护人工单件成本",
+  defaultChildId: "order_profit_costs",
+  children: [orderProfitCostModule],
+};
+
+const orderProfitProfitWorkflow: WorkspaceNavigationGroup = {
+  id: "order_profit_profit_workflow",
+  label: "利润核算（暂定）",
+  icon: "",
+  iconClass: "iconfont icon-dashboard",
+  description: "利润核算规则待确认",
+  defaultChildId: "order_profit_profit",
+  children: [orderProfitReservedModule],
 };
 
 export const workspaceModules: WorkspaceNavigationItem[] = [
@@ -595,10 +610,13 @@ export const workspaceModules: WorkspaceNavigationItem[] = [
     label: "数据信息",
     icon: "",
     iconClass: "iconfont icon-reconciliation",
-    description: "商品核价及利润、店铺数据管理",
+    description: "商品核价、货源与利润活动",
     defaultChildId: "sourcing_ledger",
-    children: [sourcingWorkflow, orderProfitWorkflow],
+    children: [sourcingWorkflow],
   },
+  orderProfitWorkflow,
+  orderProfitCostWorkflow,
+  orderProfitProfitWorkflow,
   {
     // 个人中心仍是单个页签模块，但侧栏里按分组展开二级面板。
     id: "personal_center",
@@ -653,6 +671,8 @@ export const workspacePageModules: WorkspaceModule[] = [
   ...orderProfitModules,
   orderProfitBindingModule,
   orderProfitCostModule,
+  orderProfitFreightModule,
+  orderProfitReservedModule,
   ...orderProfitLegacyModules,
   personalCenter,
 ];

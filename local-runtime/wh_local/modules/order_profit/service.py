@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -1271,6 +1272,7 @@ class OrderProfitService:
                 "currency": _text(raw.get("currency")) or "CNY",
                 "settlement_amount": _float(raw.get("settlement_amount")),
                 "penalty_amount": _float(raw.get("penalty_amount")),
+                "entry_count": _int(raw.get("entry_count")),
                 "batch_no": _text(raw.get("batch_no")),
                 "flow_id": _text(raw.get("flow_id")),
                 "doc_no": _text(raw.get("doc_no")),
@@ -1677,6 +1679,10 @@ class OrderProfitService:
             "source": _text(raw.get("source")),
             "captured_at": _text(raw.get("captured_at")) or _now(),
         }
+        if item["sku_id"] and item["shop_name"]:
+            item["sku_manual_cost_cny"] = self._repository.sku_manual_cost(
+                workspace_id, item["shop_name"], item["sku_id"]
+            )
         cost = self._repository.sourcing_cost(
             workspace_id,
             skc_id=item["skc_id"],
@@ -1780,6 +1786,74 @@ class OrderProfitService:
         )
         return {"items": rows, "total": len(rows), "shop": shop or "all"}
 
+    def preview_sku_costs(
+        self,
+        workspace_id: str,
+        items: list[Mapping[str, Any]],
+        *,
+        shop: str = "all",
+    ) -> dict[str, Any]:
+        existing = self._repository.list_distinct_skus(workspace_id, shop="all")
+        visible = existing if shop in {"", "all"} else [row for row in existing if row["shop_name"] == shop]
+        by_shop_sku = {(row["shop_name"], row["sku_id"]): row for row in visible}
+        shops_by_sku: dict[str, set[str]] = {}
+        for row in existing:
+            shops_by_sku.setdefault(row["sku_id"], set()).add(row["shop_name"])
+        normalized: dict[tuple[str, str], dict[str, Any]] = {}
+        issues: list[dict[str, Any]] = []
+        conflicted: set[tuple[str, str]] = set()
+        for item in items:
+            sku = _text(item.get("sku_id"))
+            raw_cost = item.get("unit_cost_cny")
+            row_number = item.get("row")
+            if not sku:
+                issues.append({"row": row_number, "sku_id": "", "reason": "SKU 为空"})
+                continue
+            if raw_cost in (None, ""):
+                continue
+            cost = _float(raw_cost)
+            requested_shop = _text(item.get("shop_name")) if item.get("shop_name") is not None else shop
+            if requested_shop != "all":
+                target_shop = requested_shop
+                if (target_shop, sku) not in by_shop_sku:
+                    issues.append({"row": row_number, "sku_id": sku, "reason": "SKU 不在所选店铺的已采订单中"})
+                    continue
+            elif len(shops_by_sku.get(sku, set())) > 1:
+                issues.append({"row": row_number, "sku_id": sku, "reason": "同 SKU 跨店存在，请选择具体店铺"})
+                continue
+            elif shops_by_sku.get(sku):
+                target_shop = next(iter(shops_by_sku[sku]))
+            else:
+                issues.append({"row": row_number, "sku_id": sku, "reason": "SKU 不在已采订单中"})
+                continue
+            key = (target_shop, sku)
+            if cost is None or cost < 0 or not math.isfinite(cost):
+                issues.append({"row": row_number, "sku_id": sku, "reason": "成本必须为有限的 0 或正数"})
+                conflicted.add(key)
+                normalized.pop(key, None)
+                continue
+            previous = normalized.get(key)
+            if previous and previous["unit_cost_cny"] != cost:
+                issues.append({"row": row_number, "sku_id": sku, "reason": "模板内同 SKU 成本冲突"})
+                conflicted.add(key)
+                normalized.pop(key, None)
+                continue
+            if key not in conflicted:
+                old = by_shop_sku.get(key, {}).get("sku_manual_cost_cny")
+                normalized[key] = {
+                    "sku_id": sku,
+                    "unit_cost_cny": cost,
+                    "previous_cost_cny": old,
+                    "shop_name": target_shop,
+                }
+        return {
+            "preview": True,
+            "items": list(normalized.values()),
+            "applied": [],
+            "skipped": [],
+            "issues": issues,
+        }
+
     def save_sku_costs(
         self,
         workspace_id: str,
@@ -1789,22 +1863,29 @@ class OrderProfitService:
     ) -> dict[str, Any]:
         normalized: dict[str, dict[str, Any]] = {}
         conflicts: list[dict[str, str]] = []
+        known = {(row["shop_name"], row["sku_id"]) for row in self._repository.list_distinct_skus(workspace_id, shop="all")}
+        conflicted: set[tuple[str, str]] = set()
         for item in items:
             sku = _text(item.get("sku_id"))
+            target_shop = _text(item.get("shop_name")) if "shop_name" in item else _text(shop)
             raw_cost = item.get("unit_cost_cny")
             if not sku or raw_cost in (None, ""):
                 continue
             cost = _float(raw_cost)
-            if cost is None or cost < 0:
-                conflicts.append({"sku_id": sku, "reason": "成本必须为 0 或正数"})
+            key = (target_shop, sku)
+            if cost is None or cost < 0 or not math.isfinite(cost):
+                conflicts.append({"sku_id": sku, "reason": "成本必须为有限的 0 或正数"})
+                conflicted.add(key)
+                normalized.pop(key, None)
                 continue
-            previous = normalized.get(sku)
+            previous = normalized.get(key)
             if previous is not None and previous["unit_cost_cny"] != cost:
                 conflicts.append({"sku_id": sku, "reason": "模板内同 SKU 成本冲突"})
-                normalized.pop(sku, None)
+                conflicted.add(key)
+                normalized.pop(key, None)
                 continue
-            if not any(row.get("sku_id") == sku and row.get("reason") == "模板内同 SKU 成本冲突" for row in conflicts):
-                normalized[sku] = {"sku_id": sku, "unit_cost_cny": cost}
+            if key not in conflicted:
+                normalized[key] = {"sku_id": sku, "unit_cost_cny": cost, "shop_name": target_shop}
         result = self._repository.set_sku_manual_costs(
             workspace_id, list(normalized.values()), shop=shop
         )
@@ -1837,8 +1918,37 @@ class OrderProfitService:
             limit=limit,
             offset=offset,
         )
+        sku_costs = self._repository.list_distinct_skus(workspace_id, shop=scope)
+        sku_cost_map = {(str(row.get("shop_name") or ""), str(row.get("sku_id") or "")): _float(row.get("sku_manual_cost_cny")) for row in sku_costs}
+        for item in items:
+            key = (str(item.get("shop_name") or ""), str(item.get("sku_id") or ""))
+            item["sku_manual_cost_cny"] = sku_cost_map.get(key)
         orders = self._group_orders(items)
         summary = self._summary_from_orders(orders)
+        order_shop_pairs = [
+            (str(order.get("shop_name") or ""), str(order.get("parent_order_sn") or ""))
+            for order in orders
+        ]
+        settlement_data = self._repository.settlements_by_order(workspace_id, order_shop_pairs)
+        for order in orders:
+            key = (str(order.get("shop_name") or ""), str(order.get("parent_order_sn") or ""))
+            settlement = settlement_data.get(key) or {}
+            if settlement:
+                order["settled_total"] = _float(settlement.get("settlement_amount"))
+                order["sales_reversal"] = _float(settlement.get("sales_reversal"))
+                order["freight_reversal"] = _float(settlement.get("freight_reversal"))
+                order["penalty"] = _float(settlement.get("penalty_amount")) or 0.0
+                order["entry_count"] = int(settlement.get("entry_count") or 0)
+                order["arrived_at"] = _text(settlement.get("first_arrive"))
+            else:
+                order["settled_total"] = None
+                order["entry_count"] = 0
+                order["arrived_at"] = ""
+            # The client finance schema has no PO relation; never infer one from notes.
+            order["ad_cost"] = None
+            order["penalty"] = order.get("penalty", 0.0)
+            for item in order.get("items", []):
+                item["sku_manual_cost_cny"] = _float(item.get("sku_manual_cost_cny"))
         finance = self._repository.finance_totals(workspace_id, month, scope, months=months)
         summary["ad_cost"] = finance["ad_cost"]
         summary["penalty"] = finance["penalty"]

@@ -30,6 +30,9 @@ test("top level navigation groups image services, overseas listing, data and set
     "ai_image_service",
     "overseas_listing",
     "data_insights",
+    "order_profit",
+    "order_profit_cost_workflow",
+    "order_profit_profit_workflow",
     "personal_center",
     "system_settings",
   ]);
@@ -38,6 +41,9 @@ test("top level navigation groups image services, overseas listing, data and set
     "图像服务",
     "海外上架",
     "数据信息",
+    "数据采集",
+    "成本填入",
+    "利润核算（暂定）",
     "个人中心",
     "系统设置",
   ]);
@@ -138,8 +144,8 @@ test("data insights groups sourcing profit and store data management", () => {
   const dataInsights = findGroup("data_insights");
 
   assert.equal(dataInsights?.label, "数据信息");
-  assert.deepEqual(dataInsights?.children.map((child) => child.id), ["sourcing_workflow", "order_profit"]);
-  assert.deepEqual(dataInsights?.children.map((child) => child.label), ["商品核价及利润", "店铺数据管理"]);
+  assert.deepEqual(dataInsights?.children.map((child) => child.id), ["sourcing_workflow"]);
+  assert.deepEqual(dataInsights?.children.map((child) => child.label), ["商品核价及利润"]);
 
   const sourcingWorkflow = findGroup("sourcing_workflow");
   assert.equal(sourcingWorkflow?.defaultChildId, "sourcing_ledger");
@@ -151,11 +157,17 @@ test("data insights groups sourcing profit and store data management", () => {
   ]);
 
   const storeData = findGroup("order_profit");
-  assert.equal(storeData?.defaultChildId, "order_profit_binding");
+  assert.equal(storeData?.defaultChildId, "order_profit_capture");
   assert.deepEqual(
     storeData?.children.filter((child) => !isWorkspaceNavigationGroup(child) && !child.hiddenFromSidebar).map((child) => child.id),
-    ["order_profit_binding", "order_profit_costs"],
+    ["order_profit_binding"],
   );
+  assert.deepEqual(findGroup("order_profit_temu_group")?.children.map((child) => child.id), [
+    "order_profit_capture", "order_profit_orders",
+  ]);
+  assert.deepEqual(findGroup("order_profit_freight_group")?.children.map((child) => child.id), ["order_profit_freight"]);
+  assert.equal(findGroup("order_profit_cost_workflow")?.defaultChildId, "order_profit_costs");
+  assert.equal(findGroup("order_profit_profit_workflow")?.defaultChildId, "order_profit_profit");
   // 合并前的单页入口仍保留在页面路由里，避免浏览器已保存的旧页签失效。
   for (const legacyId of [
     "order_profit_home",

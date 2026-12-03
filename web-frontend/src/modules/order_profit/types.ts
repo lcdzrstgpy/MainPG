@@ -80,6 +80,7 @@ export type OrderProfitRow = {
   mall_id: string;
   site: string;
   order_status: string;
+  order_status_code?: string;
   order_time: string;
   sub_order_count: number;
   item_count: number;
@@ -91,11 +92,13 @@ export type OrderProfitRow = {
   freight_payback: number | null;
   freight_reversal: number | null;
   settled_total: number | null;
+  ad_cost: number | null;
   purchase_cost: number | null;
   head_freight: number | null;
   tail_freight: number | null;
-  penalty: number;
-  ad_cost: number;
+  penalty: number | null;
+  entry_count?: number;
+  arrived_at?: string;
   profit: number | null;
   profit_rate: number | null;
   items: OrderProfitItem[];

@@ -1448,7 +1448,7 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
             text_reserve_units, text_charge_units,
             image_reserve_units, image_charge_units, updated_by
         )
-        VALUES (1, 1, 10, 100, 50, 50, 400, 350, 'system')
+        VALUES (1, 1, 10, 100, 50, 50, 250, 200, 'system')
         ON CONFLICT(rule_id) DO NOTHING
         """
     )
@@ -1466,8 +1466,8 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
                 points_per_cny = 100,
                 text_reserve_units = 50,
                 text_charge_units = 50,
-                image_reserve_units = 400,
-                image_charge_units = 350,
+                image_reserve_units = 250,
+                image_charge_units = 200,
                 updated_at = datetime('now'),
                 updated_by = 'system:product_link_bundle_v2'
             WHERE rule_id = 1
@@ -1475,6 +1475,55 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             "INSERT INTO billing_runtime_meta (meta_key, meta_value) VALUES ('product_link_bundle_pricing_v2', 'applied')"
+        )
+    # 单次改价：AI 处理单条链接从 40 积分下调到 25 积分（文本 5 + 主图 20）。
+    # 同样用 marker 保证只执行一次，不覆盖管理员此后的手动调价。
+    pricing_25_marker = conn.execute(
+        "SELECT meta_value FROM billing_runtime_meta WHERE meta_key = 'product_link_pricing_25_v1'"
+    ).fetchone()
+    if pricing_25_marker is None:
+        rule = conn.execute(
+            "SELECT rule_version FROM billing_pricing_rules WHERE rule_id = 1"
+        ).fetchone()
+        next_version = (int(rule["rule_version"]) if rule is not None else 0) + 1
+        conn.execute(
+            """
+            UPDATE billing_pricing_rules
+            SET rule_version = ?,
+                text_reserve_units = 50,
+                text_charge_units = 50,
+                image_reserve_units = 250,
+                image_charge_units = 200,
+                effective_at = datetime('now'),
+                updated_at = datetime('now'),
+                updated_by = 'system:product_link_pricing_25_v1'
+            WHERE rule_id = 1
+            """,
+            (next_version,),
+        )
+        conn.execute(
+            "DELETE FROM billing_pricing_items WHERE rule_version = ?",
+            (next_version,),
+        )
+        for feature_key, charge in (
+            ("title", 50),
+            ("description", 50),
+            ("product_dimensions", 40),
+            ("four_grid", 60),
+            ("detail_images", 50),
+        ):
+            conn.execute(
+                """
+                INSERT INTO billing_pricing_items (
+                    rule_version, feature_key, charge_points,
+                    intercept_refund_ratio, no_return_refund_ratio
+                )
+                VALUES (?, ?, ?, 0.5, 1.0)
+                """,
+                (next_version, feature_key, charge),
+            )
+        conn.execute(
+            "INSERT INTO billing_runtime_meta (meta_key, meta_value) VALUES ('product_link_pricing_25_v1', 'applied')"
         )
     # Seed the per-subitem pricing for the current rule version.  A marker
     # prevents every startup from overwriting an administrator's later revision;
@@ -1493,13 +1542,13 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
             (rule_version,),
         ).fetchone()
         if existing_items is None:
-            # 单位（tenths of a point）：8/8/7/12/10 积分 = 80/80/70/120/100 单位，合计 450 单位。
+            # 单位（tenths of a point）：5/5/4/6/5 积分 = 50/50/40/60/50 单位，合计 250 单位（25 积分/条）。
             default_items = (
-                ("title", 80, 0.5, 1.0),
-                ("description", 80, 0.5, 1.0),
-                ("product_dimensions", 70, 0.5, 1.0),
-                ("four_grid", 120, 0.5, 1.0),
-                ("detail_images", 100, 0.5, 1.0),
+                ("title", 50, 0.5, 1.0),
+                ("description", 50, 0.5, 1.0),
+                ("product_dimensions", 40, 0.5, 1.0),
+                ("four_grid", 60, 0.5, 1.0),
+                ("detail_images", 50, 0.5, 1.0),
             )
             for feature_key, charge, intercept_ratio, no_return_ratio in default_items:
                 conn.execute(

@@ -1063,10 +1063,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   };
 
   // 重新处理失败/待确认项：以这些草稿为新的批次重新走处理流水线（async_mode 后台执行）。
-  // 手动重试 = 付费重试：无论最终成功或失败都按 35-45 积分/条计费，提交前需确认。
+  // 手动重试 = 付费重试：无论最终成功或失败都按 20-25 积分/条计费，提交前需确认。
   const retryFailed = async (draftIds: number[]) => {
     if (!draftIds.length || !batch || batchProcessing || startInFlightRef.current) return;
-    if (!window.confirm(`重新处理 ${draftIds.length} 条失败链接将按单条 35-45 积分计费，无论最终成功或失败均会扣费，确认继续？`)) return;
+    if (!window.confirm(`重新处理 ${draftIds.length} 条失败链接将按单条 20-25 积分计费，无论最终成功或失败均会扣费，确认继续？`)) return;
     startInFlightRef.current = true;
     setLoading(true);
     setMessage('');

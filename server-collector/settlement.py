@@ -8,8 +8,10 @@
 from __future__ import annotations
 
 import base64
+import calendar
 import io
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -149,6 +151,40 @@ def _beijing_now() -> datetime:
 
 def format_time(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def collection_range(store: Any, now: datetime | None = None) -> dict[str, Any]:
+    settings = store.settings() if store is not None else {}
+    rotation = settings.get("rotation") or {}
+    value = rotation.get("months", 3) if isinstance(rotation, dict) else 3
+    try:
+        months = int(value) if not isinstance(value, bool) else 3
+    except (TypeError, ValueError, OverflowError):
+        months = 3
+    months = max(1, min(12, months))
+    now = (now or _beijing_now()).astimezone(BEIJING)
+    year, month0 = divmod(now.year * 12 + now.month - 1 - months, 12)
+    start = now.replace(year=year, month=month0 + 1,
+                        day=min(now.day, calendar.monthrange(year, month0 + 1)[1]),
+                        hour=0, minute=0, second=0, microsecond=0)
+    end = now.replace(hour=23, minute=59, second=59, microsecond=999000)
+    return {"months": months, "requested_start": start.date().isoformat(),
+            "requested_end": end.date().isoformat(),
+            "requested_start_at": start.isoformat(), "requested_end_at": end.isoformat()}
+
+
+def range_timestamps(date_range: dict[str, Any]) -> tuple[int, int]:
+    return tuple(int(datetime.fromisoformat(date_range[key]).timestamp() * 1000)
+                 for key in ("requested_start_at", "requested_end_at"))
+
+
+def ranged_export_body(source: Any, date_range: dict[str, Any]) -> dict[str, Any]:
+    if (not isinstance(source, dict)
+            or not all(key in source for key in ("beginTime", "endTime", "taskType"))
+            or source.get("taskType") is None):
+        raise RuntimeError("对账导出日期契约未确认（缺少 beginTime/endTime/taskType），请在对账中心选择日期并手动导出一次后重试")
+    begin, end = range_timestamps(date_range)
+    return {**source, "beginTime": begin, "endTime": end, "fundDetailExport": True}
 
 
 # ---------- 录制导出请求模板 ----------
@@ -336,12 +372,6 @@ def poll_export_history(
             fresh = [row for row in ready if str(row.get("id")) not in baseline]
             fresh_detailed = [row for row in fresh if row.get("fundDetailExport") is not False]
             candidate = next(iter(fresh_detailed + fresh), None)
-            if candidate is None and time.time() - started > 90:
-                # 等了 90 秒还没出现本次新任务，才退回历史里任意已生成的任务。
-                ready_detailed = [
-                    row for row in ready if row.get("fundDetailExport") is not False
-                ]
-                candidate = next(iter(ready_detailed + ready), None)
             if candidate:
                 return candidate
             last_text = (
@@ -582,11 +612,11 @@ CLICK_TEXT_JS = """(word) => {
   return 'none';
 }"""
 
-HAS_BUTTON_JS = """(needle) => Array.from(document.querySelectorAll('button'))
-    .some((b) => (b.innerText || '').includes(needle))"""
-
 # 对账中心「导出历史」里按站点给按钮：财务明细才是 PO 级结算 + 违规扣款。
 BILL_DETAIL_LABELS = ("下载财务明细(美国)", "下载财务明细(全球)", "下载财务明细(欧区)")
+# 报表异步生成：默认等 20 分钟，每 15 秒重开一次导出历史刷新状态。
+EXPORT_WAIT_SECONDS = max(120, int(os.environ.get("SETTLE_EXPORT_WAIT", "1200")))
+EXPORT_POLL_SECONDS = max(5, int(os.environ.get("SETTLE_EXPORT_POLL", "15")))
 
 
 def _click_text_js(page: Any, text: str) -> str:
@@ -596,29 +626,47 @@ def _click_text_js(page: Any, text: str) -> str:
         return "none"
 
 
-def _has_button_text(page: Any, needle: str) -> bool:
-    try:
-        return bool(page.evaluate(HAS_BUTTON_JS, needle))
-    except Exception:  # noqa: BLE001
-        return False
+OPEN_HISTORY_JS = """() => {
+  const leaves = Array.from(document.querySelectorAll('div, span, a, button'))
+      .filter((n) => !n.children.length && (n.innerText || '').trim() === '导出历史');
+  if (!leaves.length) return 'none';
+  // 页面里「导出历史」有两处：左侧导航和工具栏。工具栏那个在最靠后，点它才会弹出报表抽屉。
+  leaves[leaves.length - 1].click();
+  return 'leaf';
+}"""
 
 
 def _open_export_history(page: Any) -> bool:
-    """点工具栏的「导出历史」，弹出报表列表；列表里同时有「下载财务明细」按钮。"""
-    for attempt in range(2):
-        mode = _click_text_js(page, "导出历史")
-        page.wait_for_timeout(2500)
-        if _has_button_text(page, "下载财务明细"):
+    """点工具栏的「导出历史」，弹出报表抽屉；抽屉里才有「下载财务明细」。"""
+    for attempt in range(3):
+        if _history_visible(page):
             return True
-        if mode == "none":
-            break
+        try:
+            page.evaluate(OPEN_HISTORY_JS)
+        except Exception:  # noqa: BLE001
+            pass
+        page.wait_for_timeout(2500)
+        if _history_visible(page):
+            return True
         if attempt == 0:
             try:
                 page.keyboard.press("Escape")
             except Exception:  # noqa: BLE001
                 pass
             page.wait_for_timeout(1200)
-    return _has_button_text(page, "下载财务明细")
+    return _history_visible(page)
+
+
+def _refresh_export_history(page: Any) -> bool:
+    """关掉再打开导出历史，强制重新拉一次报表生成状态。"""
+    try:
+        page.keyboard.press("Escape")
+    except Exception:  # noqa: BLE001
+        pass
+    page.wait_for_timeout(1200)
+    if _history_visible(page):
+        return True
+    return _open_export_history(page)
 
 
 def _create_bill_export(page: Any) -> bool:
@@ -629,12 +677,48 @@ def _create_bill_export(page: Any) -> bool:
     try:
         page.get_by_text("导出列表 + 账务详情", exact=False).first.click(timeout=6000, force=True)
     except Exception:  # noqa: BLE001
-        pass
+        page.evaluate(
+            """() => {
+                const leaf = Array.from(document.querySelectorAll('*'))
+                    .find((n) => !n.children.length
+                        && (n.innerText || '').trim() === '导出列表 + 账务详情');
+                if (leaf) leaf.click();
+            }"""
+        )
     page.wait_for_timeout(800)
+    # 弹窗里只有两个单选：第一个是「导出列表」，第二个才是「导出列表 + 账务详情」。
+    # 财务明细只在第二个选项里，选错会导出一个没有结算数据的报表。
+    page.evaluate(
+        """() => {
+            const radios = Array.from(document.querySelectorAll('input[type=radio]'));
+            if (radios.length >= 2) radios[radios.length - 1].click();
+        }"""
+    )
+    page.wait_for_timeout(600)
+    detail_selected = page.evaluate(
+        """() => {
+            const radios = Array.from(document.querySelectorAll('input[type=radio]'));
+            return radios.length >= 2 && radios[radios.length - 1].checked;
+        }"""
+    )
+    if not detail_selected:
+        raise RuntimeError("导出弹窗没有选中「导出列表 + 账务详情」，已中止以免导出缺少财务明细")
+    # 页面上可能有多个「确认」，弹窗里那个在最靠后，点最后一个才不会点错。
+    clicked = page.evaluate(
+        """() => {
+            const buttons = Array.from(document.querySelectorAll('button'))
+                .filter((b) => (b.innerText || '').trim() === '确认' && !b.disabled && b.offsetParent);
+            if (!buttons.length) return false;
+            buttons[buttons.length - 1].click();
+            return true;
+        }"""
+    )
+    if clicked:
+        return True
     return _click_button(page, "确认", 8000)
 
 
-HISTORY_VISIBLE_JS = """() => /账务明细生成时间|生成中/.test(document.body.innerText)"""
+HISTORY_VISIBLE_JS = """() => /账务明细生成时间|下载财务明细/.test(document.body.innerText)"""
 
 DOWNLOAD_STATE_JS = """() => Array.from(document.querySelectorAll('button'))
     .map((b) => ({text: (b.innerText || '').trim(), disabled: !!b.disabled, visible: !!b.offsetParent}))
@@ -787,6 +871,10 @@ def export_settle_report(
     on_step: Callable[[str], None] | None = None,
     on_page: Callable[[str], None] | None = None,
     gate: Callable[[], None] | None = None,
+    *,
+    date_range: dict[str, Any],
+    templates: dict[str, Any] | None = None,
+    range_info: dict[str, Any] | None = None,
 ) -> tuple[bytes, str]:
     """对账中心导出报表：导出历史里下载「财务明细」，返回 PO 级结算 + 违规扣款文件。
 
@@ -835,62 +923,64 @@ def export_settle_report(
     if callable(on_page):
         on_page(str(page.url))
 
-    step("打开导出历史")
-    opened = _open_export_history(page)
-    # 旧记录存在但下载按钮禁用（生成中/已过期）时不能直接下载，必须重新发起导出。
-    if not opened or not _detail_download_ready(page):
-        step("创建导出任务")
-        if not _create_bill_export(page):
-            raise RuntimeError("点击「导出」后没有出现导出确认弹窗")
-        deadline = time.time() + 300
-        while time.time() < deadline:
-            try:
-                page.keyboard.press("Escape")
-            except Exception:  # noqa: BLE001
-                pass
-            wait(3.0)
-            if not _history_visible(page):
-                _click_text_js(page, "导出历史")
-                page.wait_for_timeout(2500)
-            if _detail_download_ready(page):
-                break
-            wait(5.0)
-        else:
-            raise RuntimeError(
-                "导出任务已创建但报表仍在生成中：请稍后在「对账中心 → 导出历史」确认可下载的财务明细"
-            )
-
-    step("下载财务明细")
-    for label in BILL_DETAIL_LABELS:
-        if not _history_visible(page):
+    templates = dict(templates or {})
+    create = templates.get("create") or {}
+    history = templates.get("history") or {}
+    if not create.get("url") or not history.get("url"):
+        recorder = ExportRecorder()
+        recorder.attach(context)
+        try:
+            step("录制平台导出日期契约")
+            # 页面首次导出仅用于获得接口契约，绝不下载该未指定范围的任务。
+            if not _create_bill_export(page):
+                raise RuntimeError("无法录制对账导出请求，日期范围未获确认")
+            wait(2.0)
             _open_export_history(page)
-        result = _download_bill_label(context, page, label)
-        if result is not None:
-            return result
-
-    # 有可点击按钮但没触发下载（例如弹出授权页）：补建一次当期导出再重试。
-    step("重新导出后重试")
-    if _create_bill_export(page):
-        deadline = time.time() + 180
-        while time.time() < deadline:
-            try:
-                page.keyboard.press("Escape")
-            except Exception:  # noqa: BLE001
-                pass
-            wait(3.0)
-            if not _history_visible(page):
-                _click_text_js(page, "导出历史")
-                page.wait_for_timeout(2500)
-            if _detail_download_ready(page):
-                for label in BILL_DETAIL_LABELS:
-                    result = _download_bill_label(context, page, label, timeout=30.0)
-                    if result is not None:
-                        return result
-            wait(5.0)
-
-    raise RuntimeError(
-        "导出历史里没有可下载的财务明细：请在实时画面点一次「对账中心 → 导出历史」确认报表已生成"
-    )
+            wait(2.0)
+            templates.update({key: value for key, value in recorder.snapshot().items() if value})
+        finally:
+            context.remove_listener("page", recorder._on_page)
+            for candidate in context.pages:
+                candidate.remove_listener("request", recorder._on_request)
+        create = templates.get("create") or {}
+        history = templates.get("history") or {}
+        if not create.get("url") or not history.get("url"):
+            raise RuntimeError("未录到对账导出日期契约，已停止；未使用无日期核验的旧导出历史")
+    body = ranged_export_body(parse_json(create.get("body")), date_range)
+    task_type = body["taskType"]
+    baseline = {str(row.get("id")) for row in read_export_history(page, history, task_type)}
+    step("创建指定日期范围的财务明细导出")
+    created = temu_result(call_export_api(page, create, body))
+    created_id = created.get("id") if isinstance(created, dict) else created if isinstance(created, (str, int)) else None
+    deadline = time.time() + EXPORT_WAIT_SECONDS
+    while time.time() < deadline:
+        step("等待指定范围报表生成")
+        for item in read_export_history(page, history, task_type):
+            item_id = str(item.get("id") or "")
+            if not item_id or item_id in baseline or str(item.get("status")) != "2":
+                continue
+            if item.get("fundDetailExport") is False:
+                continue
+            # 必须关联到本次创建的任务，或由历史字段精确确认请求日期；不能按列表位置猜测。
+            date_verified = (str(item.get("beginTime")) == str(body["beginTime"])
+                             and str(item.get("endTime")) == str(body["endTime"]))
+            if ("beginTime" in item or "endTime" in item) and not date_verified:
+                continue
+            if not ((created_id is not None and item_id == str(created_id)) or date_verified):
+                continue
+            step("下载指定范围财务明细")
+            file_url = resolve_file_url(page, templates, item, task_type)
+            content, _ = fetch_file_bytes(context, page, file_url)
+            if range_info is not None:
+                range_info.update(date_range, actual_start=date_range["requested_start"],
+                                  actual_end=date_range["requested_end"],
+                                  actual_start_at=date_range["requested_start_at"],
+                                  actual_end_at=date_range["requested_end_at"],
+                                  range_verified_by="history_dates" if date_verified else "created_task_id",
+                                  export_id=item_id, coverage_complete=True)
+            return content, file_name_from(file_url, item)
+        wait(float(EXPORT_POLL_SECONDS))
+    raise RuntimeError("未找到可验证为本次指定日期范围的财务明细；未复用无日期核验的旧导出历史")
 
 
 # ---------- 解析账务明细（与本地 runtime 的 settlement_file 保持一致） ----------

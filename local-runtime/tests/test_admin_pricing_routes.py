@@ -85,8 +85,8 @@ def test_admin_pricing_items_routes_on_auth_api(tmp_path: Path, monkeypatch) -> 
     assert set(pricing["items"].keys()) == set(_EXPECTED_SUBITEMS.keys())
     for key, points in _EXPECTED_SUBITEMS.items():
         assert pricing["items"][key]["charge_points"] == points
-    assert pricing["max_charge_per_link"] == 45
-    assert pricing["freeze_per_link"] == 45
+    assert pricing["max_charge_per_link"] == 25
+    assert pricing["freeze_per_link"] == 25
 
     # 缺 change_reason → 400
     rejected = client.put(

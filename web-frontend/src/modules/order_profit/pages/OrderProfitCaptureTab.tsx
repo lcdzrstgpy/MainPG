@@ -710,6 +710,7 @@ export function OrderProfitCaptureTab({
           </div>
           <p className="op-hint">
             月份只作用于订单：插件从最新一页往下翻，遇到早于起始月份就停止；区域决定只跑美国还是欧区。
+            当前入口使用浏览器插件采集；SKU→SPU 补齐及按已出单 SPU 查询广告费用的完整任务尚未接入此入口，插件同步成功不代表广告费用已采齐。
           </p>
 
           <div className="op-capture-actions">

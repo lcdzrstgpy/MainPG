@@ -10,6 +10,7 @@ import os
 import re
 import math
 import threading
+import time
 from datetime import date, datetime
 import urllib.parse
 import urllib.request
@@ -24,6 +25,7 @@ from bridge import create_bridge_router
 from dxm import DxmRunner
 from freight import FreightRunner
 from freight_schedule import FreightSchedule
+from pipeline import Pipeline
 from runner import CollectorRunner
 from rotator import AutoRotator
 from store import CollectorStore, now_iso
@@ -85,8 +87,13 @@ app.include_router(create_bridge_router(store))
 
 
 def _on_done(account_id: str, result: dict[str, Any]) -> None:
-    # 联动流程的各阶段结果已由 worker 逐段落库，这里只跳过汇总结果，避免覆盖账号状态。
+    # 联动流程的各阶段结果已由 worker 逐段落库；最终结果只同步账号状态。
     if result.get("action") == "workflow":
+        if not result.get("ok"):
+            message = str(result.get("message") or "TEMU 联动流程未完成")
+            # 只有明确的登录失效才标记为 expired，其余失败标成待处理，避免误报登录问题。
+            status = "expired" if result.get("need_login") and "登录" in message else "error"
+            store.update_account(account_id, status=status, last_error=message)
         return
 
     # 探活只更新登录态，不动采集结果。
@@ -116,11 +123,15 @@ def _on_done(account_id: str, result: dict[str, Any]) -> None:
             # 能抓到结算就说明登录态有效，顺手把失效状态修正回来。
             store.update_account(account_id, status="ready", last_error="")
         else:
+            message = str(result.get("message") or "结算抓取失败")
             store.save_snapshot(
                 account_id,
                 "settlement",
-                {"ok": False, "error": str(result.get("message") or "结算抓取失败")},
+                {"ok": False, "error": message},
             )
+            # 登录态失效时同步账号状态，避免账号页仍显示“可用”而与对账页不一致。
+            if result.get("need_login"):
+                store.update_account(account_id, status="expired", last_error=message)
         return
 
     ok = bool(result.get("ok"))
@@ -242,12 +253,109 @@ def _freight_on_done(platform: str, result: dict[str, Any]) -> None:
 
 # ---------- 自动轮换 ----------
 
-rotator = AutoRotator(store=store, runner=runner, on_done=_on_done)
+# 四步业务链路编排：订单/对账/广告由 runner 串行完成，之后补店小秘对齐、头程与结算汇总。
+pipeline = Pipeline(
+    store=store,
+    runner=runner,
+    dxm=dxm,
+    submit_freight=lambda data: submit_freight_sync(data),
+    on_done=_on_done,
+    dxm_on_done=_dxm_on_done,
+)
+rotator = AutoRotator(store=store, runner=runner, on_done=_on_done, pipeline=pipeline)
+
+
+class SettlementAutoRetry:
+    """财务明细是异步生成的：失败后由后台自动补跑，不需要用户手点采集。
+
+    只补跑可自愈的情况（报表还在生成 / 历史里暂时没有可下载文件 / 浏览器被重启关掉）；
+    登录失效、授权这类必须人工处理的失败不动，避免把账号状态改乱。
+    """
+
+    def __init__(
+        self,
+        store: Any,
+        runner: CollectorRunner,
+        on_done: Any,
+        *,
+        gap_seconds: int = 600,
+        max_tries: int = 6,
+        window_seconds: int = 6 * 3600,
+    ) -> None:
+        self.store = store
+        self.runner = runner
+        self.on_done = on_done
+        self.gap_seconds = max(60, int(gap_seconds))
+        self.max_tries = max(1, int(max_tries))
+        self.window_seconds = max(self.gap_seconds, int(window_seconds))
+        self._attempts: dict[str, dict[str, float]] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if os.environ.get("SETTLE_AUTO_RETRY", "1").strip() == "0":
+            return
+        self._thread = threading.Thread(
+            target=self._loop, name="settlement-retry", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(45):
+            try:
+                self.scan()
+            except Exception as error:  # noqa: BLE001 - 后台线程必须收口
+                print(f"[collector] settlement retry scan failed: {error}", flush=True)
+
+    def scan(self) -> None:
+        now = time.monotonic()
+        for account in self.store.list_accounts():
+            account_id = str(account.get("id") or "")
+            if not account_id or account.get("status") != "ready":
+                continue
+            job = self.runner.job(account_id)
+            if job and job.get("status") == "running":
+                continue
+            snapshot = self.store.latest_snapshot(account_id, "settlement") or {}
+            payload = snapshot.get("payload") or {}
+            if payload.get("ok"):
+                self._attempts.pop(account_id, None)
+                continue
+            error = str(payload.get("error") or "")
+            # 登录态失效 / 需要授权这类问题必须人工处理；其余失败（报表生成中、
+            # 浏览器被重启关掉等）都可以自动补跑。
+            if not error or any(word in error for word in ("登录态", "重新登录", "登录已失效", "授权")):
+                continue
+            record = self._attempts.get(account_id)
+            if record is None or now - record["first"] > self.window_seconds:
+                record = {"first": now, "next": now, "count": 0.0}
+            if record["count"] >= self.max_tries or now < record["next"]:
+                self._attempts[account_id] = record
+                continue
+            try:
+                self.runner.run_settlement(account_id, self.on_done, days=90)
+            except RuntimeError:
+                continue
+            record["count"] += 1
+            record["next"] = now + self.gap_seconds
+            self._attempts[account_id] = record
+            print(
+                f"[collector] settlement auto retry #{int(record['count'])} "
+                f"for {account_id[:8]}",
+                flush=True,
+            )
+
+
+settlement_retry = SettlementAutoRetry(store=store, runner=runner, on_done=_on_done)
 
 
 @app.on_event("startup")
 def _startup() -> None:
     rotator.start()
+    settlement_retry.start()
     try:
         store.ensure_dxm_default(
             DXM_DEFAULT_USERNAME, DXM_DEFAULT_PASSWORD, DXM_DEFAULT_LABEL
@@ -490,6 +598,114 @@ def ranking(
     }
 
 
+# ---------- 商品管理（SKU→SPU） ----------
+
+@app.get("/api/sku-spu-mappings")
+def sku_spu_mappings(
+    accounts: str = Query(default=""),
+    keyword: str = Query(default=""),
+    page: int = Query(default=1),
+    size: int = Query(default=50),
+) -> dict[str, Any]:
+    wanted = [item.strip() for item in str(accounts or "").split(",") if item.strip()]
+    return store.list_product_skus(
+        account_ids=wanted or None,
+        keyword=keyword,
+        page=page,
+        size=size,
+    )
+
+
+@app.post("/api/sku-spu-mappings")
+def save_sku_spu_mapping(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    account_id = str(payload.get("account_id") or "").strip()
+    sku_id = str(payload.get("sku_id") or "").strip()
+    spu_id = str(payload.get("spu_id") or "").strip()
+    if store.get_account(account_id) is None:
+        raise HTTPException(404, "店铺账号不存在")
+    if not sku_id or not spu_id:
+        raise HTTPException(400, "SKU 和 SPU 都不能为空")
+    store.upsert_sku_spu_mapping(account_id, sku_id, spu_id, source="manual")
+    return {"ok": True, "account_id": account_id, "sku_id": sku_id, "spu_id": spu_id}
+
+
+@app.delete("/api/sku-spu-mappings")
+def remove_sku_spu_mapping(
+    account_id: str = Query(...), sku_id: str = Query(...)
+) -> dict[str, Any]:
+    removed = store.delete_sku_spu_mapping(account_id, sku_id)
+    return {"ok": removed, "account_id": account_id, "sku_id": sku_id}
+
+
+# ---------- 数据结算 / 全流程 ----------
+
+@app.get("/api/settlement-report")
+def settlement_report(accounts: str = Query(default="")) -> dict[str, Any]:
+    wanted = [item.strip() for item in str(accounts or "").split(",") if item.strip()]
+    return store.settlement_report(wanted or None)
+
+
+@app.get("/api/settlement-report/orders")
+def settlement_report_orders(accounts: str = Query(default="")) -> dict[str, Any]:
+    wanted = [item.strip() for item in accounts.split(",") if item.strip()]
+    return store.settlement_order_rows(wanted or None)
+
+
+@app.put("/api/settlement-report/orders/{parent_order_sn}/include")
+def settlement_order_include(parent_order_sn: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    account_id = str(payload.get("account_id") or "").strip()
+    included = payload.get("included")
+    if not account_id or not isinstance(included, bool):
+        raise HTTPException(400, "需要店铺 account_id 和布尔值 included")
+    try:
+        store.set_settlement_ad_inclusion(account_id, parent_order_sn, included)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    return {"ok": True, "account_id": account_id, "parent_order_sn": parent_order_sn, "included": included}
+
+
+@app.post("/api/accounts/{account_id}/workflow")
+def account_workflow(account_id: str) -> dict[str, Any]:
+    """单店一键跑 TEMU 链路（订单 → 对账 → SKU/SPU → 广告）。"""
+    if store.get_account(account_id) is None:
+        raise HTTPException(404, "店铺账号不存在")
+
+    def run() -> None:
+        try:
+            runner.run_sync_temu_workflow(account_id, _on_done)
+        except RuntimeError as error:
+            print(f"[collector] workflow {account_id} skipped: {error}", flush=True)
+        except BaseException as error:  # noqa: BLE001 - 后台线程必须收口
+            print(f"[collector] workflow {account_id} failed: {error}", flush=True)
+
+    threading.Thread(target=run, name=f"workflow-{account_id[:8]}", daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+@app.post("/api/pipeline/run")
+def pipeline_run(payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+    data = payload or {}
+    accounts = data.get("accounts") or []
+    if not isinstance(accounts, list):
+        raise HTTPException(400, "accounts 必须是数组")
+    ids = [str(value).strip() for value in accounts if str(value).strip()]
+    known = {item["id"] for item in store.list_accounts()}
+    missing = [value for value in ids if value not in known]
+    if missing:
+        raise HTTPException(404, f"店铺不存在：{missing[0]}")
+    try:
+        return pipeline.start(ids)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/api/pipeline/status")
+def pipeline_status() -> dict[str, Any]:
+    return pipeline.state()
+
+
 @app.get("/api/accounts/{account_id}/orders")
 def orders(account_id: str) -> dict[str, Any]:
     snapshot = store.latest_snapshot(account_id, "orders")
@@ -584,6 +800,11 @@ def save_account(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 @app.delete("/api/accounts/{account_id}")
 def delete_account(account_id: str) -> dict[str, Any]:
     return {"deleted": store.delete_account(account_id)}
+
+
+@app.post("/api/admin/clear-data")
+def clear_data() -> dict[str, Any]:
+    return {"cleared": store.clear_collected_data()}
 
 
 # ---------- 任务 ----------

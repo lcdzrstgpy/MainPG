@@ -206,6 +206,13 @@ CREATE TABLE IF NOT EXISTS order_settlements (
     site TEXT NOT NULL DEFAULT '',
     shop_name TEXT NOT NULL DEFAULT '',
     captured_at TEXT NOT NULL DEFAULT '',
+    settlement_amount REAL,
+    penalty_amount REAL,
+    po_entry_count INTEGER NOT NULL DEFAULT 0,
+    batch_no TEXT NOT NULL DEFAULT '',
+    flow_id TEXT NOT NULL DEFAULT '',
+    doc_no TEXT NOT NULL DEFAULT '',
+    arrive_time TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (workspace_id, parent_order_sn, status, currency)

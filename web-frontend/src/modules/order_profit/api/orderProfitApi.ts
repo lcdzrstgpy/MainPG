@@ -124,18 +124,21 @@ export const orderProfitApi = {
         sku_manual_cost_cny: number | null;
         quantity: number;
         order_lines: number;
+        parent_order_sns: string[];
         updated_at: string;
       }>;
       total: number;
       shop: string;
     }>(context(), `${BASE}/sku-costs${query({ shop: params.shop || "all", keyword: params.keyword })}`),
-  skuCostTemplate: (shop = "all") =>
-    ppDownload(context(), `${BASE}/sku-costs/template${query({ shop })}`, `sku-cost-template-${encodeURIComponent(shop)}.xlsx`),
-  importSkuCosts: (shop: string, file: File) => {
+  skuCostTemplate: (shop = "all", format: "xlsx" | "csv" = "xlsx") =>
+    ppDownload(context(), `${BASE}/sku-costs/template${query({ shop, format })}`, `sku-cost-template-${encodeURIComponent(shop)}.${format}`),
+  importSkuCosts: (shop: string, file: File, preview = true) => {
     const form = new FormData();
     form.append("shop", shop);
     form.append("file", file);
+    form.append("preview", String(preview));
     return ppUpload<{
+      items: Array<{ sku_id: string; unit_cost_cny: number; previous_cost_cny: number | null; shop_name: string }>;
       applied: Array<{ sku_id: string; unit_cost_cny: number; rows: number }>;
       skipped: Array<{ sku_id: string; reason: string }>;
       issues: Array<{ row: number; sku_id: string; reason: string }>;

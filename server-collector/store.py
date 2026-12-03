@@ -11,6 +11,7 @@ import math
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,13 @@ CREATE TABLE IF NOT EXISTS sku_spu_mappings (
     PRIMARY KEY (account_id, sku_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sku_spu_spu ON sku_spu_mappings(account_id, spu_id);
+
+CREATE TABLE IF NOT EXISTS settlement_ad_inclusions (
+    account_id TEXT NOT NULL,
+    parent_order_sn TEXT NOT NULL,
+    included INTEGER NOT NULL DEFAULT 1 CHECK (included IN (0, 1)),
+    PRIMARY KEY (account_id, parent_order_sn)
+);
 
 CREATE TABLE IF NOT EXISTS bridge_clients (
     client_id  TEXT PRIMARY KEY,
@@ -340,7 +348,34 @@ class CollectorStore:
         with self._connect() as conn:
             cursor = conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
             conn.execute("DELETE FROM snapshots WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM settlement_ad_inclusions WHERE account_id = ?", (account_id,))
         return cursor.rowcount > 0
+
+    # ---------- 数据管理 ----------
+
+    # 采集 / 业务数据表：清空数据时只删除这些表，保留账号与凭证配置。
+    _COLLECTED_TABLES = (
+        "snapshots",
+        "translations",
+        "order_details",
+        "temu_workflows",
+        "sku_spu_mappings",
+        "settlement_ad_inclusions",
+        "item_costs",
+        "dxm_pairs",
+        "freight_quotes",
+        "freight_runs",
+        "freight_sync",
+        "freight_platform_results",
+    )
+
+    def clear_collected_data(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        with self._connect() as conn:
+            for table in self._COLLECTED_TABLES:
+                cursor = conn.execute(f"DELETE FROM {table}")
+                counts[table] = cursor.rowcount
+        return counts
 
     def update_account(self, account_id: str, **fields: Any) -> None:
         allowed = {
@@ -461,6 +496,389 @@ class CollectorStore:
                 ).fetchall()
                 result.update({str(row["sku_id"]): str(row["spu_id"]) for row in rows})
         return result
+
+    def upsert_sku_spu_mapping(
+        self, account_id: str, sku_id: str, spu_id: str, source: str = "manual"
+    ) -> bool:
+        """人工或自动写入一条 SKU→SPU 映射；同一店铺同一 SKU 直接覆盖。"""
+        sku = str(sku_id or "").strip()
+        spu = str(spu_id or "").strip()
+        if not account_id or not sku or not spu:
+            return False
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sku_spu_mappings (account_id, sku_id, spu_id, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, sku_id) DO UPDATE SET "
+                "spu_id = excluded.spu_id, source = excluded.source, updated_at = excluded.updated_at",
+                (account_id, sku, spu, str(source or "manual"), now_iso()),
+            )
+        return True
+
+    def delete_sku_spu_mapping(self, account_id: str, sku_id: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM sku_spu_mappings WHERE account_id = ? AND sku_id = ?",
+                (account_id, str(sku_id or "").strip()),
+            )
+        return cursor.rowcount > 0
+
+    def list_product_skus(
+        self,
+        account_ids: list[str] | None = None,
+        keyword: str = "",
+        page: int = 1,
+        size: int = 50,
+    ) -> dict[str, Any]:
+        """商品管理列表：以最新订单快照里的 SKU 为主体，合并映射，未映射的也能看到。"""
+        wanted = {str(value) for value in (account_ids or []) if str(value)}
+        accounts = [item for item in self.list_accounts() if not wanted or item["id"] in wanted]
+        shops = {
+            item["id"]: item.get("shop_name") or item.get("alias") or f"尾号 {item.get('phone_tail') or ''}"
+            for item in accounts
+        }
+        rows: dict[tuple[str, str], dict[str, Any]] = {}
+        for account in accounts:
+            snapshot = self.latest_snapshot(account["id"], "orders") or {}
+            items = (snapshot.get("payload") or {}).get("items") or []
+            goods: dict[str, str] = {}
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                sku = str(item.get("sku_id") or "").strip()
+                if not sku or sku in goods:
+                    continue
+                goods[sku] = str(item.get("goods_name") or "")
+            mapping = self.order_spu_mapping(account["id"], list(goods))
+            for sku, name in goods.items():
+                key = (account["id"], sku)
+                rows[key] = {
+                    "account_id": account["id"],
+                    "shop_name": shops.get(account["id"], ""),
+                    "sku_id": sku,
+                    "spu_id": mapping.get(sku, ""),
+                    "source": "auto" if mapping.get(sku) else "",
+                    "goods_name": name,
+                    "updated_at": "",
+                }
+        # 映射表里存在、但最新订单快照已经没有的 SKU 也保留，避免历史映射消失。
+        if accounts:
+            marks = ",".join("?" for _ in accounts)
+            with self._connect() as conn:
+                history = conn.execute(
+                    f"SELECT account_id, sku_id, spu_id, source, updated_at FROM sku_spu_mappings "
+                    f"WHERE account_id IN ({marks})",
+                    tuple(item["id"] for item in accounts),
+                ).fetchall()
+        else:
+            history = []
+        for row in history:
+            key = (str(row["account_id"]), str(row["sku_id"]))
+            current = rows.get(key)
+            if current is None:
+                rows[key] = {
+                    "account_id": key[0],
+                    "shop_name": shops.get(key[0], ""),
+                    "sku_id": key[1],
+                    "spu_id": str(row["spu_id"] or ""),
+                    "source": str(row["source"] or ""),
+                    "goods_name": "",
+                    "updated_at": str(row["updated_at"] or ""),
+                }
+            else:
+                current["spu_id"] = str(row["spu_id"] or "")
+                current["source"] = str(row["source"] or "")
+                current["updated_at"] = str(row["updated_at"] or "")
+
+        text = str(keyword or "").strip().lower()
+        items = list(rows.values())
+        if text:
+            items = [
+                row for row in items
+                if text in row["sku_id"].lower() or text in row["spu_id"].lower()
+            ]
+        # 未映射的排在前面，方便先补齐广告查询需要的 SPU。
+        items.sort(key=lambda row: (bool(row["spu_id"]), row["shop_name"], row["sku_id"]))
+        total = len(items)
+        size = max(1, min(500, int(size or 50)))
+        page = max(1, int(page or 1))
+        start = (page - 1) * size
+        return {
+            "items": items[start:start + size],
+            "total": total,
+            "page": page,
+            "size": size,
+            "mapped": sum(1 for row in items if row["spu_id"]),
+        }
+
+    # ---------- 数据结算 ----------
+
+    def set_settlement_ad_inclusion(self, account_id: str, po: str, included: bool) -> bool:
+        if self.get_account(account_id) is None:
+            raise LookupError("账号不存在")
+        po = str(po or "").strip()
+        snapshot = self.latest_snapshot(account_id, "orders") or {}
+        items = (snapshot.get("payload") or {}).get("items") or []
+        if not po or not any(
+            isinstance(item, dict) and str(item.get("parent_order_sn") or "").strip() == po
+            for item in items
+        ):
+            raise LookupError("该账号下订单不存在")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO settlement_ad_inclusions (account_id, parent_order_sn, included) "
+                "VALUES (?, ?, ?) ON CONFLICT(account_id, parent_order_sn) DO UPDATE SET "
+                "included = excluded.included",
+                (account_id, po, int(bool(included))),
+            )
+        return True
+
+    def settlement_order_rows(self, account_ids: list[str] | None = None) -> dict[str, Any]:
+        """按账号、PO 合并订单；广告费按 SPU 销量用最大余数法分到整数分。"""
+        wanted = {str(value) for value in (account_ids or []) if str(value)}
+        accounts = [item for item in self.list_accounts() if not wanted or item["id"] in wanted]
+
+        def number(value: Any) -> Decimal:
+            try:
+                result = Decimal(str(value))
+                return result if result.is_finite() else Decimal(0)
+            except (InvalidOperation, TypeError, ValueError):
+                return Decimal(0)
+
+        def cents(value: Any) -> int:
+            return int((number(value) * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+        result: list[dict[str, Any]] = []
+        stores: list[dict[str, Any]] = []
+        unallocated: list[dict[str, Any]] = []
+        money_keys = ("declared_price", "sales_payback", "sales_reversal",
+                      "freight_payback", "freight_reversal")
+        for account in accounts:
+            account_id = account["id"]
+            order_snap = self.latest_snapshot(account_id, "orders") or {}
+            ads_snap = self.latest_snapshot(account_id, "ads") or {}
+            ads = ads_snap.get("payload") or {}
+            items = (order_snap.get("payload") or {}).get("items") or []
+            mapping = self.order_spu_mapping(account_id, [
+                str(item.get("sku_id") or "").strip() for item in items if isinstance(item, dict)
+            ])
+            with self._connect() as conn:
+                inclusions = {str(row["parent_order_sn"]): bool(row["included"]) for row in conn.execute(
+                    "SELECT parent_order_sn, included FROM settlement_ad_inclusions WHERE account_id = ?",
+                    (account_id,),
+                )}
+            orders: dict[str, dict[str, Any]] = {}
+            weights: dict[str, dict[str, int]] = {}
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                po = str(item.get("parent_order_sn") or "").strip()
+                if not po:
+                    continue
+                sku = str(item.get("sku_id") or "").strip()
+                spu = str(item.get("spu_id") or "").strip() or mapping.get(sku, "")
+                quantity = int(number(item.get("quantity")))
+                row = orders.setdefault(po, {
+                    "account_id": account_id,
+                    "shop_name": account.get("shop_name") or account.get("alias") or f"尾号 {account.get('phone_tail') or ''}",
+                    "parent_order_sn": po, "sku_ids": [], "spu_ids": [], "quantity": 0,
+                    "sku_quantities": {}, "spu_quantities": {},
+                    "included": inclusions.get(po, True), "ads_spend_minor": 0,
+                    "captured_at": str(order_snap.get("captured_at") or ""),
+                    "ads_at": str(ads_snap.get("captured_at") or ""),
+                    "ads_currency": str(ads.get("currency") or "CNY"),
+                    "coverage_complete": (order_snap.get("payload") or {}).get("coverage_complete") is True,
+                    **{key: Decimal(0) for key in money_keys},
+                })
+                row["quantity"] += quantity
+                for field, value in (("sku", sku), ("spu", spu)):
+                    if value:
+                        if value not in row[f"{field}_ids"]:
+                            row[f"{field}_ids"].append(value)
+                        quantities = row[f"{field}_quantities"]
+                        quantities[value] = quantities.get(value, 0) + quantity
+                for key in money_keys:
+                    row[key] += number(item.get(key))
+                if spu and quantity > 0:
+                    by_po = weights.setdefault(spu, {})
+                    by_po[po] = by_po.get(po, 0) + quantity
+
+            spend_by_spu: dict[str, int] = {}
+            if ads.get("fetched_at"):
+                for ad_row in ads.get("rows") or []:
+                    record = ad_row.get("record") or {}
+                    spu = str(record.get("spu_id") or "").strip()
+                    value = (((record.get("summary") or {}).get("spend") or {}).get("total") or {}).get("val")
+                    spend_by_spu[spu] = spend_by_spu.get(spu, 0) + int(number(value))
+            allocated = 0
+            for spu, spend in spend_by_spu.items():
+                by_po = weights.get(spu, {})
+                total_quantity = sum(by_po.values())
+                if not total_quantity:
+                    continue
+                # 负向调整同样按绝对分值分配，余数相同时按 PO 排序保证稳定。
+                amount = abs(spend)
+                shares = {po: amount * quantity // total_quantity for po, quantity in by_po.items()}
+                remainder = amount - sum(shares.values())
+                ranked = sorted(by_po, key=lambda po: (-(amount * by_po[po] % total_quantity), po))
+                for po in ranked[:remainder]:
+                    shares[po] += 1
+                sign = -1 if spend < 0 else 1
+                for po, share in shares.items():
+                    orders[po]["ads_spend_minor"] += sign * share
+                allocated += spend
+
+            total_spend = cents(ads.get("total_spend")) if ads.get("fetched_at") else 0
+            # 包含无匹配 SPU、缺少明细以及汇总/明细差额，任何费用都不会静默丢失。
+            unallocated_minor = total_spend - allocated
+            included_minor = 0
+            for po in sorted(orders):
+                row = orders[po]
+                for key in money_keys:
+                    row[key] = float(row[key].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                row["ads_spend"] = row["ads_spend_minor"] / 100
+                row["ads_included_spend"] = row["ads_spend"] if row["included"] else 0.0
+                if row["included"]:
+                    included_minor += row["ads_spend_minor"]
+                result.append(row)
+            summary = {
+                "account_id": account_id, "ads_spend": total_spend / 100,
+                "ads_included_spend": included_minor / 100,
+                "ads_unallocated_spend": unallocated_minor / 100,
+            }
+            stores.append(summary)
+            if unallocated_minor:
+                unallocated.append({
+                    "account_id": account_id, "ads_spend_minor": unallocated_minor,
+                    "ads_spend": unallocated_minor / 100,
+                    "ads_currency": str(ads.get("currency") or "CNY"),
+                    "ads_at": str(ads_snap.get("captured_at") or ""),
+                })
+        return {
+            "items": result, "stores": stores, "unallocated": unallocated,
+            "totals": {key: round(sum(row[key] for row in stores), 2) for key in (
+                "ads_spend", "ads_included_spend", "ads_unallocated_spend",
+            )},
+            "currency": "CNY",
+        }
+
+    def settlement_report(self, account_ids: list[str] | None = None) -> dict[str, Any]:
+        """按店铺汇总订单回款、对账结算、广告费与头程金额。"""
+        ad_allocation = {
+            row["account_id"]: row for row in self.settlement_order_rows(account_ids)["stores"]
+        }
+        wanted = {str(value) for value in (account_ids or []) if str(value)}
+        accounts = [item for item in self.list_accounts() if not wanted or item["id"] in wanted]
+
+        def num(value: Any) -> float:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return 0.0
+
+        po_to_xms: dict[str, set[str]] = {}
+        for pair in self.list_dxm_pairs():
+            po = str(pair.get("po") or "")
+            xm = str(pair.get("xm") or "")
+            if po and xm:
+                po_to_xms.setdefault(po, set()).add(xm)
+
+        # 同一 XM 可能在多个平台都有报价，取最近更新且有金额的一条，避免重复计算头程。
+        quote_by_xm: dict[str, dict[str, Any]] = {}
+        for freight_account in self.list_freight_accounts():
+            for quote in self.list_freight_quotes(freight_account["platform"]):
+                amount = quote.get("amount")
+                if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount <= 0:
+                    continue
+                xm = str(quote.get("xm") or "")
+                if not xm:
+                    continue
+                current = quote_by_xm.get(xm)
+                if current is None or str(quote.get("updated_at") or "") >= str(current.get("updated_at") or ""):
+                    quote_by_xm[xm] = quote
+
+        keys = (
+            "declared_price", "sales_payback", "sales_reversal",
+            "freight_payback", "freight_reversal", "settlement_amount",
+            "penalty", "ads_spend", "ads_included_spend", "ads_unallocated_spend",
+            "freight_cost", "net_amount",
+        )
+        stores: list[dict[str, Any]] = []
+        totals: dict[str, Any] = {key: 0.0 for key in keys}
+        totals.update({"order_count": 0, "item_count": 0, "quantity": 0, "po_count": 0, "store_count": 0})
+
+        for account in accounts:
+            order_snap = self.latest_snapshot(account["id"], "orders") or {}
+            settle_snap = self.latest_snapshot(account["id"], "settlement") or {}
+            ads_snap = self.latest_snapshot(account["id"], "ads") or {}
+            items = (order_snap.get("payload") or {}).get("items") or []
+            settlement = settle_snap.get("payload") or {}
+            ads = ads_snap.get("payload") or {}
+
+            parents = {
+                str(item.get("parent_order_sn") or "")
+                for item in items
+                if isinstance(item, dict)
+            }
+            parents.discard("")
+            row: dict[str, Any] = {
+                "account_id": account["id"],
+                "shop_name": account.get("shop_name") or account.get("alias") or f"尾号 {account.get('phone_tail') or ''}",
+                "captured_at": str(order_snap.get("captured_at") or ""),
+                "settlement_at": str(settle_snap.get("captured_at") or ""),
+                "ads_at": str(ads_snap.get("captured_at") or ""),
+                "order_count": len(parents),
+                "item_count": len(items),
+                "quantity": 0,
+                "settlement_ok": bool(settlement.get("ok")),
+                "ads_matched_only": bool(ads.get("matched_only")),
+                "ads_currency": str(ads.get("currency") or "CNY"),
+            }
+            for key in keys:
+                row[key] = 0.0
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                row["quantity"] += int(num(item.get("quantity")))
+                for key in ("declared_price", "sales_payback", "sales_reversal",
+                            "freight_payback", "freight_reversal"):
+                    row[key] += num(item.get(key))
+            if settlement.get("ok"):
+                row["settlement_amount"] = num(settlement.get("settlement_amount"))
+                row["penalty"] = num(settlement.get("penalty_amount"))
+                row["po_count"] = int(num(settlement.get("po_count")))
+            else:
+                row["po_count"] = 0
+            if ads.get("fetched_at"):
+                row["ads_spend"] = num(ads.get("total_spend"))
+            allocation = ad_allocation.get(account["id"], {})
+            row["ads_included_spend"] = allocation.get("ads_included_spend", 0.0)
+            row["ads_unallocated_spend"] = allocation.get("ads_unallocated_spend", 0.0)
+            xms: set[str] = set()
+            for po in parents:
+                xms |= po_to_xms.get(po, set())
+            row["freight_cost"] = round(
+                sum(num(quote_by_xm[xm].get("amount")) for xm in xms if xm in quote_by_xm), 2
+            )
+            row["net_amount"] = round(
+                row["sales_payback"] + row["freight_payback"]
+                - row["sales_reversal"] - row["freight_reversal"]
+                - row["penalty"] - row["ads_included_spend"]
+                - row["ads_unallocated_spend"] - row["freight_cost"],
+                2,
+            )
+            for key in keys:
+                row[key] = round(row[key], 2)
+            stores.append(row)
+
+            totals["store_count"] += 1
+            for key in ("order_count", "item_count", "quantity", "po_count"):
+                totals[key] += row[key]
+            for key in keys:
+                totals[key] += row[key]
+
+        for key in keys:
+            totals[key] = round(totals[key], 2)
+        return {"stores": stores, "totals": totals, "currency": "CNY"}
 
     # ---------- 翻译缓存 ----------
 

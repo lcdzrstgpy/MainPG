@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -227,6 +228,7 @@ class OrderProfitRepository:
             self._ensure_item_spu(conn)
             self._ensure_item_sku_cost(conn)
             self._ensure_settlement_fields(conn)
+            self._upgrade_settlement_shop_key(conn)
             self._upgrade_shop_scoped_tables(conn)
             # 必须在按店铺重建快照表之后再补列：重建用的是旧 DDL，会丢新增字段。
             self._ensure_store_metrics_fields(conn)
@@ -317,6 +319,7 @@ class OrderProfitRepository:
         additions = {
             "settlement_amount": "REAL",
             "penalty_amount": "REAL",
+            "po_entry_count": "INTEGER NOT NULL DEFAULT 0",
             "batch_no": "TEXT NOT NULL DEFAULT ''",
             "flow_id": "TEXT NOT NULL DEFAULT ''",
             "doc_no": "TEXT NOT NULL DEFAULT ''",
@@ -325,6 +328,41 @@ class OrderProfitRepository:
         for name, ddl in additions.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE order_settlements ADD COLUMN {name} {ddl}")
+
+    def _upgrade_settlement_shop_key(self, conn: sqlite3.Connection) -> None:
+        wanted = ("workspace_id", "shop_name", "parent_order_sn", "status", "currency")
+        if wanted in self._unique_keys(conn, "order_settlements"):
+            return
+        tmp = "order_settlements__shop_scope"
+        conn.execute(f"DROP TABLE IF EXISTS {tmp}")
+        conn.execute(f"""
+            CREATE TABLE {tmp} (
+                id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+                parent_order_sn TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+                currency TEXT NOT NULL DEFAULT 'CNY', sales_payback REAL, sales_reversal REAL,
+                freight_payback REAL, freight_reversal REAL, declared_price REAL,
+                quantity INTEGER NOT NULL DEFAULT 0, goods_name TEXT NOT NULL DEFAULT '',
+                site TEXT NOT NULL DEFAULT '', shop_name TEXT NOT NULL DEFAULT '',
+                captured_at TEXT NOT NULL DEFAULT '', settlement_amount REAL, penalty_amount REAL,
+                po_entry_count INTEGER NOT NULL DEFAULT 0, batch_no TEXT NOT NULL DEFAULT '',
+                flow_id TEXT NOT NULL DEFAULT '', doc_no TEXT NOT NULL DEFAULT '',
+                arrive_time TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                UNIQUE (workspace_id, shop_name, parent_order_sn, status, currency)
+            )
+        """)
+        columns = [str(row["name"]) for row in conn.execute("PRAGMA table_info('order_settlements')")]
+        names = ", ".join(columns)
+        conn.execute(f"INSERT INTO {tmp} ({names}) SELECT {names} FROM order_settlements")
+        conn.execute("DROP TABLE order_settlements")
+        conn.execute(f"ALTER TABLE {tmp} RENAME TO order_settlements")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_order_settlements_shop_po "
+            "ON order_settlements(workspace_id, shop_name, parent_order_sn, status, currency)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_order_settlements_workspace "
+            "ON order_settlements(workspace_id, status, parent_order_sn)"
+        )
 
     @staticmethod
     def _ensure_item_manual_costs(conn: sqlite3.Connection) -> None:
@@ -704,6 +742,34 @@ class OrderProfitRepository:
             )
             return item_id
 
+    def settlements_by_order(
+        self,
+        workspace_id: str,
+        orders: list[tuple[str, str]],
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        wanted = list(dict.fromkeys((str(shop or ""), str(po or "")) for shop, po in orders if po))
+        result: dict[tuple[str, str], dict[str, Any]] = {}
+        with self._connect() as conn:
+            for start in range(0, len(wanted), 200):
+                chunk = wanted[start:start + 200]
+                conditions = " OR ".join("(shop_name = ? AND parent_order_sn = ?)" for _ in chunk)
+                params: list[Any] = [workspace_id]
+                for shop, po in chunk:
+                    params.extend((shop, po))
+                rows = conn.execute(
+                    "SELECT shop_name, parent_order_sn, SUM(COALESCE(settlement_amount, COALESCE(sales_payback, 0) + COALESCE(sales_reversal, 0) + COALESCE(freight_payback, 0) + COALESCE(freight_reversal, 0))) AS settlement_amount, "
+                    "SUM(COALESCE(penalty_amount, 0)) AS penalty_amount, "
+                    "SUM(COALESCE(sales_reversal, 0)) AS sales_reversal, "
+                    "SUM(COALESCE(freight_reversal, 0)) AS freight_reversal, "
+                    "SUM(COALESCE(po_entry_count, 0)) AS entry_count, "
+                    "MIN(NULLIF(arrive_time, '')) AS first_arrive, MAX(NULLIF(arrive_time, '')) AS last_arrive "
+                    "FROM order_settlements WHERE workspace_id = ? AND (" + conditions + ") "
+                    "GROUP BY shop_name, parent_order_sn",
+                    params,
+                ).fetchall()
+                result.update({(str(row["shop_name"] or ""), str(row["parent_order_sn"])): dict(row) for row in rows})
+        return result
+
     def list_distinct_skus(
         self,
         workspace_id: str,
@@ -718,19 +784,34 @@ class OrderProfitRepository:
             params.append(_text(shop))
         if keyword:
             pattern = f"%{keyword.strip()}%"
-            where.append("(sku_id LIKE ? OR goods_name LIKE ? OR ext_code LIKE ?)")
-            params.extend([pattern] * 3)
+            where.append("(sku_id LIKE ? OR goods_name LIKE ? OR ext_code LIKE ? OR parent_order_sn LIKE ?)")
+            params.extend([pattern] * 4)
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT shop_name, sku_id, MAX(sku_manual_cost_cny) AS sku_manual_cost_cny, "
                 "MAX(skc_id) AS skc_id, MAX(skc_code) AS skc_code, MAX(goods_name) AS goods_name, "
                 "SUM(quantity) AS quantity, COUNT(*) AS order_lines, "
-                "MAX(updated_at) AS updated_at "
+                "GROUP_CONCAT(DISTINCT parent_order_sn) AS parent_order_sns, "
+                "MAX(order_time) AS order_time, MAX(updated_at) AS updated_at "
                 f"FROM order_profit_items WHERE {' AND '.join(where)} "
                 "GROUP BY shop_name, sku_id ORDER BY shop_name, sku_id",
                 params,
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["parent_order_sns"] = [value for value in (item.get("parent_order_sns") or "").split(",") if value]
+            result.append(item)
+        return result
+
+    def sku_manual_cost(self, workspace_id: str, shop: str, sku_id: str) -> float | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(sku_manual_cost_cny) FROM order_profit_items "
+                "WHERE workspace_id = ? AND shop_name = ? AND sku_id = ?",
+                (workspace_id, _text(shop), _text(sku_id)),
+            ).fetchone()
+        return _float(row[0]) if row else None
 
     def set_sku_manual_costs(
         self,
@@ -745,15 +826,24 @@ class OrderProfitRepository:
         with self._connect() as conn:
             for item in costs:
                 sku_id = _text(item.get("sku_id"))
-                value = _float(item.get("unit_cost_cny"))
-                if not sku_id or value is None or value < 0:
+                raw_value = item.get("unit_cost_cny")
+                value = _float(raw_value)
+                if not sku_id or value is None or value < 0 or not math.isfinite(value):
                     skipped.append({"sku_id": sku_id, "reason": "SKU 或成本值无效"})
                     continue
-                where = ["workspace_id = ?", "sku_id = ?"]
-                params: list[Any] = [workspace_id, sku_id]
-                if shop and shop != "all":
-                    where.append("shop_name = ?")
-                    params.append(_text(shop))
+                target_shop = _text(item.get("shop_name")) if "shop_name" in item else _text(shop)
+                if target_shop == "all":
+                    shops = conn.execute(
+                        "SELECT DISTINCT shop_name FROM order_profit_items "
+                        "WHERE workspace_id = ? AND sku_id = ?",
+                        (workspace_id, sku_id),
+                    ).fetchall()
+                    if len(shops) > 1:
+                        skipped.append({"sku_id": sku_id, "reason": "同 SKU 跨店存在，请选择具体店铺"})
+                        continue
+                    target_shop = str(shops[0][0] or "") if shops else ""
+                where = ["workspace_id = ?", "sku_id = ?", "shop_name = ?"]
+                params: list[Any] = [workspace_id, sku_id, target_shop]
                 cursor = conn.execute(
                     f"UPDATE order_profit_items SET sku_manual_cost_cny = ?, updated_at = ? "
                     f"WHERE {' AND '.join(where)}",
@@ -1225,9 +1315,9 @@ class OrderProfitRepository:
                     "(id, workspace_id, parent_order_sn, status, currency, sales_payback, "
                     "sales_reversal, freight_payback, freight_reversal, declared_price, "
                     "quantity, goods_name, site, shop_name, captured_at, created_at, updated_at, "
-                    "settlement_amount, penalty_amount, batch_no, flow_id, doc_no, arrive_time) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(workspace_id, parent_order_sn, status, currency) DO UPDATE SET "
+                    "settlement_amount, penalty_amount, po_entry_count, batch_no, flow_id, doc_no, arrive_time) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(workspace_id, shop_name, parent_order_sn, status, currency) DO UPDATE SET "
                     "sales_payback = excluded.sales_payback, "
                     "sales_reversal = excluded.sales_reversal, "
                     "freight_payback = excluded.freight_payback, "
@@ -1239,6 +1329,7 @@ class OrderProfitRepository:
                     "captured_at = excluded.captured_at, "
                     "settlement_amount = excluded.settlement_amount, "
                     "penalty_amount = excluded.penalty_amount, "
+                    "po_entry_count = excluded.po_entry_count, "
                     "batch_no = excluded.batch_no, "
                     "flow_id = excluded.flow_id, "
                     "doc_no = excluded.doc_no, "
@@ -1264,6 +1355,7 @@ class OrderProfitRepository:
                         now,
                         _float(row.get("settlement_amount")),
                         _float(row.get("penalty_amount")),
+                        _int(row.get("entry_count")),
                         _text(row.get("batch_no")),
                         _text(row.get("flow_id")),
                         _text(row.get("doc_no")),

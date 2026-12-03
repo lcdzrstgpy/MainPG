@@ -293,10 +293,10 @@ FEATURE_PRICING: dict[str, FeaturePricing] = {
     "ai_service.image": FeaturePricing(800, 200, 599, 3.0),
     "ai_service.pod_group": FeaturePricing(800, 200, 599, 3.0),
     # Compatibility estimates for the one-link product workflow.  The
-    # platform rule remains authoritative; a completed link charges 40 points
-    # (text 5 + image 35) and reserves 45 points while it is running.
+    # platform rule remains authoritative; a completed link charges 25 points
+    # (text 5 + image 20) and reserves 30 points while it is running.
     "product_processing.text": FeaturePricing(5, 5, 5, 1.0),
-    "product_processing.image_grid_2k": FeaturePricing(40, 35, 35, 1.0),
+    "product_processing.image_grid_2k": FeaturePricing(20, 20, 20, 1.0),
     # 豆包识图独立计费：视觉主体识别不再与文本共用 usage_id("text")，避免
     # 视觉成本被文本 5 分打包。该值为兼容估计（×10 单位），预留 15 / 扣 10 积分。
     "product_processing.vision": FeaturePricing(15, 10, 10, 1.0),
@@ -383,12 +383,12 @@ def update_active_pricing(
         total_charge_units = (
             next_rule["text_charge_units"] + next_rule["image_charge_units"]
         )
-        if not 350 <= total_charge_units <= 450:
+        if not 200 <= total_charge_units <= 450:
             raise HTTPException(
                 status_code=400,
                 detail=(
                     "one product link total charge (text plus image) must be "
-                    "between 35 and 45 points"
+                    "between 20 and 45 points"
                 ),
             )
         if next_rule["text_charge_units"] < 0 or next_rule["image_charge_units"] < 0:
@@ -2808,8 +2808,8 @@ SUBITEM_FEATURE_KEYS = (
     "four_grid",
     "detail_images",
 )
-# 冻结按最大范围预扣：默认每子项 charge 之和封顶 45 积分。
-DEFAULT_BATCH_FREEZE_PER_LINK = 400  # 固定 40 积分/链接（400 单位）；与子项定价总和联动见 pricing_items
+# 冻结按最大范围预扣：默认每子项 charge 之和封顶 25 积分。
+DEFAULT_BATCH_FREEZE_PER_LINK = 250  # 固定 25 积分/链接（250 单位）；与子项定价总和联动见 pricing_items
 # TTL 兜底：客户端正常结算失败后，超过该时长仍未结算的冻结批次由服务端自动全额释放。
 # 主路径已改为客户端任务终态即时结算，此值仅兜底客户端崩溃/永久失联场景（6 小时）。
 BATCH_FREEZE_TTL_HOURS = 6
@@ -2924,10 +2924,10 @@ def update_pricing_items(
             )
         normalized[key] = (charge_units, intercept, no_return)
     total_units = sum(charge_units for charge_units, _, _ in normalized.values())
-    if not 350 <= total_units <= 450:
+    if not 200 <= total_units <= 450:
         raise HTTPException(
             status_code=400,
-            detail="one product link total charge must be between 35 and 45 points",
+            detail="one product link total charge must be between 20 and 45 points",
         )
     with transaction(database_path) as conn:
         rule = _active_pricing(conn)

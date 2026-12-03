@@ -7,10 +7,8 @@ import { PageHero, SectionCard } from "../components/ShopDataPrimitives";
 import { OrderProfitAccountsTab } from "./OrderProfitAccountsTab";
 import { OrderProfitCaptureTab } from "./OrderProfitCaptureTab";
 import { OrderProfitFinanceTab } from "./OrderProfitFinanceTab";
-import { OrderProfitHotProductsTab } from "./OrderProfitHotProductsTab";
 import { OrderProfitOrdersTab } from "./OrderProfitOrdersTab";
 import { OrderProfitOverviewTab } from "./OrderProfitOverviewTab";
-import { OrderProfitRecordsTab } from "./OrderProfitRecordsTab";
 import { OrderProfitSalesTab } from "./OrderProfitSalesTab";
 import { OrderProfitSettlementTab } from "./OrderProfitSettlementTab";
 import { OrderProfitStoreDataTab } from "./OrderProfitStoreDataTab";
@@ -49,9 +47,9 @@ const VIEW_META: Record<BoardView, { eyebrow: string; title: string; hint: strin
     hint: "先看总览判断今天该做什么，再进入首页指标、流量或销量找原因。",
   },
   orders: {
-    eyebrow: "看订单",
-    title: "订单列表",
-    hint: "按状态和月份查看每一单的钱从哪来、成本花在哪、利润是否正常。",
+    eyebrow: "TEMU 数据采集",
+    title: "采集数据信息",
+    hint: "筛选和追溯所有已采集的订单、商品及财务数据。",
   },
   funds: {
     eyebrow: "看资金",
@@ -59,9 +57,9 @@ const VIEW_META: Record<BoardView, { eyebrow: string; title: string; hint: strin
     hint: "对账流水看费用扣在哪，结算回款看每个 PO 单最终到账多少。",
   },
   capture: {
-    eyebrow: "管数据",
-    title: "数据采集",
-    hint: "先确认插件与店铺就绪，再同步数据；进度和结果都留在这一页。",
+    eyebrow: "TEMU 数据采集",
+    title: "订单信息采集",
+    hint: "确认插件与店铺就绪后，启动当前已接入的订单、对账数据同步并查看进度。",
   },
   records: {
     eyebrow: "管数据",
@@ -76,7 +74,7 @@ const VIEW_META: Record<BoardView, { eyebrow: string; title: string; hint: strin
   align: {
     eyebrow: "运费平台采集",
     title: "单号数据对齐",
-    hint: "使用店小秘 XM 单号对齐头程记录；当前仅展示已接入的数据能力。",
+    hint: "XM 到头程金额的自动采集尚未接入客户端；此页保留入口，不代表已完成对齐。", 
   },
   profit: {
     eyebrow: "利润核算",
@@ -92,10 +90,7 @@ const SUB_TABS: Record<BoardView, SubTab[]> = {
     { key: "traffic", label: "流量分析", resource: "traffic", hint: "曝光、点击、访客与渠道构成，判断流量从哪来。" },
     { key: "sales", label: "销量分析", resource: "sales", hint: "销量、售罄与库存健康，判断货卖得动不动。" },
   ],
-  orders: [
-    { key: "orders", label: "订单明细", hint: "按状态和月份查看每一单的钱从哪来、成本花在哪。" },
-    { key: "hot", label: "爆品统计", hint: "选月份看卖得最好的商品链接与 SKU。" },
-  ],
+  orders: [],
   funds: [
     { key: "finance", label: "对账流水", resource: "finance", hint: "推广服务费、罚款与结算的逐笔流水。" },
     { key: "settlement", label: "结算回款", resource: "settlement", hint: "按 PO 单查看销售与运费回款、冲回。" },
@@ -401,13 +396,6 @@ export function OrderProfitPage({
             onOpenCapture={onOpenCapture}
           />
         ) : null}
-        {board === "orders" && subView === "hot" ? (
-          <OrderProfitHotProductsTab
-            isActive={isActive}
-            refreshToken={dataVersion}
-            shop={shopScope}
-          />
-        ) : null}
         {board === "funds" && subView === "finance" ? (
           <OrderProfitFinanceTab isActive={isActive} refreshToken={dataVersion} shop={shopScope} />
         ) : null}
@@ -418,13 +406,10 @@ export function OrderProfitPage({
           <OrderProfitAccountsTab isActive={isActive} onOpenCapture={onOpenCapture} />
         ) : null}
         {board === "align" ? (
-          <OrderProfitRecordsTab isActive={isActive} refreshToken={dataVersion} />
+          <section className="op-stage"><SectionCard title="自动对齐能力待接入" desc="当前客户端尚无已确认的店小秘 XM 与头程平台采集契约，因此这里不会把订单入库批次显示成单号对齐结果。" icon="warning"><p className="op-hint">接口接入后，将按 PO → XM → 头程金额展示匹配状态、平台来源与最近尝试结果。</p></SectionCard></section>
         ) : null}
         {board === "profit" ? (
           <section className="op-stage"><SectionCard title="利润规则待定义" desc="TEMU 订单、对账、头程及成本数据可逐步准备；在费用分摊与核算规则确定前，不展示利润金额。" icon="warning"><p className="op-hint">待确认：广告期间费用归属、头程分配、退货与冲回、币种换算及成本生效期间。</p></SectionCard></section>
-        ) : null}
-        {board === "records" ? (
-          <OrderProfitRecordsTab isActive={isActive} refreshToken={dataVersion} />
         ) : null}
         {board === "capture" ? (
           <OrderProfitCaptureTab
