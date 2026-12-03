@@ -191,6 +191,7 @@ test("personal center and system settings split their panels", () => {
     "系统版本",
     "偏好设置",
     "存储空间",
+    "数据迁移",
     "插件设置",
   ]);
 

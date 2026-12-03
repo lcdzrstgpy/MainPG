@@ -53,6 +53,7 @@ from ..customer.remote_client import CustomerAuthClient
 from ..customer.routes import create_customer_router
 from ..customer.session_keepalive import start_remote_session_keepalive
 from ..customer.admin_proxy import create_admin_proxy_router
+from ..business_sync_routes import create_business_sync_router
 from ..migration_routes import create_migration_router
 from ..pod_log_upload import PodLogUploadTask
 from ..runtime_logs import runtime_log_dir
@@ -805,6 +806,8 @@ def create_app(database_path: Path | None = None) -> FastAPI:
             config.data_dir, db_path, customer_sessions, service=clipforge
         )
     )
+    # 日常在两台电脑间来回切换：只合并业务表，导入不重启、不覆盖本机更新的数据。
+    app.include_router(create_business_sync_router(config.data_dir, db_path, customer_sessions))
 
     app.include_router(create_basic_settings_router(db_path))
     # 登录页「账号管理」：本地记住登录过的账号与（可选保存的）密码，DPAPI 加密

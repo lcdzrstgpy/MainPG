@@ -437,6 +437,7 @@ export const systemSettingPanels: WorkspaceNavigationPanel[] = [
   { id: "version", label: "系统版本", iconClass: "iconfont icon-setting" },
   { id: "preferences", label: "偏好设置", iconClass: "iconfont icon-skin" },
   { id: "storage", label: "存储空间", iconClass: "iconfont icon-database" },
+  { id: "migration", label: "数据迁移", iconClass: "iconfont icon-swap" },
   { id: "plugin", label: "插件设置", iconClass: "iconfont icon-link" },
 ];
 
