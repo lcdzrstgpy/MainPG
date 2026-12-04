@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+logger = logging.getLogger("wh_local.db")
 
 from .pod_migrations import (
     POD_MIGRATION_CONTRACTS,
@@ -1762,6 +1765,9 @@ PERSONAL_WORKSPACE_PREFIX = "acct_"
 SHARED_WORKSPACE_CODES = frozenset({"", "default", "local", "local-demo"})
 
 _WORKSPACE_ISOLATION_MIGRATION_ID = "core:customer_workspace_isolation_v1"
+# 账号隔离迁移只改了数据库 workspace_id，没有搬磁盘目录，导致素材路径与工作区错配
+# （预览图/媒体/设计画布返回 404）。这个迁移把文件搬到正确工作区目录并回填路径。
+_WORKSPACE_ASSET_RELOCATION_ID = "core:workspace_asset_relocation_v1"
 
 
 def personal_workspace_id(account_id: str) -> str:
@@ -2014,9 +2020,47 @@ def init_db(database_path: Path) -> None:
             )
         # 必须在各模块建表迁移之后执行：要遍历所有带 workspace_id 的业务表。
         _migrate_workspace_isolation(conn)
+        # 账号隔离只改了 workspace_id、没搬磁盘目录，这里把素材文件搬到正确工作区
+        # 目录并回填路径（幂等：搬完写入标记，失败不写、下次启动重试）。
+        _migrate_workspace_asset_relocation(conn, database_path)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate_workspace_asset_relocation(
+    conn: sqlite3.Connection, database_path: Path
+) -> None:
+    """修复账号隔离迁移遗留的素材路径错配（只跑一次，幂等）。
+
+    迁移在 ``init_db`` 内、建表之后执行；素材根默认取库文件所在目录。
+    迁移过程会先备份数据库。任何异常都不抛出，避免阻断启动。
+    """
+    applied = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+        (_WORKSPACE_ASSET_RELOCATION_ID,),
+    ).fetchone()
+    if applied is not None:
+        return
+    try:
+        # 先提交前面的建表/迁移，避免在打开的事务里做数据库备份或搬移文件。
+        conn.commit()
+        from .workspace_asset_repair import relocate_workspace_assets  # noqa: PLC0415
+
+        stats = relocate_workspace_assets(
+            conn, Path(database_path), data_dir=Path(database_path).parent
+        )
+        if stats.failed > 0:
+            # 有失败就留待下次启动重试（不写标记），但已成功的部分已提交。
+            logger.warning("workspace asset relocation had failures: %s", stats.summary())
+            return
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, module) VALUES (?, ?)",
+            (_WORKSPACE_ASSET_RELOCATION_ID, "core"),
+        )
+        logger.info("workspace asset relocation done: %s", stats.summary())
+    except Exception:  # noqa: BLE001 - 迁移失败不应阻断启动
+        logger.exception("workspace asset relocation failed; will retry next startup")
 
 
 def _pod_migration_effect_is_present(conn: sqlite3.Connection, migration_name: str) -> bool:
