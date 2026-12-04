@@ -112,7 +112,7 @@ def test_compose_rejects_unknown_template() -> None:
 def test_prompt_is_short_and_reference_driven() -> None:
     """v2：短提示词——只写构图/光，产品靠参考图（不再堆长合同）。"""
     prompt = build_prompt("headline_hero")
-    assert len(prompt) < 1200
+    assert len(prompt) < 1600
     assert "reference images" in prompt
     assert "empty seamless backdrop" in prompt
     assert "HARD RULES" not in prompt
@@ -3455,4 +3455,28 @@ def test_set_piece_names_parsed_and_forwarded_to_prompts() -> None:
     assert "DIFFERENT pieces" in detail_set[1]["content"][-1]["text"]
     detail_single = build_detail_pick_messages(["data:image/jpeg;base64,CC"])
     assert "DIFFERENT pieces" not in detail_single[1]["content"][-1]["text"]
+
+
+
+def test_viewpoint_rotation_for_volumetric_products() -> None:
+    """帽子/包/鞋这类立体件走视点轮换（正/侧/背/俯），不是平面旋转。"""
+    from wh_local.modules.product_processing.domain.marketing_poses import (
+        looks_volumetric,
+        pose_rule,
+        viewpoint_for,
+    )
+
+    assert looks_volumetric("Corduroy Baseball Cap", "")
+    assert looks_volumetric("", "a leather tote bag")
+    assert not looks_volumetric("Wire Stripper", "cutting pliers")
+
+    first = viewpoint_for(0)
+    second = viewpoint_for(2)
+    assert first == "front" and second == "side"
+    rule = pose_rule(second)
+    assert "CAMERA VIEWPOINT" in rule and "side profile" in rule
+    # 平面商品仍然走原来的倾斜/对角规则
+    assert "orientation" in pose_rule("tilt_right").lower()
+    # 平面商品的 3/4 转角姿势不能被同名视点键劫持成 CAMERA VIEWPOINT
+    assert "orientation" in pose_rule("three_quarter").lower()
 

@@ -152,9 +152,16 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
 # 精选处理全局人物口径（用户确认，2026-12-02）：「可以出现人，尽量不要露脸；
 # 正面图可以用口罩/墨镜/围巾/帽檐等生活物品把脸挡住」。白底主图（平台主图、
 # 抠图用途）与套装模式仍走 _MEDIA_RULES_PRODUCT_ONLY 禁人物。
+_TAG_STRIP_RULE = (
+    "Remove all attached retail accessories: hang tags, price tags, barcode stickers, care labels, "
+    "size tags, security pins, plastic clips, packaging and poly bags — show the bare product. "
+)
+
 MEDIA_RULES = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
-    "redesign or merge parts. No text, no logos, no extra objects. Remove stickers and "
+    "redesign or merge parts. No text, no logos, no extra objects. "
+    + _TAG_STRIP_RULE
+    + "Remove stickers and "
     "flame graphics from the reference. A person may wear or use the product - white "
     "or Black American adult only, never Asian or East Asian; no visible face: frame "
     "below the chin or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
@@ -164,7 +171,9 @@ MEDIA_RULES = (
 # 纯商品口径：白底主图与套装模式专用（见上方注释）。
 _MEDIA_RULES_PRODUCT_ONLY = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
-    "redesign or merge parts. No text, no logos, no hands, no extra objects. Remove "
+    "redesign or merge parts. No text, no logos, no hands, no extra objects. "
+    + _TAG_STRIP_RULE
+    + "Remove "
     "stickers and flame graphics from the reference. No people, no models, no mannequins "
     "and no body parts or skin anywhere in the frame — show the product alone. Photorealistic."
 )
@@ -321,7 +330,8 @@ Then pick the single best candidate. Judge by:
 2. detail correctness — small features exactly as the reference: holes stay round
    (a round hole is NEVER a slot, notch or split), hole and part counts match,
    small-feature shapes and proportions are right
-3. cleanliness — no extra objects, no text, no weird artifacts
+3. cleanliness — no extra objects, no text, no weird artifacts, and NO hang tag / price tag /
+   barcode sticker / care label anywhere (a visible retail tag is a hard fail)
 4. composition — product complete in frame with margin, good light
 5. layout fit — @@HINT@@
 @@SET@@

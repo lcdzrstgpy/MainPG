@@ -43,6 +43,7 @@ from .batch_billing import (
     SUBITEM_FEATURES as _BATCH_SUBITEM_FEATURES,
     abandon_freeze as _abandon_batch_freeze,
     billing_client as _batch_billing_client,
+    billing_freeze_scope as _billing_freeze_scope,
     derive_item_results as _derive_batch_item_results,
     forget_freeze as _forget_batch_freeze,
     mark_freeze_settle_failure as _mark_freeze_settle_failure,
@@ -4511,7 +4512,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             plan_for,
             render_blocks,
         )
-        from .domain.marketing_poses import pose_for  # noqa: PLC0415
+        from .domain.marketing_poses import (  # noqa: PLC0415
+            looks_volumetric,
+            pose_for,
+            viewpoint_for,
+        )
         from .domain.layout_variants import judge_hint, pick_variant, variant_order  # noqa: PLC0415
         from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
@@ -5139,7 +5144,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             skeleton = skeletons.get(template) or "S1"
             # 每个输出位轮换朝向：同一张竖直参考图会让模型照抄姿势，一批图全一个角度。
             # 开启多角度时同时轮换参考图（优先不同角度的原图），并在提示词里要求重摆。
-            pose = pose_for(index, enabled=pose_variety) if pose_variety else ""
+            # 立体商品（帽/包/鞋/衣）用视点轮换，平面商品用平面旋转
+            volumetric = looks_volumetric(
+                str(title or ""), str(vision_subject or ""), str(category or "")
+            )
+            pose = (
+                (viewpoint_for(index) if volumetric else pose_for(index))
+                if pose_variety
+                else ""
+            )
             primary_ref = refs[index % len(refs)]
             # 主参考仍带上（干净白底图利于保真），但每位的首图换成不同角度。
             template_refs = (
@@ -12678,7 +12691,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             token,
             {
                 "link_count": link_count,
-                "scope": [str(feature) for feature in (settings.get("processing_scope") or [])],
+                # 精选处理一口价：只按专属计费项冻结（45/商品，待服务端确认定价项）；
+                # 其余商品处理仍按处理范围的原始 scope 冻结，保持计费口径不变。
+                "scope": _billing_freeze_scope(settings),
                 # 冻结批次与处理任务唯一关联：消费流水/后台可据此对账滞留冻结。
                 "task_id": str(task_id),
             },
