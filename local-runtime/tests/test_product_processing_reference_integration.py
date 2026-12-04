@@ -130,7 +130,7 @@ def test_service_has_exactly_four_narrow_content_reference_integration_points() 
     expected = {
         "_generate_doubao_text": "select_title_reference",
         "_generate_grid_images": "select_image_reference",
-        "_generate_detail_images": "select_image_reference",
+        "_detail_photo_media": "select_image_reference",
         "_generate_premium_images": "select_image_reference",
     }
 
@@ -164,13 +164,13 @@ def test_service_has_exactly_four_narrow_content_reference_integration_points() 
         "select_image_reference": [
             "_generate_grid_images",
             "_generate_premium_images",
-            "_generate_detail_images",
+            "_detail_photo_media",
         ],
         "append_content_reference": [
             "_generate_doubao_text",
             "_generate_grid_images",
             "_generate_premium_images",
-            "_generate_detail_images",
+            "_detail_photo_media",
         ],
     }
 
@@ -579,25 +579,35 @@ def test_detail_image_receives_doubao_json_and_original_1688_reference(monkeypat
             "https://example.com/detail.png"
         ],
     )
+    monkeypatch.setattr(
+        service_module,
+        "fetch_public_image",
+        lambda *args, **kwargs: pytest.fail("参考图 URL 必须透传给媒体层，不得在详情图链路里下载"),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "DoubaoArkClient",
+        lambda *args, **kwargs: SimpleNamespace(
+            complete=lambda *args, **kwargs: "A mug on a kitchen counter."
+        ),
+    )
+    monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: True)
 
-    result = service._generate_detail_images(
+    result = service._generate_detail_photo(
         1,
         2,
-        _raw(),
-        "Insulated Travel Mug Stainless Steel 500 ml",
-        "Kitchen & Dining",
         ["https://example.com/original-1688.jpg"],
-        "en",
-        "US",
-        vision_subject="insulated stainless steel travel mug",
+        title="Insulated Travel Mug Stainless Steel 500 ml",
+        description="Keeps drinks hot.",
+        category="Kitchen & Dining",
+        raw=_raw(),
         vision_identity=_vision_identity(),
     )
 
-    assert result == ["https://example.com/detail.png"]
+    assert result == (["https://example.com/detail.png"], True)
     assert processor.reference_values == ["https://example.com/original-1688.jpg"]
     assert "AUTHORITATIVE SUBJECT ANALYSIS FROM THE ORIGINAL 1688 IMAGE:" in processor.prompt
-    assert "props, people, packaging, or background objects." in processor.prompt
-    assert "REAL USAGE SCENE" in processor.prompt
+    assert "Absolutely no added text" in processor.prompt
 
 
 def test_premium_images_never_repeats_a_paid_whole_grid_call(monkeypatch) -> None:

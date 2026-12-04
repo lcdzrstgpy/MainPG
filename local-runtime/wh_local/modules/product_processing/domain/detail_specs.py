@@ -251,11 +251,16 @@ def build_detail_prompt_from_spec(spec: DetailSpec) -> str:
     return " ".join(chunks)
 
 
-def build_detail_styled_prompt(label: str, lighting: str = "") -> str:
+def build_detail_styled_prompt(
+    label: str, lighting: str = "", *, allow_people: bool = False
+) -> str:
     """细节特写重绘提示词：同一部位的「同风格微距」，场景/光线与主图统一。
 
     调用方把**真实原图裁切**作为第一参考图：部位照着真图画，不会乱指；这里只负
     责换掉白底/灰底的供应商棚拍观感，统一成主图的场景氛围。明确禁止改设计、画字。
+
+    ``allow_people``：精选处理全局口径「可出人、脸不露（正面图可用口罩/墨镜等
+    遮挡）」（单件）；套装仍禁人物。
     """
     part = str(label or "product detail").strip()[:40]
     chunks = [
@@ -265,13 +270,127 @@ def build_detail_styled_prompt(label: str, lighting: str = "") -> str:
     scene = str(lighting or "").strip().rstrip(".")
     if scene:
         chunks.append(f"Use the same scene, surface and lighting mood as: {scene}.")
+    people = (
+        "A person may wear or use the product - the person must be a white or Black "
+        "American adult (Caucasian or African American), never Asian or East Asian and "
+        "never copied from the reference photos; no visible face: "
+        "frame below the chin or fully cover the face with a mask, sunglasses or a hat "
+        "brim; no full body."
+        if allow_people
+        else "No people, no models, no skin and no body parts — only the product detail."
+    )
     chunks.append(
         "Shallow depth of field, crisp focus on the part, rich material texture, "
         "photographic realism consistent with the reference product; keep the exact "
         "product design, colours and proportions. No text, no watermark, no logos. "
-        "No people, no models, no skin and no body parts — only the product detail."
+        + people
     )
     return " ".join(chunks)
+
+
+def build_detail_scene_messages(
+    title: str, description: str, category: str = ""
+) -> list[dict[str, Any]]:
+    """产品描述 → 一条可画的「画面指令」：挑 2-3 个可视卖点合成一个无文字场景。
+
+    用户确认的详情图口径（2026-12-03）：识别产品描述的内容，生成一张**没有文字**
+    的图把描述「演」出来。描述里画不出来的卖点（价格/耐久/护理）直接舍弃，
+    不硬塞进画面。
+    """
+    user = f"""Product title: {str(title or '').strip()[:200]}
+Category: {str(category or '').strip()[:80]}
+Product description:
+{str(description or '').strip()[:1200]}
+
+Write ONE photo scene instruction (40-70 words) for an AI photo generator showing the
+exact product from reference photos, so the photo alone visually communicates the
+description's main selling points.
+
+Rules:
+- Pick at most 3 selling points that can be SEEN (materials, texture, how and where it
+  is used); ignore non-visual claims (price, durability over time, care instructions).
+- Describe one coherent single scene (setting, action, 0-2 simple props) - never a
+  collage, grid or split panels.
+- A person may wear or use the product, but they must be a white or Black American
+  adult (never Asian or East Asian) and never have a visible face.
+- Never mention text, words, labels, captions, logos or watermarks in the scene.
+Return ONLY the scene instruction text."""
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You design e-commerce photo concepts. You turn product descriptions "
+                "into a single photo scene instruction for an AI photo generator."
+            ),
+        },
+        {"role": "user", "content": user},
+    ]
+
+
+def parse_detail_scene_response(text: str) -> str:
+    """取画面指令正文；空/过长/像 JSON 的返回空串（调用方走通用场景兜底）。"""
+    import re  # noqa: PLC0415
+
+    value = str(text or "").strip()
+    value = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", value).strip().strip('"').strip()
+    if not value or value.startswith("{") or len(value) > 800:
+        return ""
+    return value
+
+
+def build_detail_photo_prompt(scene: str) -> str:
+    """详情图生图提示词：参考图保真 + 整图无文字 + 可出人不露脸（全局口径）。"""
+    return (
+        "Square photorealistic product photo of the exact product in the reference "
+        f"images. {str(scene or '').strip()} "
+        "Reproduce the product exactly: same shape, parts, colours, materials and "
+        "markings. The product stays the clear focal point, fully visible and well lit. "
+        "A person may wear or use the product - the person must be a white or Black "
+        "American adult (Caucasian or African American), never Asian or East Asian and "
+        "never copied from the reference photos; no visible face: frame below the chin "
+        "or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
+        "no full body. "
+        "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
+        "captions, labels, badges, watermarks or logos. Photorealistic, natural "
+        "believable lighting."
+    )
+
+
+def build_detail_photo_qc_messages(
+    reference_url: str, candidate_url: str
+) -> list[dict[str, Any]]:
+    """详情图终检：商品保真 + 无附加文字 + 不露脸（返回 parse_qc_response 可解析会话）。"""
+    content: list[dict[str, Any]] = [
+        {"type": "image_url", "image_url": {"url": str(reference_url)}},
+        {"type": "image_url", "image_url": {"url": str(candidate_url)}},
+        {
+            "type": "text",
+            "text": (
+                "Image 1 is the REAL product reference. The last image is the generated "
+                "photo under review. Check only these:\n"
+                "1. product fidelity - same product: same shape, parts, colours and "
+                "materials; slight deformation or pose differences are acceptable; "
+                "missing, extra or redesigned parts and wrong colours are failures.\n"
+                "2. no added text - any words, letters or numbers painted into the photo "
+                "are a failure; markings physically on the real product are fine.\n"
+                "3. no visible face - a person may appear, but a visible face (not covered "
+                "by a mask, sunglasses, a scarf or a hat brim) is a failure.\n"
+                "4. people ethnicity - any person must be a white or Black American adult; "
+                "an Asian or East Asian person is a failure.\n\n"
+                'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
+            ),
+        },
+    ]
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are a strict e-commerce photo QA reviewer comparing a generated "
+                "photo with the real product reference."
+            ),
+        },
+        {"role": "user", "content": content},
+    ]
 
 
 def detail_crop_usable(

@@ -28,8 +28,6 @@ type PrecheckImageManagerProps = {
   onUndoAvailable: (undo: RemovedAssetUndo) => void;
   retryingMediaAssetIds?: ReadonlySet<string>;
   onRetryMediaAsset?: (assetId: string) => void;
-  regeneratingDetail?: boolean;
-  onRegenerateDetail?: () => void;
   onCompose?: () => void;
 };
 
@@ -132,6 +130,14 @@ function PreviewAsset({
             {PUBLICATION_LABELS[asset.publication_status]}
           </span>
         )}
+        {asset?.text_review_status === "qc_failed" && (
+          <span
+            className="precheck-qc-failed-flag"
+            title={asset.text_review_reason || "AI 质检未通过，请人工复核"}
+          >
+            质检未通过
+          </span>
+        )}
       </div>
       <small title={assetId}>{assetId}</small>
     </>
@@ -148,8 +154,6 @@ export function PrecheckImageManager({
   onUndoAvailable,
   retryingMediaAssetIds = new Set<string>(),
   onRetryMediaAsset,
-  regeneratingDetail = false,
-  onRegenerateDetail,
   onCompose,
 }: PrecheckImageManagerProps) {
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
@@ -283,7 +287,7 @@ export function PrecheckImageManager({
         <header>
           <div>
             <h3>详情图 <span>{manifest.detail_asset_ids.length}</span></h3>
-            <p>按顺序追加到产品描述；允许明确保存为空。修改轮播图后可在此重新生成详情图。</p>
+            <p>按顺序追加到产品描述；允许明确保存为空。单件精选会自动生成详情图，并同步放进轮播。</p>
           </div>
           <div className="precheck-manager-actions">
             <FilePicker
@@ -292,14 +296,6 @@ export function PrecheckImageManager({
               disabled={disabled}
               onAddFiles={onAddFiles}
             />
-            <button
-              type="button"
-              className="btn-mini primary"
-              disabled={disabled || !onRegenerateDetail || regeneratingDetail}
-              onClick={() => onRegenerateDetail?.()}
-            >
-              {regeneratingDetail ? "更新中…" : "更新详情图"}
-            </button>
           </div>
         </header>
         {manifest.detail_asset_ids.length === 0 ? (

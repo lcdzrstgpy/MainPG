@@ -244,25 +244,33 @@ def _use_labels(copy: Any, limit: int = 3) -> list[str]:
 
 
 def _hero_module_html(copy: Any, seed: int) -> tuple[str, str]:
-    """信息图 A 的内容模块：规格标签 / 对比条（按种子二选一）。
+    """信息图 A 的内容模块：规格标签 / 场景标签（按可用内容+种子轮换）。
 
-    规格标签依赖卖点里的数字/材质词，找不到就退对比条——两种内容都只
-    使用真实文案或通用短句，不编造商品参数。
+    只用真实文案派生的短词，不写死口径句——曾兜底过「Everything included /
+    Sold separately」对比条，那是套装口径，单品图上是错的（用户明确指出）。
+    两种短词都没有就不放模块，下面的利益点行已经承担卖点展示。
     """
 
     specs = _spec_labels(copy)
-    if specs and int(seed or 0) % 2 == 0:
+    uses = _use_labels(copy)
+    pool: list[str] = []
+    if specs:
+        pool.append("specs")
+    if uses:
+        pool.append("use")
+    if not pool:
+        return "", ""
+    module = pool[int(seed or 0) % len(pool)]
+    if module == "specs":
         chips = "".join(f'<span class="mod-chip">{_escape(label)}</span>' for label in specs)
         return (
             f'<div class="mod mod-specs"><span class="mod-cap">Specs</span>{chips}</div>',
             "specs",
         )
+    chips = "".join(f'<span class="mod-chip">{_escape(label)}</span>' for label in uses)
     return (
-        '<div class="mod mod-compare">'
-        '<div class="mod-row is-yes"><span>✓</span><b>Everything included</b></div>'
-        '<div class="mod-row is-no"><span>✕</span><b>Sold separately</b></div>'
-        '</div>',
-        "compare",
+        f'<div class="mod mod-use"><span class="mod-cap">For</span>{chips}</div>',
+        "use",
     )
 
 
@@ -495,12 +503,10 @@ def _hero_document(
     blur_filter = "blur(30px) brightness(1.05)" if bright else "blur(30px) brightness(.55)"
     cards = _cards(details, hero, copy)
     benefits = _benefits_html(copy, details)
-    # 内容模块：同一模板按商品种子换内容（规格标签 / 对比条）。
-    module_html, module_name = _hero_module_html(copy, variant_seed)
+    # 内容模块：同一模板按商品种子换内容（规格标签 / 场景标签）。
+    module_html, _module_name = _hero_module_html(copy, variant_seed)
     chip_bg = "rgba(255,255,255,.55)" if bright else "rgba(255,255,255,.08)"
     chip_border = "rgba(31,35,40,.16)" if bright else "rgba(255,255,255,.18)"
-    yes_ink = "#1c1e22" if bright else "#ffffff"
-    no_ink = "rgba(31,35,40,.62)" if bright else "rgba(255,255,255,.62)"
     headline = _headline_html(getattr(copy, "headline", ""))
     subline = _escape(getattr(copy, "subline", ""))
     subline_html = (
@@ -567,7 +573,7 @@ h1 span{{color:var(--acc)}}
   box-shadow:0 12px 30px rgba(0,0,0,.45)}}
 .ribbon b{{transform:skewX(9deg);font-family:{body_font};font-size:{size * 0.015}px;
   letter-spacing:2px;text-transform:uppercase;color:#fff}}
-/* 内容模块：按商品种子自动换（规格标签 / 对比条），模板骨架不变。 */
+/* 内容模块：按商品种子自动换（规格标签 / 场景标签），模板骨架不变。 */
 .mod{{margin-top:{size * 0.018:.0f}px;display:flex;flex-wrap:wrap;align-items:center;
   gap:{size * 0.010:.0f}px;max-width:{size * 0.40:.0f}px}}
 .mod-cap{{font-family:{body_font};font-size:{size * 0.0125:.0f}px;font-weight:800;
@@ -576,19 +582,6 @@ h1 span{{color:var(--acc)}}
   letter-spacing:.6px;text-transform:uppercase;color:{ink};
   padding:{size * 0.006:.0f}px {size * 0.013:.0f}px;border-radius:99px;
   border:1.5px solid {chip_border};background:{chip_bg}}}
-.mod-compare{{margin-top:{size * 0.020:.0f}px;display:flex;flex-direction:column;
-  gap:{size * 0.008:.0f}px;max-width:{size * 0.38:.0f}px}}
-.mod-row{{display:flex;align-items:center;gap:{size * 0.010:.0f}px;
-  padding:{size * 0.006:.0f}px {size * 0.014:.0f}px;border-radius:99px;
-  font-family:{body_font};font-size:{size * 0.0125:.0f}px;font-weight:700;
-  letter-spacing:.6px;text-transform:uppercase}}
-.mod-row span{{width:{size * 0.022:.0f}px;height:{size * 0.022:.0f}px;border-radius:50%;
-  display:flex;align-items:center;justify-content:center;color:#fff;
-  font-size:{size * 0.013:.0f}px;flex:0 0 auto}}
-.mod-row.is-yes{{background:rgba(46,140,88,.12);color:{yes_ink}}}
-.mod-row.is-yes span{{background:#2e8c58}}
-.mod-row.is-no{{background:rgba(176,106,98,.10);color:{no_ink}}}
-.mod-row.is-no span{{background:#b06a62}}
 .benefits{{margin-top:{size * 0.032}px;display:flex;flex-direction:column;gap:{size * 0.019}px}}
 .benefit{{display:flex;align-items:center;gap:{size * 0.012}px}}
 .bic{{width:{size * 0.040}px;height:{size * 0.040}px;flex:0 0 {size * 0.040}px;
@@ -635,6 +628,76 @@ h1 span{{color:var(--acc)}}
   <div class="benefits">{benefits}</div>
 </div>
 {cases_html}
+</div></body></html>"""
+
+
+def _scene_caption(copy: Any) -> str:
+    """使用场景图底部短词：只从真实文案派生（场景词优先，退卖点短词），没有就不出字。"""
+    uses = _use_labels(copy, limit=2)
+    if uses:
+        return " · ".join(uses)
+    bullets = [str(item or "").strip() for item in (getattr(copy, "bullets", None) or [])]
+    words = [_short_label(item, 24) for item in bullets if item][:2]
+    return " · ".join(words)
+
+
+def _scene_document(
+    *,
+    hero: bytes,
+    copy: Any,
+    category_id: str,
+    size: int,
+    style_template: str = "auto",
+) -> str:
+    """「使用场景图」（历史 kind=infographic_details）：满幅生活场景 + 底部一句短词。
+
+    与「卖点场景」（标题+亮点+利益点+细节卡）完全不同构：整幅就是照片，
+    文字只留底部一行真实短词（不编造），画面讲故事、字要少。
+    """
+    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
+
+    palette = _promo_palette(category_id, hero)
+    accent = palette["accent"]
+    _head_font, body_font = font_pair(category_id)
+    style = resolve_style_template(style_template, category_id)
+    bright = style_is_bright(style)
+    caption = _scene_caption(copy)
+    # 电影感：底部羽化压暗托字 + 轻微四周暗角，画面中部保持通透。
+    scrim = (
+        "linear-gradient(0deg,rgba(20,18,14,.62) 0%,rgba(20,18,14,.28) 38%,rgba(20,18,14,0) 72%)"
+        if bright
+        else "linear-gradient(0deg,rgba(5,6,8,.70) 0%,rgba(5,6,8,.32) 38%,rgba(5,6,8,0) 72%)"
+    )
+    vignette = (
+        "radial-gradient(120% 92% at 50% 44%, transparent 56%, rgba(20,16,10,.16) 100%)"
+        if bright
+        else "radial-gradient(120% 92% at 50% 44%, transparent 56%, rgba(0,0,0,.24) 100%)"
+    )
+    cap_html = (
+        f'<div class="cap"><i></i><b>{_escape(caption)}</b></div>' if caption else ""
+    )
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{{margin:0;padding:0;background:#000}}
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden}}
+.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}}
+.scrim{{position:absolute;inset:0;background:{scrim},{vignette}}}
+.cap{{position:absolute;left:6%;bottom:6.5%;display:flex;align-items:center;
+  gap:{size * 0.014:.0f}px;max-width:88%;padding:{size * 0.012:.0f}px {size * 0.022:.0f}px;
+  border-radius:999px;background:rgba(14,12,9,.30);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 {size * 0.008:.0f}px {size * 0.022:.0f}px rgba(0,0,0,.28)}}
+.cap i{{width:{size * 0.006:.0f}px;height:{size * 0.030:.0f}px;background:{accent};
+  border-radius:99px;flex:0 0 auto}}
+.cap b{{font-family:{body_font};font-size:{size * 0.021:.0f}px;font-weight:800;
+  letter-spacing:2.4px;text-transform:uppercase;color:#fff;line-height:1.2;
+  text-shadow:0 {size * 0.004:.0f}px {size * 0.012:.0f}px rgba(0,0,0,.55);
+  overflow-wrap:anywhere}}
+</style></head><body><div class="stage">
+<img class="bg" src="{_data_url(hero)}" alt="">
+<div class="scrim"></div>
+{cap_html}
 </div></body></html>"""
 
 
@@ -822,7 +885,17 @@ def build_infographic_html(
             style_template=style_template,
             variant_seed=variant_seed,
         )
-    if key in {"infographic_details", "set_lineup"}:
+    if key == "infographic_details":
+        # 历史 key（2026-12-02 起）：渲染为「使用场景图」——与「卖点场景」同族
+        # 的细节清单版式重复且更弱，用户确认换掉。
+        return _scene_document(
+            hero=hero,
+            copy=copy,
+            category_id=category_id,
+            size=int(size),
+            style_template=style_template,
+        )
+    if key == "set_lineup":
         return _details_document(
             hero=hero,
             copy=copy,

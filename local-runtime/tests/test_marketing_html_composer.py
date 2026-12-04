@@ -17,6 +17,7 @@ from wh_local.modules.product_processing.domain.html_composer import (
     LAYOUT_TEMPLATES,
     build_feature_cards_html,
     build_marketing_html,
+    build_skeleton_html,
     shutdown_renderer,
 )
 from wh_local.modules.product_processing.domain.marketing_pipeline import (
@@ -137,6 +138,72 @@ def test_marketing_html_never_fabricates_placeholder_bullets() -> None:
         template="icon_grid", hero=_jpeg(), headline="Tough", subline="", bullets=[]
     )
     assert html.count('class="chip"') == 0
+
+
+def test_side_rail_renders_numbered_benefits_and_keeps_product_complete() -> None:
+    """侧栏版式：右侧是 1/2/3 编号优点（不再画图标小图），左侧照片 contain 不裁商品。"""
+    html = build_marketing_html(
+        template="side_rail",
+        hero=_jpeg(),
+        headline="Small Size Big Control",
+        subline="Compact compound-leverage pliers",
+        bullets=["Fast Cut", "Comfort Grip"],
+        benefits=[
+            ("Fast Cut", "Cuts wire cleanly in one squeeze"),
+            ("Comfort Grip", "No slip even with oily hands"),
+        ],
+        size=800,
+    )
+
+    assert 'class="rb-num">1<' in html and 'class="rb-num">2<' in html
+    assert "Cuts wire cleanly in one squeeze" in html
+    # 编号清单整体撑满右栏（不留底部空白）
+    assert "rail-cards" in html and "flex:1" in html
+    # 左侧照片卡 contain + 同图模糊底，长条产品两端不再被竖卡裁掉
+    assert "object-fit:contain" in html and "card-photo" in html
+    assert 'class="card-bg"' in html
+
+
+def test_side_rail_falls_back_to_bullets_when_benefits_missing() -> None:
+    """LLM 没给 benefits 时用短词补位，仍然渲染编号清单（不退回图标）。"""
+    html = build_marketing_html(
+        template="side_rail",
+        hero=_jpeg(),
+        headline="Tough",
+        subline="",
+        bullets=["Fast Cut", "Comfort Grip", "Rust Proof"],
+        size=800,
+    )
+
+    assert html.count('class="rb-num"') == 3
+    assert "rail-card " not in html and 'class="rail-card"' not in html
+
+
+def test_skeleton_s2_uses_numbered_benefits_and_keeps_product_complete() -> None:
+    """S2 左右分栏（精选实际链路）：右侧编号优点撑满整栏，左侧照片 contain 不裁产品。"""
+    html = build_skeleton_html(
+        template="feature_cards",
+        skeleton="S2",
+        hero=_jpeg(),
+        headline="Compact Size, Serious Cutting Power",
+        bullets=["Wire Cutter Head"],
+        benefits=[
+            ("Precise Cut", "Cuts cleanly through 2.5mm wire"),
+            ("Comfort Grip", "No slip even with oily hands"),
+        ],
+        details=[(_jpeg(), "Wire Cutter Head")],
+        size=800,
+        category_id="hand_tools",
+    )
+
+    # 编号 1/2 替代图标 badge；每条都带买家收益解释
+    assert ">1</span>" in html and ">2</span>" in html
+    assert "Cuts cleanly through 2.5mm wire" in html
+    assert "svg" not in html.split("left:63%")[1], "右栏不再画渐变小图标"
+    # 左图 contain + 同图模糊底；产品两端不再被竖卡裁掉
+    assert "object-fit:contain" in html and "filter:blur(30px)" in html
+    # 列表撑满整栏（不留底部空白）
+    assert "flex:1;min-height:0" in html
 
 
 def test_icons_follow_label_semantics() -> None:

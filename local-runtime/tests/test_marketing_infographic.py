@@ -143,7 +143,7 @@ def test_infographic_cards_never_fabricate_from_hero() -> None:
 def test_infographic_theme_follows_category_brightness() -> None:
     """auto 默认浅色信息图（含工具类，不出暗黑环境图）；显式 dark 才走暗色。"""
     bright = build_infographic_html(
-        "infographic_details",
+        "infographic_hero",
         hero=_photo(),
         copy=_copy(),
         details=_details(2),
@@ -153,7 +153,7 @@ def test_infographic_theme_follows_category_brightness() -> None:
     assert "#08090b" not in bright
 
     tool_auto = build_infographic_html(
-        "infographic_details",
+        "infographic_hero",
         hero=_photo(),
         copy=_copy(),
         details=_details(2),
@@ -162,7 +162,7 @@ def test_infographic_theme_follows_category_brightness() -> None:
     assert "#08090b" not in tool_auto
 
     dark = build_infographic_html(
-        "infographic_details",
+        "infographic_hero",
         hero=_photo(),
         copy=_copy(),
         details=_details(2),
@@ -175,7 +175,7 @@ def test_infographic_theme_follows_category_brightness() -> None:
 def test_infographic_style_template_overrides_category() -> None:
     """工具选亮色、包袋选暗色时，信息图主题要跟用户选择走。"""
     tool_bright = build_infographic_html(
-        "infographic_details",
+        "infographic_hero",
         hero=_photo(),
         copy=_copy(),
         details=_details(2),
@@ -185,7 +185,7 @@ def test_infographic_style_template_overrides_category() -> None:
     assert "#f4efe6" in tool_bright
 
     bag_dark = build_infographic_html(
-        "infographic_details",
+        "infographic_hero",
         hero=_photo(),
         copy=_copy(),
         details=_details(2),
@@ -221,26 +221,32 @@ def test_hero_cards_stay_left_or_fall_back_to_bottom_band(monkeypatch) -> None:
         assert 'class="cases is-right"' not in html
 
 
-def test_infographic_details_html_renders_list_and_leader_lines() -> None:
+def test_scene_document_renders_full_bleed_photo_and_caption() -> None:
+    """「使用场景图」（历史 key=infographic_details）：满幅照片 + 底部短词。
+
+    2026-12-02 从「细节清单 + 引线」改版（与卖点信息图同族且更弱，用户确认换掉）：
+    不再出清单行/引线圆点/标题，整幅就是照片 + 一行真实短词。
+    """
     html = build_infographic_html(
         "infographic_details",
         hero=_photo(),
-        copy=_copy(),
+        copy=_scene_copy(),
         details=_details(5),
         callout_parts=_parts(5),
         category_id="hand_tools",
     )
-    assert html.count('class="drow"') == 5
-    # 每个部位 = 圆点 + 光晕 + 编号圆，共 3 个 circle
-    assert html.count("<circle") == 15
-    assert 'class="pane"' in html
-    assert "object-fit:contain" in html
+    assert 'class="bg"' in html and "object-fit:cover" in html
+    assert 'class="cap"' in html
+    assert "Great For Home" in html  # 短词来自真实文案
+    assert 'class="drow' not in html  # 不再是细节清单
+    assert "<circle" not in html  # 不再画引线
+    assert "PRODUCT" not in html  # 不再是产品细节标题版式
 
 
 def test_render_blocks_exposes_part_centres_for_callouts() -> None:
     spec = DetailSpec(feature_id="jaws", part="Jaws", crop=(0.30, 0.10, 0.50, 0.30))
     blocks = render_blocks(
-        plan=plan_for("infographic_details"),
+        plan=plan_for("feature_cards"),
         copy=_copy(),
         refs=["https://img.example/a.jpg"],
         render=lambda *_args, **_kwargs: _photo(),
@@ -267,39 +273,55 @@ def _scene_copy() -> MarketingCopy:
 
 
 def test_infographic_hero_content_modules_rotate_by_seed() -> None:
-    """同一模板按商品种子换内容模块：规格标签 vs 对比条。"""
+    """同一模板按商品种子换内容模块：规格标签 / 场景标签。
 
-    common = dict(
-        hero=_photo(),
-        copy=_copy(),
-        details=_details(4),
-        category_id="hand_tools",
-    )
-    specs = build_infographic_html("infographic_hero", variant_seed=0, **common)
-    compare = build_infographic_html("infographic_hero", variant_seed=1, **common)
-    assert 'class="mod mod-specs"' in specs
-    assert "Multi Size" in specs
-    assert 'class="mod mod-compare"' in compare
-    assert "Everything included" in compare
-    assert specs != compare
-
-
-def test_infographic_details_content_modules_rotate_by_seed() -> None:
-    """细节标注：圆镜 / 规格胶囊 / 场景条，按可用内容+种子轮换。"""
+    曾兜底过「Everything included / Sold separately」套装对比条——那是套装
+    口径，单品信息图上是错的，任何模块组合都不允许再出现。
+    """
 
     common = dict(
         hero=_photo(),
         copy=_scene_copy(),
-        details=_details(5),
-        callout_parts=_parts(5),
+        details=_details(4),
+        category_id="hand_tools",
+    )
+    specs = build_infographic_html("infographic_hero", variant_seed=0, **common)
+    uses = build_infographic_html("infographic_hero", variant_seed=1, **common)
+    assert 'class="mod mod-specs"' in specs and "Stainless Steel" in specs
+    assert 'class="mod mod-use"' in uses and "Great For Home" in uses
+    assert specs != uses
+    for html in (specs, uses):
+        assert "Everything included" not in html
+        assert "Sold separately" not in html
+
+
+def test_scene_caption_derived_from_real_copy_only() -> None:
+    """底部短词只从真实文案派生：场景词优先，退卖点短词，没有就不出字（不编造）。"""
+
+    with_uses = build_infographic_html(
+        "infographic_details",
+        hero=_photo(),
+        copy=_scene_copy(),
         category_id="home_kitchen",
     )
-    lens = build_infographic_html("infographic_details", variant_seed=0, **common)
-    specs = build_infographic_html("infographic_details", variant_seed=1, **common)
-    uses = build_infographic_html("infographic_details", variant_seed=2, **common)
-    assert 'class="lens"' in lens
-    assert 'class="pspecs"' in specs and "Stainless Steel" in specs
-    assert 'class="puse"' in uses and "Great For Home" in uses
+    assert 'class="cap"' in with_uses
+    assert "Great For Home" in with_uses and "Perfect For Office" in with_uses
+
+    plain = MarketingCopy(
+        headline="Industrial Pliers", subline="Cuts steel wire", bullets=["Sharp Jaw"]
+    )
+    plain_html = build_infographic_html(
+        "infographic_details", hero=_photo(), copy=plain, category_id="hand_tools"
+    )
+    assert "Sharp Jaw" in plain_html
+
+    empty_html = build_infographic_html(
+        "infographic_details",
+        hero=_photo(),
+        copy=MarketingCopy(headline="X"),
+        category_id="hand_tools",
+    )
+    assert 'class="cap"' not in empty_html  # 没有真实短词就纯照片
 
 
 def test_infographic_details_lineup_keeps_original_structure() -> None:
@@ -319,8 +341,8 @@ def test_infographic_details_lineup_keeps_original_structure() -> None:
     assert 'class="puse"' not in html
 
 
-def test_infographic_details_without_photos_keeps_its_own_text_rows() -> None:
-    """没有细节图时，「细节标注」仍输出自己的编号清单，而不是卖点信息图。"""
+def test_scene_document_is_distinct_from_hero_document() -> None:
+    """使用场景图与卖点信息图必须不同构（用户反馈两版重复）：满幅照片 vs 文案+卡片。"""
 
     hero_html = build_infographic_html(
         "infographic_hero",
@@ -329,16 +351,18 @@ def test_infographic_details_without_photos_keeps_its_own_text_rows() -> None:
         details=[],
         category_id="hand_tools",
     )
-    details_html = build_infographic_html(
+    scene_html = build_infographic_html(
         "infographic_details",
         hero=_photo(),
         copy=_copy(),
         details=[],
         category_id="hand_tools",
     )
-    assert details_html != hero_html
-    assert details_html.count('class="drow is-text"') == 4
-    assert "PRODUCT <span>DETAILS</span>" in details_html
+    assert scene_html != hero_html
+    assert 'class="bg"' in scene_html and "object-fit:cover" in scene_html
+    assert 'class="cap"' in scene_html
+    assert "ribbon" not in scene_html  # 没有亮点条
+    assert 'class="drow' not in scene_html  # 没有细节清单
 
 
 def test_compose_routes_infographic_templates(monkeypatch) -> None:

@@ -96,6 +96,14 @@ function MaterialCard({
         {inCarousel && <span className="is-carousel">轮播</span>}
         {inDetail && <span className="is-detail">详情</span>}
         {isSource && <span className="is-source">原图</span>}
+        {asset.text_review_status === "qc_failed" && (
+          <span
+            className="precheck-qc-failed-flag"
+            title={asset.text_review_reason || "AI 质检未通过，请人工复核"}
+          >
+            质检未通过
+          </span>
+        )}
       </div>
       <div className="precheck-card-actions">
         <button

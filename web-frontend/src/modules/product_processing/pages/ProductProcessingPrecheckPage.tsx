@@ -14,7 +14,6 @@ import {
   listPreviewFinalizeRuns,
   miaoshouDownloadUrl,
   miaoshouFileName,
-  regeneratePreviewDetail,
   retryMediaAsset,
   retryPreviewFinalizeRun,
   saveProductPreview,
@@ -322,7 +321,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   }, [preview]);
   const [edits, setEdits] = useState<Record<number, ItemEdits>>({});
   const [retryingMediaAssetIds, setRetryingMediaAssetIds] = useState<Set<string>>(new Set());
-  const [regeneratingDetailDraftIds, setRegeneratingDetailDraftIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [pendingUploads, setPendingUploads] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -1545,47 +1543,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
   };
 
-  const regenerateDetailForItem = async (item: PreviewItem) => {
-    const draftId = item.product_draft_id;
-    if (draftId == null) return;
-    if (pendingUploads > 0) {
-      fail('图片仍在导入，请等待完成后更新');
-      return;
-    }
-    setRegeneratingDetailDraftIds((current) => new Set(current).add(draftId));
-    setError('');
-    setMessage('');
-    try {
-      // 先把当前轮播图（含本地未保存编辑）持久化，让后端按最新清单合成详情图；
-      // 否则后端只会读取到保存前的旧轮播图清单。
-      await saveProductPreview(ctx, taskId, [collectDesiredState(item)]);
-      const data = await regeneratePreviewDetail(ctx, taskId, draftId);
-      previewVersionRef.current += 1;
-      setPreview(data);
-      const refreshed = data.items.find(
-        (candidate) => (candidate.product_draft_id ?? candidate.item_id) === draftId,
-      );
-      if (refreshed) {
-        setEdits((previous) => {
-          const current = previous[draftId] ?? {};
-          return {
-            ...previous,
-            [draftId]: { ...current, imageManifest: cloneManifest(refreshed.image_manifest) },
-          };
-        });
-      }
-      notify('已根据当前轮播图更新详情图');
-    } catch (err) {
-      fail(err);
-    } finally {
-      setRegeneratingDetailDraftIds((current) => {
-        const next = new Set(current);
-        next.delete(draftId);
-        return next;
-      });
-    }
-  };
-
   // 第 4 格尺寸图重烧：只改本体长宽高，其他图片与文字保持不变。
   const reburnDimensionImage = async (item: PreviewItem) => {
     const info = item.dimension_image;
@@ -2779,8 +2736,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                     undo,
                     expiresAt: Date.now() + 5000,
                   })}
-                  regeneratingDetail={regeneratingDetailDraftIds.has(draftId)}
-                  onRegenerateDetail={() => void regenerateDetailForItem(item)}
                   onCompose={
                     item.product_draft_id != null
                       ? () => setCompositionDraftId(draftId)

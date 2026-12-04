@@ -20,6 +20,7 @@ from wh_local.modules.product_processing.domain.marketing_gen import (
 from wh_local.modules.product_processing.domain.premium_prompts import (
     fallback_copy,
     parse_copy_response,
+    parse_copy_set_response,
 )
 
 
@@ -47,6 +48,37 @@ def test_parse_copy_response_rejects_garbage() -> None:
     assert parse_copy_response("sorry I cannot help") is None
     assert parse_copy_response("") is None
     assert parse_copy_response('{"subline": "no headline"}') is None
+
+
+def test_parse_copy_response_reads_numbered_benefits() -> None:
+    """侧栏优点行：标题+解释都要；中文标题丢弃、超长按词截断、最多 5 条。"""
+    text = (
+        '{"headline": "SMALL SIZE BIG CONTROL", "subline": "s", "bullets": [], '
+        '"benefits": ['
+        '{"title": "Fast Cut", "detail": "Cuts wire cleanly in one squeeze"},'
+        '{"title": "中文标题", "detail": "x"},'
+        '{"title": "Rust Proof", "detail": "Stays clean after years of outdoor use"},'
+        '{"title": "T4", "detail": "d4"},{"title": "T5", "detail": "d5"},'
+        '{"title": "T6", "detail": "d6"}]}'
+    )
+    copy = parse_copy_response(text)
+    assert copy is not None
+    assert copy.benefits[0] == ("Fast Cut", "Cuts wire cleanly in one squeeze")
+    assert all(title.isascii() for title, _detail in copy.benefits)
+    assert len(copy.benefits) == 5, "最多保留 5 条，超出的截断"
+    assert all(len(detail) <= 60 for _title, detail in copy.benefits)
+
+
+def test_parse_copy_set_response_reads_benefits_per_layout() -> None:
+    text = (
+        '{"copies": [{"key": "side_rail", "headline": "A B C", "subline": "x", '
+        '"bullets": [], "benefits": [{"title": "Rust Proof", '
+        '"detail": "Stays clean after years of use"}]}]}'
+    )
+    parsed = parse_copy_set_response(text, ["side_rail"])
+    assert parsed["side_rail"].benefits == [
+        ("Rust Proof", "Stays clean after years of use")
+    ]
 
 
 def test_fallback_copy_uses_title_without_inventing() -> None:
@@ -90,8 +122,42 @@ def test_display_prompts_empty_the_product_but_scene_prompts_keep_contents() -> 
     """商品展示图里商品必须空（参考图里的衣服是陈列道具）；使用场景图保留内容物。"""
     for template in ("headline_hero", "icon_grid", "side_rail", "white_main", "feature_strip"):
         assert "not part of the product" in build_prompt(template), template
-    for template in ("use_cases", "action_proof"):
+    for template in ("use_cases", "action_proof", "infographic_details"):
         assert "not part of the product" not in build_prompt(template), template
+
+
+def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
+    """精选处理全局人物口径（用户确认）：可以出现人，尽量不露脸；确需正面图时
+    可用口罩/墨镜/围巾/帽檐等生活物品把脸挡住。
+
+    所有版式的生图提示词统一该口径；两个例外保持纯商品：白底主图（平台主图/
+    抠图用途）与套装模式（套装精选不能有模特）。判定层（择优/终检）按同一
+    口径放行，否则人物会被 QC 当成多余物体误杀。
+    """
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        verify_composed_messages,
+    )
+
+    for template in ("headline_hero", "infographic_details", "feature_cards"):
+        prompt = build_prompt(template)
+        assert "A person may wear or use the product" in prompt, template
+        assert "no visible face" in prompt, template
+        assert "fully cover the face" in prompt and "mask" in prompt, template
+        assert "No people, no models" not in prompt, template
+    # 白底主图与套装仍禁人物
+    assert "No people, no models" in build_prompt("white_main")
+    assert "No people, no models" in build_prompt("headline_hero", set_count=2)
+
+    messages = verify_composed_messages(
+        ["data:image/jpeg;base64,AA"], "data:image/jpeg;base64,BB", "S1", people_ok=True
+    )
+    people_qc = messages[1]["content"][-1]["text"]
+    assert "visible face or a full body is a failure" in people_qc
+    assert "fully covered by a mask" in people_qc  # 遮住脸的正面图放行
+    strict_qc = verify_composed_messages(
+        ["data:image/jpeg;base64,AA"], "data:image/jpeg;base64,BB", "S1"
+    )[1]["content"][-1]["text"]
+    assert "visible face" not in strict_qc
 
 
 def test_pick_best_falls_back_to_first_on_error() -> None:
@@ -156,6 +222,27 @@ def test_marketing_replaces_plain_four_grid() -> None:
     ), "精选生成不能再依赖 grid_image_paths（否则没有四宫格就不出精选图）"
     assert "list(marketing_paths)" in source and "if need_grid" in source, (
         "精选替代四宫格时轮播应直接用精选图，而不是追加"
+    )
+
+
+def test_marketing_auto_generates_detail_photo_and_copies_it_into_carousel() -> None:
+    """精选流程每次自动生成详情图，同一张图同时进轮播与详情（用户口径「两张一样」）。
+
+    预检页已删掉「更新详情图」按钮，所以详情图必须在任务处理时自动产出；
+    且用户要求它同时出现在轮播里。用源码守卫钉住这两条行为，防止回退。
+    """
+    from pathlib import Path as _Path
+
+    import wh_local.modules.product_processing.service as service_module
+
+    source = _Path(service_module.__file__).read_text(encoding="utf-8")
+
+    assert "detail_images:auto-failed:" in source, "精选分支必须自动发起详情图生成"
+    assert "grid_image_paths = [*grid_image_paths, *auto_detail_paths]" in source, (
+        "自动生成的详情图必须同时追加进轮播"
+    )
+    assert 'detail_images_via_ai = auto_detail_via_ai' in source, (
+        "AI 生成详情图时仍要如实记 detail_images:ai"
     )
 
 
@@ -260,15 +347,20 @@ def test_build_prompt_appends_category_fragment() -> None:
         build_prompt,
     )
 
-    prompt = build_prompt("headline_hero", "hand_tools")
+    prompt = build_prompt("feature_cards", "hand_tools")
     # auto 默认明亮影棚（不出暗黑环境图）；暗色片段只在显式选 dark 时拼入
     assert "Bright editorial studio" in prompt
     assert "Dark industrial studio" not in prompt
-    dark_prompt = build_prompt("headline_hero", "hand_tools", style_template="dark")
+    dark_prompt = build_prompt("feature_cards", "hand_tools", style_template="dark")
     assert "Dark industrial studio" in dark_prompt
     assert MEDIA_RULES in prompt
     # 未命中品类（general/空）保持旧提示词不变
     assert build_prompt("headline_hero", "general") == build_prompt("headline_hero")
+    # 大字卖点 = 平面海报照片语言（纯色无缝底、零环境），不拼品类氛围片段，
+    # 与「使用场景图」的生活实拍彻底区分（用户反馈两张撞了）。
+    poster = build_prompt("headline_hero", "hand_tools")
+    assert "Flat poster studio" in poster
+    assert "Bright editorial studio" not in poster
 
 
 def test_parse_category_response_validates_taxonomy() -> None:
@@ -366,7 +458,7 @@ def test_render_blocks_passes_category_into_hero_prompt() -> None:
         return _photo_bytes(400)
 
     render_blocks(
-        plan=plan_for("headline_hero"),
+        plan=plan_for("icon_grid"),
         copy=MarketingCopy(headline="TOUGH", subline=""),
         refs=["https://img.example/a.jpg"],
         render=fake_render,
@@ -742,6 +834,25 @@ def test_qc_prompt_ignores_brand_text() -> None:
     assert "NOT a failure" in text
 
 
+def test_qc_tolerates_minor_deformation_of_flexible_parts() -> None:
+    """QC 终检/择优不得因轻微变形判死：蝴蝶结外翘这种姿态差异曾白烧一次 Pro 重生成。
+
+    用户确认「稍微变形一点点没有关系」：柔性部件（系带/绳/褶皱）的姿态、朝向差异
+    和轻微变形都放行；只有缺件/多件/部件形状或数量变化/换色才判失败。
+    """
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        _SELECT_USER,
+        verify_composed_messages,
+    )
+
+    text = verify_composed_messages(
+        ["data:image/jpeg;base64,AAAA"], "data:image/jpeg;base64,BBBB", "S1"
+    )[1]["content"][-1]["text"]
+    assert "slight deformation" in text and "NOT failures" in text
+    assert "no deformation," not in text  # 旧的零容忍措辞不得回来
+    assert "acceptable" in _SELECT_USER
+
+
 def test_marketing_callout_refines_grid_anchor(monkeypatch) -> None:
     """第二段把锚点裁出来放大后再定位，坐标要能映射回整图。"""
     from wh_local.modules.product_processing import doubao_ark
@@ -1026,6 +1137,41 @@ def test_copy_messages_carry_operator_key_information() -> None:
     assert "Operator key information" not in empty
 
 
+def test_copy_messages_forbid_set_language_for_single() -> None:
+    """单品文案入口与批量文案入口同口径：禁止套装话术（everything included 等）。"""
+    from wh_local.modules.product_processing.domain.premium_prompts import (
+        build_copy_messages,
+    )
+
+    text = build_copy_messages(
+        "2-In-1 Balaclava Beanie", "apparel_accessories", "headline_hero"
+    )[-1]["content"]
+    assert "ONE single product" in text
+    assert "everything included" in text  # 禁令里点名的口径词
+    assert "Set size:" not in text
+
+
+def test_single_mode_never_runs_set_counting() -> None:
+    """单件精选一律单品口径：标题带 3pcs/set/kit 也不数件数、不出套装文案。
+
+    「标题猜套装」曾把两个模式的逻辑混在一起（单件版式配 N-piece 套装文案），
+    用户确认「一律按单品」；真套装走套装精选。用源码守卫钉住批量入口的分流。
+    """
+    import re
+    from pathlib import Path as _Path
+
+    import wh_local.modules.product_processing.service as service_module
+
+    source = _Path(service_module.__file__).read_text(encoding="utf-8")
+    assert "is_set_mode or self._marketing_title_has_set_cue(title)" not in source, (
+        "单件精选不得因标题套装词进入套装逻辑"
+    )
+    assert re.search(
+        r"if is_set_mode:\n(?:[^\n]*\n){0,5}?            set_count = self._marketing_set_count\(",
+        source,
+    ), "数件数必须由 is_set_mode 门控"
+
+
 def test_fallback_copy_is_ascii_and_varies_by_variant() -> None:
     """兜底文案：绝不含中文（图上禁中文），不同版式取不同词窗不复读。"""
     from wh_local.modules.product_processing.domain.premium_prompts import fallback_copy
@@ -1124,6 +1270,9 @@ def test_copy_set_messages_differ_per_template() -> None:
     assert "must differ from the others" in text
     assert "5 INCH SIZE" in text  # 明确禁止尺寸数字当卖点
     assert "适合户外" in text
+    # 单品链接明确禁止套装口径，避免「everything included / sold separately」
+    assert "ONE single product" in text
+    assert "Set size:" not in text
 
     parsed = parse_copy_set_response(
         '{"copies": ['
@@ -1325,6 +1474,40 @@ def test_detail_styled_prompt_pins_part_and_forbids_text() -> None:
     assert "same scene, surface and lighting mood" in prompt
     assert "keep the exact product design" in prompt
     assert "No text, no watermark, no logos" in prompt
+    # 人物口径按模式：单件（全局「可出人、不露脸」）vs 套装（禁人物）
+    assert "No people, no models" in prompt
+    relaxed = build_detail_styled_prompt("Jaw Tip", allow_people=True)
+    assert "no visible face" in relaxed and "No people, no models" not in relaxed
+
+
+def test_detail_photo_prompt_and_scene_contract() -> None:
+    """详情图（2026-12-03 改版）：描述→画面指令；生图零附加文字、可出人不露脸。"""
+    from wh_local.modules.product_processing.domain.detail_specs import (
+        build_detail_photo_prompt,
+        build_detail_photo_qc_messages,
+        build_detail_scene_messages,
+        parse_detail_scene_response,
+    )
+
+    messages = build_detail_scene_messages(
+        "Cap", "- solid black fabric\n- outdoor use", "apparel"
+    )
+    scene_text = messages[-1]["content"]
+    assert "at most 3 selling points" in scene_text
+    assert "collage" in scene_text  # 单一场景，不拼贴
+    assert parse_detail_scene_response("```\nA cap on a cafe table.\n```") == (
+        "A cap on a cafe table."
+    )
+    assert parse_detail_scene_response('{"x": 1}') == ""
+
+    prompt = build_detail_photo_prompt("A cap on a cafe table with a backpack nearby.")
+    assert "no visible face" in prompt
+    assert "Absolutely no added text" in prompt
+
+    qc = build_detail_photo_qc_messages(
+        "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
+    )[1]["content"][-1]["text"]
+    assert "no added text" in qc and "no visible face" in qc
 
 
 def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
@@ -1401,6 +1584,58 @@ def test_marketing_detail_images_use_styled_or_fall_back(monkeypatch) -> None:
     assert "marketing:detail:style-fallback:1" in notes
 
 
+def test_detail_images_allow_people_only_in_single_mode(monkeypatch) -> None:
+    """单件细节卡允许模特（真实裁切直接用、不重绘）；套装仍去人重绘，重绘带人弃卡。"""
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import marketing_pipeline
+    from wh_local.modules.product_processing.infrastructure import ocr_gate
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, *_args, **_kwargs) -> str:
+            return '{"items": [{"index": 0, "label": "WORN HOOD"}]}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    monkeypatch.setattr(
+        marketing_pipeline, "_product_bbox_ratios", lambda _c: (0.2, 0.2, 0.8, 0.8)
+    )
+    monkeypatch.setattr(ocr_gate, "detect_chinese_boxes", lambda _c: [])
+    monkeypatch.setattr(ocr_gate, "recognize_text", lambda _c: [])
+    monkeypatch.setattr(
+        service_module.ProductProcessingService,
+        "_marketing_crop_skin_ratio",
+        lambda _self, _content: 0.5,
+    )
+    styled_calls: list[str] = []
+    service = object.__new__(service_module.ProductProcessingService)
+    service._marketing_reference_bytes = lambda _v: _photo_bytes(400)
+    service._marketing_has_person_vision = lambda *_args, **_kwargs: True
+
+    def _styled(_crop, label, **_kwargs):
+        styled_calls.append(label)
+        return b""
+
+    service._marketing_style_detail = _styled
+
+    # 单件：带人裁切直接用真实像素，不触发重绘、不产生 skin-skip
+    notes: list[str] = []
+    images = service._marketing_detail_images(
+        ["https://x/a.jpg"], ai_notes=notes, allow_people=True
+    )
+    assert len(images) == 1 and images[0][1] == "WORN HOOD"
+    assert styled_calls == []
+    assert not any(note.startswith("marketing:detail:skin-skip") for note in notes)
+
+    # 套装：带人裁切必须重绘去人；重绘失败直接弃卡（不退带人原图）
+    notes.clear()
+    images = service._marketing_detail_images(["https://x/a.jpg"], ai_notes=notes)
+    assert images == []
+    assert styled_calls == ["WORN HOOD"]
+    assert "marketing:detail:skin-skip:1" in notes
+
+
 def test_palette_mismatch_uses_block_coverage() -> None:
     """多色商品的不同部位不误杀；整件换色才拦；信息不足不误杀。"""
     from wh_local.modules.product_processing.service import (
@@ -1420,6 +1655,23 @@ def test_palette_mismatch_uses_block_coverage() -> None:
     # 采不出色块时不误杀
     assert S._marketing_palette_mismatch([], bicolor, 118.0) is False
     assert S._marketing_palette_mismatch(black_part, [], 118.0) is False
+
+
+def test_palette_mismatch_require_all_rejects_foreign_color_block() -> None:
+    """整图级筛选（挑参考图/挑细节图）要求所有色块都能在参考里找到近色。"""
+    from wh_local.modules.product_processing.service import (
+        ProductProcessingService as S,
+    )
+
+    reference = [(200.0, 60.0, 50.0)] * 8 + [(40.0, 40.0, 44.0)]
+    candidate = [(200.0, 60.0, 50.0)] * 8 + [(0.0, 0.0, 255.0)]
+    # 默认半数规则会放过一个异色块（白底背景让多数块天然匹配）
+    assert S._marketing_palette_mismatch(candidate, reference, 118.0) is False
+    # 整图级筛选必须拦住
+    assert (
+        S._marketing_palette_mismatch(candidate, reference, 118.0, require_all=True)
+        is True
+    )
 
 
 def test_marketing_detail_images_drop_text_heavy_diagram(monkeypatch) -> None:

@@ -46,11 +46,11 @@ type TemplateKey =
   | 'callout_ring';
 
 const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
-  { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 2×2 场景卡（对标 A+ 样图）' },
-  { key: 'infographic_details', label: '信息图·细节标注', hint: '5 条细节清单 + 大图编号引线 + 尺寸标注' },
-  { key: 'headline_hero', label: '大字卖点', hint: '顶部大标题 + 产品主视觉' },
-  { key: 'feature_cards', label: '功能细节卡', hint: 'hero 大图 + 2×2 功能微距（细节块用真实裁切）' },
-  { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号（对标样图）' },
+  { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 真实场景卡，内容模块按商品自动换' },
+  { key: 'infographic_details', label: '使用场景图', hint: '满幅生活场景 + 底部一句短词' },
+  { key: 'headline_hero', label: '大字卖点', hint: '平面海报：顶部大标题 + 产品主视觉，纯色影棚底、零环境' },
+  { key: 'feature_cards', label: '功能细节卡', hint: 'hero 大图 + 2×2 功能微距' },
+  { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；
@@ -842,6 +842,15 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
             )}
           </div>
 
+          <button
+            type="button"
+            className="pm-start"
+            disabled={!totalSelected || submitting}
+            onClick={() => void start()}
+          >
+            {submitting ? '提交中…' : `开始精选（共 ${totalSelected} 个商品 / ${totalImages} 张图）`}
+          </button>
+
           <div className="pm-schemes" role="tablist" aria-label="配置方案">
             {schemes.map((scheme) => (
               <button
@@ -861,18 +870,44 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
             )}
           </div>
 
-          <label className="pm-field">
-            目标市场
-            <select
-              value={activeScheme.site}
-              onChange={(event) =>
-                updateActiveScheme((scheme) => ({ ...scheme, site: event.target.value as SiteCode }))
-              }
-            >
-              <option value="US">美国 · English</option>
-              <option value="MX">墨西哥 · Español</option>
-            </select>
-          </label>
+          <div className="pm-field-row">
+            <label className="pm-field">
+              目标市场
+              <select
+                value={activeScheme.site}
+                onChange={(event) =>
+                  updateActiveScheme((scheme) => ({ ...scheme, site: event.target.value as SiteCode }))
+                }
+              >
+                <option value="US">美国 · English</option>
+                <option value="MX">墨西哥 · Español</option>
+              </select>
+            </label>
+
+            <div className="pm-field">
+              <span>画质档位</span>
+              <div className="pm-templates">
+                <button
+                  type="button"
+                  className={`pm-template${activeScheme.imageTier === 'standard' ? ' is-picked' : ''}`}
+                  aria-pressed={activeScheme.imageTier === 'standard'}
+                  onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'standard' }))}
+                >
+                  <strong>快速</strong>
+                  <em>更快</em>
+                </button>
+                <button
+                  type="button"
+                  className={`pm-template${activeScheme.imageTier === 'highest' ? ' is-picked' : ''}`}
+                  aria-pressed={activeScheme.imageTier === 'highest'}
+                  onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'highest' }))}
+                >
+                  <strong>稳定</strong>
+                  <em>出图更保真、质感更好</em>
+                </button>
+              </div>
+            </div>
+          </div>
 
           <div className="pm-field">
             <span>
@@ -897,30 +932,6 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
                   </button>
                 );
               })}
-            </div>
-          </div>
-
-          <div className="pm-field">
-            <span>画质档位</span>
-            <div className="pm-templates">
-              <button
-                type="button"
-                className={`pm-template${activeScheme.imageTier === 'standard' ? ' is-picked' : ''}`}
-                aria-pressed={activeScheme.imageTier === 'standard'}
-                onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'standard' }))}
-              >
-                <strong>标准</strong>
-                <em>更快更省</em>
-              </button>
-              <button
-                type="button"
-                className={`pm-template${activeScheme.imageTier === 'highest' ? ' is-picked' : ''}`}
-                aria-pressed={activeScheme.imageTier === 'highest'}
-                onClick={() => updateActiveScheme((scheme) => ({ ...scheme, imageTier: 'highest' }))}
-              >
-                <strong>最高</strong>
-                <em>出图更保真、质感更好</em>
-              </button>
             </div>
           </div>
 
@@ -962,15 +973,6 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
             />
             <em>卖点写进英文文案，场景/氛围影响画面；文字不会画进图里。</em>
           </div>
-
-          <button
-            type="button"
-            className="pm-start"
-            disabled={!totalSelected || submitting}
-            onClick={() => void start()}
-          >
-            {submitting ? '提交中…' : `开始精选（共 ${totalSelected} 个商品 / ${totalImages} 张图）`}
-          </button>
         </aside>
       </div>
 

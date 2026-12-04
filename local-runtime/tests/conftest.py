@@ -27,6 +27,22 @@ def _reset_ai_rate_limiter():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_wh_pp_image_env(monkeypatch):
+    """机器级开发环境变量（如本机配置的中转生图 key/地址）不得泄漏进默认值断言。
+
+    需要这些变量的测试自行 monkeypatch.setenv 覆盖即可。
+    """
+    for key in (
+        "WH_PP_IMAGE_PROVIDER",
+        "WH_PP_IMAGE_MODEL",
+        "WH_PP_IMAGE_BASE_URL",
+        "WH_PP_IMAGE_API_KEY",
+        "WH_IMAGE_AI_MODEL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _deterministic_public_dns(monkeypatch):
     """Keep public-host tests independent of the runner's network/DNS policy."""
     from wh_local.modules.product_processing.domain import policy

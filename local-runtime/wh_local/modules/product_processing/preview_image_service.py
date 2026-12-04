@@ -748,11 +748,13 @@ class PreviewImageService:
             decoded.suffix,
             workspace_id=workspace_id,
         )
-        # 详情图「本地合成」（Pillow 把来源图贴进版式，provider=local-synthesis）不是 AI
-        # 生成结果，必须如实标记来源，否则预检卡片会把来源图合成误标成「AI 生成」。
+        # 详情图「本地合成」（Pillow 把来源图贴进版式，provider=local-synthesis）与
+        # 「实拍兜底」（provider=source-photo）都不是 AI 生成结果，必须如实标记来源，
+        # 否则预检卡片会把它们误标成「AI 生成」。
         is_local_synthesis = str(getattr(media, "provider", "") or "").strip().lower() in {
             "local-synthesis",
             "local_synthesis",
+            "source-photo",
         }
         media_asset_id = self._unified_media_asset_id(
             workspace_id,
@@ -775,6 +777,18 @@ class PreviewImageService:
             height=decoded.height,
             media_asset_id=media_asset_id,
         )
+        # 质检未过但保留的候选：打「质检未通过」标记，前端红字提醒人工复核
+        # （用户口径 2026-12-04：质检可能误判，两次不过两张都保留）。
+        review_status = str(getattr(media, "review_status", "") or "").strip()
+        if review_status:
+            updated = self.repository.update_asset_text_review(
+                str(row.get("id") or ""),
+                workspace_id,
+                status=review_status,
+                reason=str(getattr(media, "review_reason", "") or ""),
+            )
+            if updated:
+                row = updated
         return self.public_asset(row)
 
     def project_item_images(

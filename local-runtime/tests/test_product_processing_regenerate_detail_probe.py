@@ -19,6 +19,9 @@ from __future__ import annotations
 import json
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+
+import wh_local.modules.product_processing.service as service_module
 
 from PIL import Image
 
@@ -68,10 +71,30 @@ def _v2_handoff() -> DailySelectionHandoffEnvelope:
     )
 
 
-def _seed(tmp_path: Path) -> tuple[ProductProcessingService, int, int]:
+def _seed(
+    tmp_path: Path, monkeypatch
+) -> tuple[ProductProcessingService, int, int]:
     service = ProductProcessingService(
         ProductProcessingRepository(create_database("sqlite:///:memory:")),
         ProductProcessingAssets(tmp_path / "assets"),
+    )
+    # 新详情图链路（描述→AI 无文字整图）会走生图/质检；探针只验持久化与投影，
+    # 桩掉 AI 环节不出网，兜底/质检语义由单测覆盖。
+    monkeypatch.setattr(
+        service_module,
+        "DoubaoArkClient",
+        lambda *args, **kwargs: SimpleNamespace(
+            complete=lambda *args, **kwargs: "A product on a table."
+        ),
+    )
+    monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: True)
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        service,
+        "_media_processor",
+        lambda: SimpleNamespace(
+            generate=lambda **kwargs: SimpleNamespace(content=_jpeg("blue"), model="probe")
+        ),
     )
     draft = service.consume_daily_selection_handoffs([_v2_handoff()])["drafts"][0]
     assert draft["media_contract_version"] == 2
@@ -139,8 +162,8 @@ def _install_carousel_sources(
     )
 
 
-def test_regenerate_detail_image_produces_visible_detail(tmp_path: Path) -> None:
-    service, task_id, draft_id = _seed(tmp_path)
+def test_regenerate_detail_image_produces_visible_detail(tmp_path: Path, monkeypatch) -> None:
+    service, task_id, draft_id = _seed(tmp_path, monkeypatch)
     _install_carousel_sources(service, task_id, draft_id)
 
     result = service.regenerate_preview_detail_images(task_id, draft_id, workspace_id="ws")
@@ -157,8 +180,8 @@ def test_regenerate_detail_image_produces_visible_detail(tmp_path: Path) -> None
         assert detail_id in {a["id"] for a in items[0]["assets"] if a["media_status"] == "ready"}
 
 
-def test_regenerate_is_repeatable_and_detail_grows(tmp_path: Path) -> None:
-    service, task_id, draft_id = _seed(tmp_path)
+def test_regenerate_is_repeatable_and_detail_grows(tmp_path: Path, monkeypatch) -> None:
+    service, task_id, draft_id = _seed(tmp_path, monkeypatch)
     _install_carousel_sources(service, task_id, draft_id)
 
     first = service.regenerate_preview_detail_images(task_id, draft_id, workspace_id="ws")

@@ -62,8 +62,12 @@ REFERENCE_IMAGE_SIZE_1K = "1024x1024"
 IMAGE_QUALITY = "medium"
 # 营销图优先用 Pro 档（与 POD 自由创意同一模型 id：保真与排版明显强于 flash）。
 # 上游拒绝（无权限/模型不可用）时由调用方自动落回 Flash。
-MARKETING_IMAGE_MODEL_PRO = PRO_IMAGE_MODEL
-MARKETING_IMAGE_MODEL_FALLBACK = DEFAULT_IMAGE_MODEL
+# WH_PP_IMAGE_MODEL_PRO / WH_PP_IMAGE_MODEL_DEFAULT：把营销图两档整体指到别的
+# 上游时用（如中转 gpt-image-2.6-*）；不设置保持豆包默认，白名单不受影响。
+MARKETING_IMAGE_MODEL_PRO = os.environ.get("WH_PP_IMAGE_MODEL_PRO", PRO_IMAGE_MODEL)
+MARKETING_IMAGE_MODEL_FALLBACK = os.environ.get(
+    "WH_PP_IMAGE_MODEL_DEFAULT", DEFAULT_IMAGE_MODEL
+)
 # 精品模式固定一次 4K 四宫格，再在本地无降采样拆为四张约 2048×2048 轮播图。
 # 精品档同样只走豆包：``gpt-image-2-4k`` 是无印的历史值，已停用。
 PREMIUM_IMAGE_MODEL = DEFAULT_IMAGE_MODEL
@@ -321,6 +325,18 @@ def _try_system_cos_public() -> dict[str, str]:
 def normalize_image_model(value: Any) -> str:
     """把任意来源的图片模型名收敛到客户端白名单（当前只有豆包 Seedream）。"""
     return _IMAGE_MODEL_ALIASES.get(str(value or "").strip().lower(), DEFAULT_IMAGE_MODEL)
+
+
+def channel_backup_model(model: str) -> str:
+    """同款模型的备用渠道名：「特惠」失败时换「稳定」渠道（用户要求：优先特惠）。
+
+    模型名带「特惠」渠道后缀时返回把后缀换成「稳定」的同款模型；
+    其它名字返回空（没有渠道备链，失败照常抛）。
+    """
+    value = str(model or "").strip()
+    if value.endswith("特惠"):
+        return value[: -len("特惠")] + "稳定"
+    return ""
 
 
 def local_image_chain() -> dict[str, str] | None:

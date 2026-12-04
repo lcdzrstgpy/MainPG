@@ -58,11 +58,14 @@ class MarketingCopy:
     """排版层的文案。headline 允许用换行控制断行（1~2 行最佳）。
 
     bullets 用于图标网格/材质条/场景应用：各 1~3 个短词（英文）。
+    benefits 用于侧栏卖点版式（side_rail）：(优点标题, 一句买家收益解释)；
+    旧回执/模型没给时为空，渲染层回退 bullets 短词。
     """
 
     headline: str
     subline: str = ""
     bullets: list[str] = field(default_factory=list)
+    benefits: list[tuple[str, str]] = field(default_factory=list)
 
 
 def filter_copy(text: str) -> str:

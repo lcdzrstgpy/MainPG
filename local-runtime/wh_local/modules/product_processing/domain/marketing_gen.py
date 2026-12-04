@@ -31,8 +31,9 @@ _SMALL_PRODUCT = (
 
 # 商品展示图里商品必须是「空的」：参考图里装在商品内部的东西（衣服、道具）是拍摄
 # 时的陈列物，不是商品的一部分，不能跟着一起画出来。使用场景图除外——那正是展示
-# 「装东西」的用途，保留内容物才对。
-_SCENE_TEMPLATES = {"use_cases", "action_proof"}
+# 「装东西」的用途，保留内容物才对。「使用场景图」（infographic_details，历史 key）
+# 是生活场景照，同样保留内容物。
+_SCENE_TEMPLATES = {"use_cases", "action_proof", "infographic_details"}
 _EMPTY_PRODUCT = (
     "The product is empty: anything stored inside it in the reference photos is a prop, "
     "not part of the product, leave the inside empty."
@@ -42,8 +43,7 @@ _COMPOSITIONS: dict[str, str] = {
     "headline_hero": (
         "Square product photo of the exact product in the reference images, the product "
         "sits small in the lower middle of the frame, the entire top 40% and both sides "
-        "are empty seamless backdrop with nothing in them. Bright soft studio lighting, "
-        "natural contact shadow, realistic materials."
+        "are empty seamless backdrop with nothing in them. Realistic materials."
     ),
     "action_proof": (
         "Square macro photo of the exact product in the reference images, working end in sharp "
@@ -68,7 +68,7 @@ _COMPOSITIONS: dict[str, str] = {
     ),
     "callout_ring": (
         "Square hero photo of the exact product in the reference images, "
-        f"{_SMALL_PRODUCT}, bright even studio lighting."
+        f"{_SMALL_PRODUCT}, bright even studio lighting, clean soft gradient backdrop."
     ),
     "feature_strip": (
         "Square hero photo of the exact product in the reference images, "
@@ -76,7 +76,8 @@ _COMPOSITIONS: dict[str, str] = {
     ),
     "feature_cards": (
         "Square hero photo of the exact product in the reference images, "
-        f"{_SMALL_PRODUCT}. Bright soft studio lighting."
+        f"{_SMALL_PRODUCT}. Bright soft studio lighting with a delicate rim light, "
+        "soft gradient backdrop."
     ),
     # 信息图 A：商品在右半幅，左半幅留干净背景给文案与左下角小卡。
     "infographic_hero": (
@@ -84,11 +85,12 @@ _COMPOSITIONS: dict[str, str] = {
         "centred in the right half of the frame and fully visible, the left half is clean "
         "dark uncluttered background with nothing in it, bright rim light, realistic materials."
     ),
-    # 信息图 B：整机居中、四周留白，编号引线需要完整商品与可绘制空间。
+    # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜但不露脸。
     "infographic_details": (
-        "Square product photo of the exact product in the reference images, the whole product "
-        "centred with generous even empty margins on every side, dark uncluttered studio "
-        "background, soft even lighting, no props."
+        "Square lifestyle photograph of the exact product in the reference images, the product "
+        "worn or used in a believable everyday scene and the clear focal point, cinematic "
+        "natural light with warm colour grading, creamy shallow depth of field, gentle "
+        "vignette, realistic materials, editorial magazine quality."
     ),
     # 白底主图：角度/朝向按尺寸画布需要固定——正立、正面、全身入画、四周留白。
     "white_main": (
@@ -111,9 +113,11 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
             "soft contact shadow, rich texture and colour, never washed out."
         ),
         "infographic_details": (
-            "Square product photo of the exact product in the reference images, the whole product "
-            "centred with generous even empty margins on every side, bright uncluttered studio "
-            "background, soft even lighting, strong subject separation, not washed out, no props."
+            "Square lifestyle photograph of the exact product in the reference images, the "
+            "product worn or used in a bright airy everyday scene with soft natural window "
+            "light, the clear focal point; luminous clean colour grading, creamy shallow depth "
+            "of field, gentle vignette, strong subject separation, realistic materials, "
+            "editorial magazine quality."
         ),
     },
     "white": {
@@ -124,9 +128,10 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
             "crisp edges and a soft contact shadow so the product separates from the white."
         ),
         "infographic_details": (
-            "Square product photo of the exact product in the reference images, the whole product "
-            "centred with generous even empty margins on every side, pure white seamless "
-            "background, soft even lighting, crisp edges and a soft contact shadow, no props."
+            "Square lifestyle photograph of the exact product in the reference images, the "
+            "product worn or used in a clean minimal everyday scene with pale neutral "
+            "surroundings and soft high-key light, the clear focal point; airy muted colour "
+            "grading, shallow depth of field, gentle vignette, realistic materials."
         ),
     },
     "lifestyle": {
@@ -136,14 +141,28 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
             "clean softly blurred home background, natural daylight, strong subject separation."
         ),
         "infographic_details": (
-            "Square product photo of the exact product in the reference images, the whole product "
-            "centred with generous even empty margins on every side, a bright home environment "
-            "background softly blurred, natural daylight, strong subject separation, no props."
+            "Square lifestyle photograph of the exact product in the reference images, the "
+            "product worn or used in a warm believable home or outdoor scene with golden "
+            "natural daylight, the clear focal point; cinematic warm colour grading, creamy "
+            "shallow depth of field, gentle vignette, realistic materials."
         ),
     },
 }
 
+# 精选处理全局人物口径（用户确认，2026-12-02）：「可以出现人，尽量不要露脸；
+# 正面图可以用口罩/墨镜/围巾/帽檐等生活物品把脸挡住」。白底主图（平台主图、
+# 抠图用途）与套装模式仍走 _MEDIA_RULES_PRODUCT_ONLY 禁人物。
 MEDIA_RULES = (
+    "Reproduce the product exactly: same shape, parts, colours and markings. Never "
+    "redesign or merge parts. No text, no logos, no extra objects. Remove stickers and "
+    "flame graphics from the reference. A person may wear or use the product - white "
+    "or Black American adult only, never Asian or East Asian; no visible face: frame "
+    "below the chin or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
+    "no full body. Photorealistic."
+)
+
+# 纯商品口径：白底主图与套装模式专用（见上方注释）。
+_MEDIA_RULES_PRODUCT_ONLY = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
     "redesign or merge parts. No text, no logos, no hands, no extra objects. Remove "
     "stickers and flame graphics from the reference. No people, no models, no mannequins "
@@ -157,6 +176,9 @@ _FRAME_FIT = (
     "The entire product must be fully inside the frame with at least 8% empty background "
     "on every side; never crop it. Full-product photo, not a close-up."
 )
+
+# 场景图不套「商品四周 8% 空背景」：人佩戴时商品周围是身体/头发，只保商品完整。
+_SCENE_FRAME_FIT = "The product must be fully visible and never cropped."
 
 # 有结构骨架时，构图完全由骨架决定，不再叠加模板自带的「居中 50%」等描述——
 # 两段构图要求互相矛盾时，模型只会取折中，预留区就白留了。
@@ -208,22 +230,26 @@ def _promo_lighting(category_id: str, style_template: str = "auto") -> str:
         return (
             "Studio lighting: seamless pure white background, soft shadowless even lighting, "
             "crisp product edges and a soft contact shadow so the product separates from the "
-            "white background; bright airy high-key look, never washed out."
+            "white background; bright airy high-key look, clean premium e-commerce finish, "
+            "never washed out."
         )
     if style == "lifestyle":
         return (
-            "Natural daylight in a real home or workspace setting, softly blurred lived-in "
-            f"background, {_promo_rim(category_id)}, strong subject separation, product clearly "
-            "visible and evenly exposed; warm, clean and realistic."
+            "Cinematic natural daylight in a real home or workspace setting, softly blurred "
+            f"lived-in background with gentle vignetting, {_promo_rim(category_id)}, strong "
+            "subject separation, product clearly visible and evenly exposed, warm colour "
+            "grading; warm, clean and realistic."
         )
     if style_is_bright(style):
         return (
-            "Studio lighting: bright airy warm light-grey background (not pure white), soft "
-            "diffused key light, open shadows, clear subject separation, soft contact shadow, "
-            "rich texture and colour; product is the unmistakable focal point, never washed out."
+            "Studio lighting: bright airy warm light-grey background (not pure white) with a "
+            "soft gradient falloff toward the edges, large soft diffused key light, delicate "
+            "edge light, open shadows, clear subject separation, soft contact shadow, rich "
+            "texture and colour, harmonious palette, premium commercial product photography; "
+            "product is the unmistakable focal point, never washed out."
         )
     return (
-        "Studio lighting: dark low-key background, "
+        "Studio lighting: dark low-key background with a soft gradient falloff, "
         f"{_promo_rim(category_id)}, bright soft key light keeps the product clearly "
         "visible, open shadows, product is the brightest object, the product itself is "
         "bright, well exposed and clearly readable, never muddy or underexposed."
@@ -241,28 +267,28 @@ def _promo_fragment(category_id: str, style_template: str = "auto") -> str:
         )
     if style == "lifestyle":
         return (
-            "Real lifestyle scene: a tidy modern home or workspace surface with soft natural "
-            f"window light and a gently blurred background, {rim}, product clearly lit and "
-            "in focus. Avoid hands and clutter."
+            "Real lifestyle scene: a tidy modern home or workspace surface with cinematic "
+            f"natural window light and a gently blurred background, {rim}, product clearly lit "
+            "and in focus, harmonious warm tones. Avoid clutter."
         )
     if style_is_bright(style):
         return (
-            "Bright editorial studio: warm light-grey seamless surface with a softly "
-            f"blurred bright background, {rim}, product clearly lit with open shadows "
-            "and readable detail, tidy. Avoid hands and clutter."
+            "Bright editorial studio: warm light-grey seamless surface with a soft vertical "
+            f"gradient and a softly blurred bright background, {rim}, product clearly lit with "
+            "open shadows and readable detail, refined colour harmony, tidy. Avoid clutter."
         )
     if category in {"hand_tools", "auto_accessories"}:
         return (
             "Dark industrial studio: black steel surface and blurred tool cabinet behind, "
             f"{rim} raking across brushed metal, product brightly lit with open shadows, "
             "vivid colour and readable detail, the product is clearly the brightest "
-            "object and never underexposed. Avoid hands and other tools."
+            "object and never underexposed. Avoid other tools."
         )
     return (
         "Dark studio: deep charcoal surface with a softly blurred background, "
         f"{rim}, product brightly lit with open shadows, vivid colour and readable "
         "detail, the product is clearly the brightest object and never underexposed. "
-        "Avoid hands and clutter."
+        "Avoid clutter."
     )
 _PROMO_SPACE = {
     "S1": (
@@ -290,7 +316,8 @@ _SELECT_SYSTEM = (
 _SELECT_USER = """The image(s) before the candidates are the REAL product reference photos.
 Compare every candidate with them: shape, parts, colours and proportions must match.
 Then pick the single best candidate. Judge by:
-1. product fidelity — same product as the reference, no deformed or missing parts
+1. product fidelity — same product as the reference, no missing or extra parts; slight deformation
+   or pose changes of flexible parts (ties, straps, laces, fabric folds) are acceptable
 2. detail correctness — small features exactly as the reference: holes stay round
    (a round hole is NEVER a slot, notch or split), hole and part counts match,
    small-feature shapes and proportions are right
@@ -298,8 +325,18 @@ Then pick the single best candidate. Judge by:
 4. composition — product complete in frame with margin, good light
 5. layout fit — @@HINT@@
 @@SET@@
+@@PEOPLE@@
 
 Return ONLY JSON: {"best": <0-based index>, "scores": [<score 0-10 per image in order>]}"""
+
+# 「使用场景图」的人物判据（@@PEOPLE@@ 占位行）：可出人，脸不露——口罩/墨镜/
+# 围巾/帽檐等生活物品遮住脸的正面图可以，露脸判失败。
+_PEOPLE_RULE = (
+    "people rule — a person wearing or using the product is acceptable, including a "
+    "frontal view with the face fully covered by a mask, sunglasses, a scarf or a hat "
+    "brim; a visible face or a full body is a failure. Any person who appears must be "
+    "a white or Black American adult - an Asian or East Asian person is a failure"
+)
 
 # 多件套件数判据（@@SET@@ 占位行的替换文本；@@N@@ = 件数）。
 _SELECT_SET_RULE = (
@@ -323,6 +360,13 @@ def _apply_set_rule(text: str, set_count: int, rule: str) -> str:
         return text.replace("@@SET@@", rule.replace("@@N@@", str(count)))
     return text.replace("\n@@SET@@", "")
 
+
+def _apply_people_rule(text: str, people_ok: bool) -> str:
+    """@@PEOPLE@@ 占位行：允许出人（不露脸）的版式替换为人脸判据；其余整行剔除。"""
+    if people_ok:
+        return text.replace("@@PEOPLE@@", _PEOPLE_RULE)
+    return text.replace("\n@@PEOPLE@@", "")
+
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 
 # 成图/候选终检：严格按参考图核对商品，再检查排版。
@@ -333,7 +377,11 @@ _QC_SYSTEM = (
 )
 _QC_USER = """Image 1 is the REAL product reference. The last image is the image under review.
 Check all of them:
-1. product fidelity — same shape, parts, colours and proportions; no deformation, no missing or extra parts.
+1. product fidelity — same shape, parts, colours and proportions; no missing or extra parts.
+   Tolerance for minor differences (user confirmed slight deformation is acceptable): small pose or
+   orientation changes of flexible parts (ties, straps, laces, cords, fabric folds may hang or tilt
+   differently) and slight deformation are NOT failures — only fail for missing, extra or merged
+   parts, changed part shapes or counts (holes stay round), or wrong colours.
    Ignore brand text, logos, engraved model numbers and printed markings: AI re-shooting is NOT expected
    to reproduce them, and their absence, blur or altered spelling is NOT a failure.
 2. text safety — no text or graphic covers the product; labels do not overflow the canvas
@@ -341,6 +389,7 @@ Check all of them:
 4. layout — the image matches the @@SKELETON@@ layout and keeps the product complete.
    A different camera angle, arrangement or background versus the reference is allowed; do not fail for that.
 @@SET@@
+@@PEOPLE@@
 
 Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}"""
 
@@ -355,7 +404,11 @@ _QC_SKELETON_HINTS = {
 
 
 def _qc_messages(
-    reference_urls: list[str], reviewed_url: str, skeleton: str, set_count: int = 1
+    reference_urls: list[str],
+    reviewed_url: str,
+    skeleton: str,
+    set_count: int = 1,
+    people_ok: bool = False,
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
     for url in list(reference_urls or [])[:1]:
@@ -365,12 +418,15 @@ def _qc_messages(
     content.append(
         {
             "type": "text",
-            "text": _apply_set_rule(
-                _QC_USER.replace(
-                    "@@SKELETON@@", _QC_SKELETON_HINTS.get(sk, "the chosen layout")
+            "text": _apply_people_rule(
+                _apply_set_rule(
+                    _QC_USER.replace(
+                        "@@SKELETON@@", _QC_SKELETON_HINTS.get(sk, "the chosen layout")
+                    ),
+                    set_count,
+                    _QC_SET_RULE,
                 ),
-                set_count,
-                _QC_SET_RULE,
+                people_ok,
             ),
         }
     )
@@ -381,19 +437,27 @@ def _qc_messages(
 
 
 def verify_candidate_messages(
-    reference_urls: list[str], candidate_url: str, skeleton: str, set_count: int = 1
+    reference_urls: list[str],
+    candidate_url: str,
+    skeleton: str,
+    set_count: int = 1,
+    people_ok: bool = False,
 ) -> list[dict[str, Any]]:
     """候选 hero 的保真/构图终检；通过返回 (True, [])。"""
 
-    return _qc_messages(reference_urls, candidate_url, skeleton, set_count)
+    return _qc_messages(reference_urls, candidate_url, skeleton, set_count, people_ok)
 
 
 def verify_composed_messages(
-    reference_urls: list[str], composed_url: str, skeleton: str, set_count: int = 1
+    reference_urls: list[str],
+    composed_url: str,
+    skeleton: str,
+    set_count: int = 1,
+    people_ok: bool = False,
 ) -> list[dict[str, Any]]:
     """成图终检：商品保真 + 文字安全 + 可读性。"""
 
-    return _qc_messages(reference_urls, composed_url, skeleton, set_count)
+    return _qc_messages(reference_urls, composed_url, skeleton, set_count, people_ok)
 
 
 def parse_qc_response(text: str) -> tuple[bool, list[str]]:
@@ -469,8 +533,36 @@ def build_prompt(
             # 用户选的共通模板优先：包袋选暗色、工具选亮色都按用户选择来。
             composition = variant
     emptiness = "" if key in _SCENE_TEMPLATES else _EMPTY_PRODUCT
-    fragment = "" if key == "white_main" else _promo_fragment(category_id, style_template=style)
-    frame_fit = "" if key == "white_main" else _FRAME_FIT
+    if key == "white_main":
+        fragment = ""
+    elif key == "headline_hero":
+        # 「大字卖点」= 平面海报照片语言：纯色无缝影棚底、零环境。与「使用场景图」
+        # 的生活实拍撞版（用户反馈两张太像），这里彻底分开。
+        tint = (
+            "cream, warm grey or a soft tint"
+            if style_is_bright(style)
+            else "deep charcoal or black"
+        )
+        fragment = (
+            f"Flat poster studio: seamless backdrop ({tint}) with soft gradient falloff, "
+            f"{_promo_rim(category_id)} plus a soft key light, soft contact shadow, no room, "
+            "no window, no furniture, no blurred environment, no props, no text."
+        )
+    else:
+        fragment = _promo_fragment(category_id, style_template=style)
+    if key == "white_main":
+        frame_fit = ""
+    elif key in _SCENE_TEMPLATES:
+        frame_fit = _SCENE_FRAME_FIT
+    else:
+        frame_fit = _FRAME_FIT
+    # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认
+    # 套装不能有人）保持纯商品。
+    media_rules = (
+        _MEDIA_RULES_PRODUCT_ONLY
+        if key == "white_main" or int(set_count or 1) > 1
+        else MEDIA_RULES
+    )
     subject_rule = (
         f"The product is exactly: {str(subject).strip()[:200]}."
         if str(subject or "").strip()
@@ -508,7 +600,7 @@ def build_prompt(
             frame_fit,
             fragment,
             instruction_rule,
-            MEDIA_RULES,
+            media_rules,
         )
         if part
     )
@@ -553,6 +645,7 @@ def judge_order(
     structure_hint: str = "",
     reference_data_urls: list[str] | None = None,
     set_count: int = 1,
+    people_ok: bool = False,
 ) -> list[int]:
     """按视觉打分返回候选顺序（最佳在前）。
 
@@ -575,8 +668,11 @@ def judge_order(
         content.append(
             {
                 "type": "text",
-                "text": _apply_set_rule(
-                    _SELECT_USER.replace("@@HINT@@", hint), set_count, _SELECT_SET_RULE
+                "text": _apply_people_rule(
+                    _apply_set_rule(
+                        _SELECT_USER.replace("@@HINT@@", hint), set_count, _SELECT_SET_RULE
+                    ),
+                    people_ok,
                 ),
             }
         )
@@ -617,6 +713,7 @@ def pick_best(
     structure_hint: str = "",
     reference_data_urls: list[str] | None = None,
     set_count: int = 1,
+    people_ok: bool = False,
 ) -> int:
     """视觉打分选最佳；任何异常返回 0（第一张）。"""
 
@@ -626,6 +723,7 @@ def pick_best(
         structure_hint=structure_hint,
         reference_data_urls=reference_data_urls,
         set_count=set_count,
+        people_ok=people_ok,
     )
     return order[0] if order else 0
 
@@ -642,6 +740,7 @@ def generate_best(
     verify: Callable[[bytes], bool] | None = None,
     gate: Callable[[bytes], bool] | None = None,
     set_count: int = 1,
+    people_ok: bool = False,
 ) -> bytes:
     """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
 
@@ -682,6 +781,7 @@ def generate_best(
         structure_hint=structure_hint,
         reference_data_urls=reference_data_urls,
         set_count=set_count,
+        people_ok=people_ok,
     )
     if callable(verify):
         for index in order:

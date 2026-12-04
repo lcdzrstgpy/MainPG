@@ -380,6 +380,10 @@ class GeneratedMedia:
     # 每次上游提交的紧凑追踪（相对本次生成开始的时间 + 该次提交的最终结果 + 合计），
     # 让排障时能看出「实际提交了几次、每次是什么结果」。不含任何原始响应体。
     provider_attempt_notes: tuple[str, ...] = ()
+    # 质检未过但保留的候选（用户口径 2026-12-04：两次不过两张都放上去，红字提醒）：
+    # 登记预览资产时写入 text_review_*，前端出「质检未通过」红标。空串=质检通过。
+    review_status: str = ""
+    review_reason: str = ""
 
 
 class ProductImageProcessor:

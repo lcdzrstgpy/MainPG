@@ -126,3 +126,43 @@ def test_pro_circuit_opens_after_first_unavailable_error() -> None:
         MARKETING_IMAGE_MODEL_FALLBACK,
         MARKETING_IMAGE_MODEL_FALLBACK,
     ]
+
+
+def test_channel_backup_model_swaps_channel_suffix() -> None:
+    """特惠→稳定：同款模型只换渠道后缀；没有后缀就没有渠道备链。"""
+    from wh_local.modules.product_processing.provider_config import channel_backup_model
+
+    assert channel_backup_model("gpt-image-2.6-flare-特惠") == "gpt-image-2.6-flare-稳定"
+    assert channel_backup_model("gpt-image-2.6-sunburst-特惠") == "gpt-image-2.6-sunburst-稳定"
+    assert channel_backup_model("doubao-seedream-5-0-flash-260915") == ""
+    assert channel_backup_model("gpt-image-2.6-flare-稳定") == ""
+
+
+def test_marketing_render_prefers_tehui_channel_then_stable(monkeypatch) -> None:
+    """渠道兜底：优先特惠，连接失败换同款稳定渠道再试（用户要求）。"""
+    from wh_local.modules.product_processing import provider_config
+
+    monkeypatch.setattr(
+        provider_config,
+        "MARKETING_IMAGE_MODEL_FALLBACK",
+        "gpt-image-2.6-flare-特惠",
+    )
+    service = _service()
+    seen_models: list[str] = []
+
+    class FakeProcessor:
+        def generate(self, **kwargs):
+            model = str(kwargs.get("model_override") or "")
+            seen_models.append(model)
+            if model.endswith("特惠"):
+                raise RuntimeError("connection reset by peer")
+            return SimpleNamespace(content=b"stable-image", model=model)
+
+    notes: list[str] = []
+    result = service._marketing_render(
+        FakeProcessor(), "prompt", ["ref"], notes, {"enabled": True}, tier="standard"
+    )
+    assert result.content == b"stable-image"
+    assert seen_models == ["gpt-image-2.6-flare-特惠", "gpt-image-2.6-flare-稳定"]
+    assert any("marketing:model-channel-fallback:" in note for note in notes)
+    assert any(note.endswith("gpt-image-2.6-flare-稳定") for note in notes)

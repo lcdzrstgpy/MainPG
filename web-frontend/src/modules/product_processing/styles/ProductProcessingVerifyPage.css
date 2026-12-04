@@ -2467,6 +2467,18 @@
   line-height: 1.5;
 }
 
+/* AI 质检两次未过但保留的候选：红字提醒人工复核（用户口径 2026-12-04）。 */
+.precheck-qc-failed-flag {
+  padding: 1px 6px;
+  border: 1px solid #f5b7b1;
+  border-radius: 999px;
+  background: #fdecea;
+  color: #c0392b;
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1.5;
+}
+
 .precheck-source-group.is-collapsed {
   gap: 0;
 }

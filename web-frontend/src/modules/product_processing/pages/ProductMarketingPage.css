@@ -434,15 +434,15 @@
   position: sticky;
   top: 12px;
   display: grid;
-  gap: 15px;
-  padding: 20px;
+  gap: 10px;
+  padding: 14px;
   border-radius: 18px;
   border: 1px solid rgba(201, 162, 39, 0.35);
   background:
     linear-gradient(180deg, rgba(201, 162, 39, 0.07), transparent 42%),
     var(--theme-card-bg, #fff);
   box-shadow: 0 18px 38px -30px rgba(23, 24, 28, 0.7);
-  /* 方案 + 11 个版式很容易超过一屏；面板内部滚动，保证底部提交按钮可达。 */
+  /* 方案 + 11 个版式很容易超过一屏；面板内部滚动，顶部提交按钮始终可达。 */
   max-height: calc(100vh - 24px);
   overflow-y: auto;
 }
@@ -475,7 +475,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 11px;
+  padding: 5px 9px;
   border-radius: 9px;
   border: 1px solid var(--theme-card-border, #e5edf4);
   background: var(--theme-card-bg, #fff);
@@ -505,7 +505,7 @@
   color: #fff;
 }
 .pm-scheme-add {
-  padding: 7px 11px;
+  padding: 5px 9px;
   border-radius: 9px;
   border: 1px dashed var(--theme-card-border, #e5edf4);
   background: transparent;
@@ -519,9 +519,16 @@
 }
 .pm-field {
   display: grid;
-  gap: 7px;
+  gap: 5px;
   font-size: 12px;
   color: var(--theme-text-secondary, #466079);
+}
+/* 两个短配置并排一行，压缩右栏纵向长度。 */
+.pm-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: start;
 }
 .pm-field select {
   padding: 9px 10px;
@@ -530,11 +537,11 @@
   background: var(--theme-card-bg, #fff);
   font-size: 12px;
 }
-.pm-templates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pm-templates { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .pm-template {
   display: grid;
-  gap: 3px;
-  padding: 9px 10px;
+  gap: 2px;
+  padding: 6px 8px;
   border-radius: 10px;
   border: 1px solid var(--theme-card-border, #e5edf4);
   background: var(--theme-card-bg, #fff);
@@ -556,7 +563,7 @@
 }
 .pm-keyinfo {
   width: 100%;
-  min-height: 88px;
+  min-height: 56px;
   padding: 9px 11px;
   border-radius: 10px;
   border: 1px solid var(--theme-card-border, #e5edf4);
@@ -569,7 +576,7 @@
 }
 .pm-keyinfo:focus { outline: 2px solid rgba(201, 162, 39, 0.35); outline-offset: 1px; }
 .pm-start {
-  padding: 13px 16px;
+  padding: 11px 14px;
   border: 0;
   border-radius: 12px;
   background: linear-gradient(135deg, #c9a227, #9a7a12);

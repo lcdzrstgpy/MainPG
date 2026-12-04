@@ -619,8 +619,14 @@ _LAYOUT_TEMPLATE = """<!doctype html>
         filter:blur(56px) saturate(1.12) brightness(1.04); }
   .veil { position:absolute; inset:0;
           background:linear-gradient(165deg, rgba(255,255,255,.80), rgba(255,255,255,.68)); }
-  .hero.card { border-radius:40px; object-fit:cover;
+  /* 照片卡：contain 保证商品完整——cover 会把竖卡左右裁掉长条产品（钳子/扳手
+     两端被切）；卡内空白用同图放大模糊补底，不露白块。方卡里方图等价满铺。 */
+  .hero.card { border-radius:40px; overflow:hidden;
                box-shadow:0 38px 90px rgba(38,30,20,.22); }
+  .hero.card .card-bg { position:absolute; inset:-8%; width:116%; height:116%;
+                        object-fit:cover; filter:blur(30px) brightness(.96); }
+  .hero.card .card-photo { position:relative; width:100%; height:100%;
+                           object-fit:contain; display:block; }
   .stage.dark h1 { color:#ffffff; text-shadow:0 6px 24px rgba(0,0,0,.35); }
   .stage.dark .sub { color:rgba(255,255,255,.82); }
   .scrim { position:absolute; inset:0;
@@ -687,17 +693,23 @@ _LAYOUT_TEMPLATE = """<!doctype html>
   .rail-sub { margin-top:18px; font-size:25px; line-height:1.36;
               color:rgba(28,30,34,.62); font-family:@@BODY_FONT@@; }
   .rail .accent { margin-top:22px; }
-  .rail-cards { margin-top:36px; display:flex; flex-direction:column; gap:16px; }
-  .rail-card { display:flex; align-items:center; gap:15px; padding:19px 16px;
-               border-radius:18px; background:#f7f4ee; }
-  .rail-card .badge { width:44px; height:44px; flex:0 0 44px; }
-  .rail-card .badge svg { width:25px; height:25px; }
-  .rail-card b { font-size:21px; color:#1c1e22; text-transform:uppercase; line-height:1.15;
-                 font-family:@@BODY_FONT@@; }
-  .rail-pills { margin-top:auto; display:flex; flex-direction:column; gap:13px; }
-  .rail-pill { border-radius:999px; background:#1c1e22; color:#fff; text-align:center;
-               padding:18px 8px; font-size:21px; font-weight:700;
+  /* 侧栏优点清单：编号 + 优点标题 + 一句买家收益；列表占满整栏（flex:1），
+     条数少时每条更高，永远不留底部空白。 */
+  .rail-cards { margin-top:32px; flex:1; display:flex; flex-direction:column; gap:14px;
+                min-height:0; }
+  .rail-benefit { flex:1; display:flex; align-items:center; gap:18px; padding:18px 18px;
+                  border-radius:18px; background:#f7f4ee; min-height:0; }
+  .rb-num { width:52px; height:52px; flex:0 0 52px; border-radius:50%;
+            background:linear-gradient(160deg,@@ACCENT_LIGHT@@,@@ACCENT@@);
+            color:#fff; font-size:26px; font-weight:800; line-height:1;
+            display:flex; align-items:center; justify-content:center;
+            box-shadow:0 6px 14px rgba(38,30,20,.18); }
+  .rb-copy { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .rb-copy b { font-size:21px; color:#1c1e22; text-transform:uppercase; line-height:1.12;
                font-family:@@BODY_FONT@@; }
+  .rb-copy span { font-size:16px; line-height:1.28; color:rgba(28,30,34,.62);
+                  font-family:@@BODY_FONT@@; display:-webkit-box; -webkit-line-clamp:2;
+                  -webkit-box-orient:vertical; overflow:hidden; }
 </style></head>
 <body><div class="stage @@STAGE_CLASS@@"@@STAGE_STYLE@@>
   @@BG_BLOCK@@
@@ -744,7 +756,11 @@ def _bullets_for(bullets: Sequence[str], subline: str, count: int) -> list[str]:
 
 
 def _extra_html(
-    template: str, bullets: Sequence[str], subline: str, headline_html: str = ""
+    template: str,
+    bullets: Sequence[str],
+    subline: str,
+    headline_html: str = "",
+    benefits: Sequence[tuple[str, str]] = (),
 ) -> str:
     spec = _LAYOUT_SPECS[template]
     count = int(spec["chips"])
@@ -752,25 +768,39 @@ def _extra_html(
         return ""
     labels = _bullets_for(bullets, subline, count)
     if template == "side_rail":
-        # 标题直接进面板：左图右栏，各自占满整高，不再留一块死白页脚。
+        # 侧栏卖点（用户口径 2026-12-03）：左图右栏，右侧是「编号 + 优点 + 一句
+        # 买家收益」的编号清单，不再画渐变图标小图；条数自适应、列表撑满整栏，
+        # 不留底部空白。LLM 没给足优点时用短词补位（解释留空），仍填满。
         sub_html = (
             f'<p class="rail-sub">{_escape(subline)}</p>' if str(subline or "").strip() else ""
         )
+        rows = [
+            (str(title or "").strip(), str(detail or "").strip())
+            for title, detail in (benefits or ())
+            if str(title or "").strip()
+        ][:5]
+        if len(rows) < 2:
+            used = {title for title, _detail in rows}
+            for label in labels:
+                if label in used:
+                    continue
+                rows.append((label, ""))
+                used.add(label)
+                if len(rows) >= 3:
+                    break
         cards = "".join(
-            f'<div class="rail-card"><div class="badge">{_icon_svg_for_label(label, index)}</div>'
-            f"<b>{_escape(label)}</b></div>"
-            for index, label in enumerate(labels[:3])
-        )
-        pills = "".join(
-            f'<div class="rail-pill">{_escape(label)}</div>' for label in labels[3:6]
+            f'<div class="rail-benefit"><span class="rb-num">{index + 1}</span>'
+            f'<div class="rb-copy"><b>{_escape(title)}</b>'
+            + (f"<span>{_escape(detail)}</span>" if detail else "")
+            + "</div></div>"
+            for index, (title, detail) in enumerate(rows)
         )
         return (
             f'<div class="rail"><div class="kicker">Key Features</div>'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40">{headline_html}</h1>'
             f'<div class="accent"></div>'
             f'{sub_html}'
-            f'<div class="rail-cards">{cards}</div>'
-            f'<div class="rail-pills">{pills}</div></div>'
+            f'<div class="rail-cards">{cards}</div></div>'
         )
     if template == "icon_grid":
         chips = "".join(
@@ -855,6 +885,7 @@ def build_marketing_html(
     headline: str,
     subline: str = "",
     bullets: Sequence[str] = (),
+    benefits: Sequence[tuple[str, str]] = (),
     size: int = DEFAULT_SIZE,
     category_id: str = "",
 ) -> str:
@@ -897,9 +928,11 @@ def build_marketing_html(
             f'<img class="bg" src="{hero_url}" alt=""><div class="veil"></div>'
         )
         hero_block = (
-            f'<img class="hero card" style="top:{top_ratio * 100:.2f}%;'
+            f'<div class="hero card" style="top:{top_ratio * 100:.2f}%;'
             f'left:{left_ratio * 100:.2f}%;width:{width_ratio * 100:.2f}%;'
-            f'height:{height_ratio * 100:.2f}%" src="{hero_url}" alt="">'
+            f'height:{height_ratio * 100:.2f}%">'
+            f'<img class="card-bg" src="{hero_url}" alt="">'
+            f'<img class="card-photo" src="{hero_url}" alt=""></div>'
         )
         top_block = (
             ""
@@ -938,7 +971,7 @@ def build_marketing_html(
         .replace("@@HERO@@", hero_url)
         .replace("@@HEADLINE@@", headline_html)
         .replace("@@SUBHTML@@", subline_html)
-        .replace("@@EXTRA@@", _extra_html(key, bullets, subline, headline_html))
+        .replace("@@EXTRA@@", _extra_html(key, bullets, subline, headline_html, benefits))
         .replace("@@ACCENT_LIGHT@@", accent_light)
         .replace("@@ACCENT@@", accent)
     )
@@ -951,6 +984,7 @@ def render_marketing(
     headline: str,
     subline: str = "",
     bullets: Sequence[str] = (),
+    benefits: Sequence[tuple[str, str]] = (),
     size: int = DEFAULT_SIZE,
     category_id: str = "",
 ) -> bytes:
@@ -959,7 +993,7 @@ def render_marketing(
         raise RuntimeError("html layout disabled")
     document = build_marketing_html(
         template=template, hero=hero, headline=headline, subline=subline,
-        bullets=bullets, size=size, category_id=category_id,
+        bullets=bullets, benefits=benefits, size=size, category_id=category_id,
     )
     return render_html(document, width=size, height=size)
 
@@ -1045,7 +1079,7 @@ def _sk_item_html(
 ) -> str:
     bg = "rgba(255,255,255,.90)" if glass else "#fbf9f5"
     edge = "rgba(255,255,255,.55)" if glass else "#eae3d8"
-    shadow = "0 16px 34px rgba(20,16,10,.16)" if glass else "none"
+    shadow = "0 16px 34px rgba(20,16,10,.16)" if glass else "0 10px 22px rgba(60,48,32,.10)"
     label = _escape(str(item.get("label") or ""))
     common = (
         f'height:{item_h}px;border-radius:{int(item_h * 0.22)}px;background:{bg};'
@@ -1063,7 +1097,8 @@ def _sk_item_html(
         return (
             f'<div style="flex:1;{common}display:flex;align-items:center;gap:14px;padding:0 14px">'
             f'<img src="{thumb}" style="width:{int(item_h * 0.68)}px;height:{int(item_h * 0.68)}px;'
-            f'border-radius:50%;object-fit:cover;border:4px solid #ff6a00">'
+            f'border-radius:50%;object-fit:cover;border:4px solid @@ACCENT@@;'
+            f'box-shadow:0 6px 16px rgba(60,48,32,.22)">'
             f'<b style="font-size:{label_size}px;text-transform:uppercase;line-height:1.05">{label}</b></div>'
         )
     if style == "cards" and item.get("thumb"):
@@ -1081,8 +1116,10 @@ def _sk_item_html(
         return (
             f'<div style="flex:1;{common}display:flex;align-items:center;gap:12px;padding:0 14px">'
             f'<span style="width:{dot}px;height:{dot}px;flex:0 0 {dot}px;border-radius:50%;'
-            f'background:#ff6a00;color:#fff;font-size:{int(dot * 0.52)}px;font-weight:700;'
-            f'display:flex;align-items:center;justify-content:center">{number}</span>'
+            f'background:linear-gradient(160deg,@@ACCENT_LIGHT@@,@@ACCENT@@);'
+            f'border:3px solid #fff;color:#fff;font-size:{int(dot * 0.52)}px;font-weight:800;'
+            f'display:flex;align-items:center;justify-content:center;'
+            f'box-shadow:0 6px 14px rgba(60,48,32,.24)">{number}</span>'
             f'<b style="font-size:{label_size}px;text-transform:uppercase;line-height:1.05">{label}</b></div>'
         )
     badge = int(item_h * 0.52)
@@ -1098,7 +1135,11 @@ def _sk_item_html(
 
 
 def _sk_callout_markers(
-    parts: Sequence[dict], rect: tuple[float, float, float, float]
+    parts: Sequence[dict],
+    rect: tuple[float, float, float, float],
+    *,
+    accent: str = "#ff6a00",
+    accent_light: str = "#ff9448",
 ) -> str:
     """把 0-1000 归一化坐标映射进照片可见区域，画编号小圆点。"""
 
@@ -1116,10 +1157,12 @@ def _sk_callout_markers(
             continue
         marks.append(
             f'<span style="position:absolute;left:{nx * 100:.2f}%;top:{ny * 100:.2f}%;'
-            f'transform:translate(-50%,-50%);width:52px;height:52px;border-radius:50%;'
-            f'background:#ff6a00;color:#fff;font-size:26px;font-weight:700;'
+            f'transform:translate(-50%,-50%);width:56px;height:56px;border-radius:50%;'
+            f'background:linear-gradient(160deg,{accent_light},{accent});'
+            f'border:4px solid #fff;color:#fff;font-size:27px;font-weight:800;'
             f'display:flex;align-items:center;justify-content:center;'
-            f'box-shadow:0 10px 22px rgba(0,0,0,.30)">{index + 1}</span>'
+            f'box-shadow:0 10px 24px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.22)">'
+            f"{index + 1}</span>"
         )
     return "".join(marks)
 
@@ -1348,6 +1391,60 @@ def _promo_row(item: dict[str, Any], index: int) -> str:
     )
 
 
+def _rail_benefit_rows(
+    benefits: Sequence[tuple[str, str]],
+    items: Sequence[dict[str, Any]],
+    *,
+    accent: str,
+    accent_light: str,
+    title_size: int = 26,
+    detail_size: int = 18,
+    dot: int = 62,
+) -> str:
+    """侧栏编号优点清单：编号 + 优点标题 + 一句买家收益（用户口径 2026-12-03）。
+
+    LLM 没给足 benefits 时用短词补齐标题（解释留空），保证右栏永远排满、
+    不退回「图标小图 + 大块空白」的旧样式。
+    """
+
+    rows = [
+        (str(title or "").strip(), str(detail or "").strip())
+        for title, detail in (benefits or ())
+        if str(title or "").strip()
+    ][:5]
+    if len(rows) < 2:
+        used = {title for title, _detail in rows}
+        for item in items:
+            label = str(item.get("label") or "").strip()
+            if not label or label in used:
+                continue
+            rows.append((label, ""))
+            used.add(label)
+            if len(rows) >= 3:
+                break
+    return "".join(
+        f'<div style="flex:1;min-height:0;display:flex;align-items:center;gap:18px;'
+        f'padding:0 18px;border-radius:22px;background:#f7f4ee">'
+        f'<span style="width:{dot}px;height:{dot}px;flex:0 0 {dot}px;border-radius:50%;'
+        f'background:linear-gradient(160deg,{accent_light},{accent});color:#fff;'
+        f'font-size:{int(dot * 0.48)}px;font-weight:800;line-height:1;'
+        f'display:flex;align-items:center;justify-content:center">{index + 1}</span>'
+        f'<div style="display:flex;flex-direction:column;gap:6px;min-width:0">'
+        f'<b style="font-size:{title_size}px;line-height:1.1;text-transform:uppercase;'
+        f'letter-spacing:.2px;color:#1c1e22;overflow-wrap:anywhere">{_escape(title)}</b>'
+        + (
+            f'<span style="font-size:{detail_size}px;line-height:1.25;'
+            f'color:rgba(28,30,34,.62);display:-webkit-box;-webkit-line-clamp:3;'
+            f'-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere">'
+            f'{_escape(detail)}</span>'
+            if detail
+            else ""
+        )
+        + "</div></div>"
+        for index, (title, detail) in enumerate(rows)
+    )
+
+
 def _promo_callout(
     item: dict[str, Any],
     index: int,
@@ -1401,9 +1498,11 @@ def _promo_markers(parts: Sequence[dict], rect: tuple[float, float, float, float
         marks.append(
             f'<span style="position:absolute;left:{nx * 100:.2f}%;top:{ny * 100:.2f}%;'
             f'transform:translate(-50%,-50%);width:64px;height:64px;border-radius:50%;'
-            f'background:var(--acc);border:5px solid #fff;color:#fff;'
+            f'background:linear-gradient(160deg,var(--acc-light),var(--acc));'
+            f'border:5px solid #fff;color:#fff;'
             f'font-size:28px;font-weight:800;display:flex;align-items:center;'
-            f'justify-content:center;box-shadow:0 10px 24px rgba(0,0,0,.55)">'
+            f'justify-content:center;box-shadow:0 10px 24px rgba(0,0,0,.55),'
+            f'0 2px 6px rgba(0,0,0,.35)">'
             f"{index + 1}</span>"
         )
     return "".join(marks)
@@ -1464,6 +1563,7 @@ def _promo_document(
     category_id: str,
     contain: bool = False,
     badge: str = "",
+    benefits: Sequence[tuple[str, str]] = (),
 ) -> str:
     head_font, body_font = font_pair(category_id)
     palette = _promo_palette(category_id, hero)
@@ -1557,7 +1657,13 @@ def _promo_document(
         header = _promo_title_block(
             headline, subline, body_font, top=64, left=1000, width="560px", h1=64, h1max=250
         )
-        rows = "".join(_promo_row(item, index) for index, item in enumerate(items[:6]))
+        # 右侧信息栏：编号 + 优点标题 + 一句买家收益，列表 flex:1 撑满整栏。
+        rows = _rail_benefit_rows(
+            benefits,
+            items,
+            accent=palette["accent"],
+            accent_light=palette["light"],
+        )
         hero_fit, hero_backdrop = _promo_hero_fit(hero_url, contain)
         body = (
             f'<div style="position:absolute;left:0;top:0;width:58%;height:100%;'
@@ -1574,7 +1680,7 @@ def _promo_document(
             f'border-left:4px solid var(--acc);padding:0 44px"></div>'
             f"{header}"
             f'<div style="position:absolute;left:1000px;right:44px;top:430px;bottom:120px;'
-            f'overflow:hidden">{rows}</div>'
+            f'display:flex;flex-direction:column;gap:16px">{rows}</div>'
             f'<div style="position:absolute;left:1000px;right:44px;bottom:44px;height:64px;'
             f'background:linear-gradient(90deg,var(--acc),var(--acc2));'
             f'display:flex;align-items:center;padding:0 20px">'
@@ -1683,6 +1789,7 @@ def build_skeleton_html(
     headline: str,
     subline: str = "",
     bullets: Sequence[str] = (),
+    benefits: Sequence[tuple[str, str]] = (),
     details: Sequence[tuple[bytes, str]] = (),
     callout_parts: Sequence[dict] = (),
     size: int = DEFAULT_SIZE,
@@ -1714,6 +1821,7 @@ def build_skeleton_html(
             headline=headline,
             subline=subline,
             bullets=bullets,
+            benefits=benefits,
             details=details,
             callout_parts=callout_parts,
             size=int(size),
@@ -1753,8 +1861,8 @@ def build_skeleton_html(
     style, items = _skeleton_items(
         key, bullets, subline, details, callout_parts, int(spec["max"])
     )
-    if not items and sk != "S3":
-        # 同 promo 主题：没有清单内容时改满版叠加，避免侧栏/卡片带留大块空页。
+    if not items and sk != "S3" and not benefits:
+        # 同 promo 主题：没有清单内容也没有优点行时改满版叠加，避免侧栏留大块空页。
         sk = "S3"
         visible = (0.0, 0.0, 1.0, 1.0)
     head_font, body_font = font_pair(category_id)
@@ -1769,7 +1877,9 @@ def build_skeleton_html(
         else ""
     )
     markers = (
-        _sk_callout_markers(callout_parts, visible)
+        _sk_callout_markers(
+            callout_parts, visible, accent=accent, accent_light=accent_light
+        )
         if key == "callout_ring"
         else ""
     )
@@ -1816,7 +1926,9 @@ def build_skeleton_html(
             f'<img src="{_data_url(photo)}" style="position:absolute;left:0;top:0;width:100%;'
             f'height:{photo_h}%;object-fit:fill;display:block">'
             f'<div style="position:absolute;left:0;top:0;width:100%;height:{photo_h}%">{markers}</div>'
-            f'<div style="position:absolute;left:0;right:0;bottom:0;height:{band_pct}%;background:#fff;'
+            f'<div style="position:absolute;left:0;right:0;bottom:0;height:{band_pct}%;'
+            f'background:linear-gradient(180deg,#ffffff 0%,#faf7f1 100%);'
+            f'border-top:1px solid rgba(28,30,34,.06);box-shadow:0 -18px 44px rgba(60,48,32,.12);'
             f'padding:34px 56px;display:flex;flex-direction:column;justify-content:space-between">'
             f'<div>{f"<div style=\"font-size:22px;letter-spacing:8px;font-weight:700;color:#b4470a;text-transform:uppercase;font-family:{body_font};margin-bottom:8px\">Key Features</div>" if items else ""}'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40" '
@@ -1828,22 +1940,26 @@ def build_skeleton_html(
             f"</div>{content}</div>"
         )
     elif sk == "S2":
-        rows = "".join(
-            _sk_item_html(
-                style,
-                item,
-                index,
-                label_size=int(spec["label"]),
-                item_h=int(spec["item_h"]),
-            ).replace('style="flex:1;', 'style="width:100%;')
-            for index, item in enumerate(items)
-        ).replace("@@ACCENT_LIGHT@@", accent_light).replace("@@ACCENT@@", accent)
+        # 右侧信息栏：编号 + 优点标题 + 一句买家收益，列表 flex:1 撑满整栏。
+        rows = _rail_benefit_rows(
+            benefits, items, accent=accent, accent_light=accent_light
+        )
+        # 照片卡 contain：cover 会把竖卡左右裁掉长条产品（钳子/扳手两端被切）；
+        # 引线版式需要精确对位，保持 cover。
+        hero_fit = "cover" if key == "callout_ring" else "contain"
+        hero_backdrop = (
+            f'<img src="{hero_url}" style="position:absolute;inset:-8%;width:116%;'
+            f'height:116%;object-fit:cover;filter:blur(30px) brightness(.96)">'
+            if hero_fit == "contain"
+            else ""
+        )
         body = (
             f'<div style="position:absolute;inset:0;background:#f3efe7"></div>'
             f'<div style="position:absolute;left:4%;top:5%;width:56%;height:90%;border-radius:44px;'
             f'overflow:hidden;box-shadow:0 40px 90px rgba(60,48,32,.18)">'
-            f'<img src="{hero_url}" style="width:100%;height:100%;object-fit:cover;'
-            f'object-position:{s2_position}">'
+            f"{hero_backdrop}"
+            f'<img src="{hero_url}" style="position:absolute;inset:0;width:100%;height:100%;'
+            f'object-fit:{hero_fit};object-position:{s2_position}">'
             f"{markers}</div>"
             f'<div style="position:absolute;left:63%;right:4%;top:5%;height:90%;background:#fff;'
             f'border-radius:40px;padding:38px 34px;box-shadow:0 30px 70px rgba(60,48,32,.12);'
@@ -1853,7 +1969,8 @@ def build_skeleton_html(
             f"{headline_html}</h1>"
             f'<div style="width:120px;height:7px;border-radius:99px;margin:16px 0 22px;'
             f'background:linear-gradient(90deg,{accent_light},{accent})"></div>'
-            f'<div style="display:flex;flex-direction:column;gap:{spec["gap"]}px">{rows}</div>'
+            f'<div style="display:flex;flex-direction:column;gap:{spec["gap"]}px;flex:1;min-height:0">'
+            f'{rows}</div>'
             f"</div>"
         )
     elif sk == "S3":
@@ -1862,16 +1979,23 @@ def build_skeleton_html(
             if items
             else ""
         )
+        # 纯标题版式（大字卖点）不加「Key Features」眉题：海报只要标题，眉题是噪音。
+        kicker = (
+            f'<div style="font-size:22px;letter-spacing:8px;font-weight:700;color:#ffb27a;'
+            f'text-transform:uppercase;font-family:{body_font};margin-bottom:12px">Key Features</div>'
+            if items
+            else ""
+        )
         body = (
             f'<img src="{hero_url}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">'
             f'<div style="position:absolute;inset:0;background:linear-gradient(180deg,'
-            f'rgba(8,10,14,.66) 0%,rgba(8,10,14,.10) 34%,rgba(8,10,14,.22) 66%,rgba(8,10,14,.72) 100%)"></div>'
+            f'rgba(8,10,14,.70) 0%,rgba(8,10,14,.12) 30%,rgba(8,10,14,.18) 62%,rgba(8,10,14,.76) 100%),'
+            f'radial-gradient(90% 62% at 50% 42%, transparent 55%, rgba(8,10,14,.30) 100%)"></div>'
             f'<div style="position:absolute;left:60px;right:60px;top:54px">'
-            f'<div style="font-size:22px;letter-spacing:8px;font-weight:700;color:#ffb27a;'
-            f'text-transform:uppercase;font-family:{body_font};margin-bottom:12px">Key Features</div>'
+            f'{kicker}'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40" '
             f'style="font-size:{spec["h1"]}px;line-height:.94;letter-spacing:-2px;text-transform:uppercase;'
-            f'color:#fff;text-shadow:0 8px 30px rgba(0,0,0,.45)">{headline_html}</h1>'
+            f'color:#fff;text-shadow:0 10px 34px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35)">{headline_html}</h1>'
             f'<div style="width:150px;height:8px;border-radius:99px;margin-top:14px;'
             f'background:linear-gradient(90deg,{accent_light},{accent})"></div></div>'
             f'{markers}'
@@ -1923,6 +2047,7 @@ def render_skeleton(
     headline: str,
     subline: str = "",
     bullets: Sequence[str] = (),
+    benefits: Sequence[tuple[str, str]] = (),
     details: Sequence[tuple[bytes, str]] = (),
     callout_parts: Sequence[dict] = (),
     size: int = DEFAULT_SIZE,
@@ -1948,6 +2073,7 @@ def render_skeleton(
         headline=headline,
         subline=subline,
         bullets=bullets,
+        benefits=benefits,
         details=details,
         callout_parts=callout_parts,
         size=size,

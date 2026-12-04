@@ -1210,7 +1210,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   </span>
                   {[
                     ['infographic_hero', '信息图·卖点场景'],
-                    ['infographic_details', '信息图·细节标注'],
+                    ['infographic_details', '使用场景图'],
                     ['headline_hero', '大字卖点'],
                     ['feature_cards', '功能细节卡'],
                     ['callout_ring', '编号标注'],

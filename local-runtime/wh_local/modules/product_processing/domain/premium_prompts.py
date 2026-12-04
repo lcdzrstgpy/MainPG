@@ -25,6 +25,18 @@ _COPY_SYSTEM = (
     "Never invent product facts that are not given to you."
 )
 
+# 侧栏优点行（side_rail）：标题 + 一句买家收益解释。长度上限由解析层强制，
+# 写进提示词只是让模型一次就写对，避免被截断得难看。
+_BENEFIT_RULE = (
+    "- benefits: 3 to 5 buyer-benefit rows ordered by importance (a tall side panel "
+    'renders them as a numbered list). Each row = {"title": "<2-3 word Title Case '
+    'label, max 24 chars>", "detail": "<ONE factual buyer-benefit sentence, 6-12 '
+    'words, max 60 chars>"}. Convert each feature into what the buyer gains '
+    "(durability, less effort, safety, portability); never raw size numbers, never "
+    "price, shipping or warranty; every benefit must be supported by the product "
+    "facts you were given; do not repeat the same angle."
+)
+
 _COPY_USER = """Write marketing copy for a listing image of this product.
 
 Product title: {title}
@@ -35,9 +47,10 @@ Requirements:
 - headline: ONE punchy English phrase of 4 to 8 words. It may use a line break to split into two balanced lines. No period at the end.
 - subline: ONE supporting sentence of 8 to 16 words that states a concrete benefit or material fact. No period at the end.
 - bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, factual, no punctuation (e.g. "Hardened Steel", "Comfort Grip", "Safety Lock", "Rust Proof"). Used on feature-chip layouts.
+{benefit_rule}
 - All must be plain ASCII English. No emojis, no quotes, no hashtags.
 
-Output ONLY a JSON object: {{"headline": "...", "subline": "...", "bullets": ["...", "..."]}}"""
+Output ONLY a JSON object: {{"headline": "...", "subline": "...", "bullets": ["...", "..."], "benefits": [{{"title": "...", "detail": "..."}}]}}"""
 
 _LAYOUT_HINTS = {
     "headline_hero": "big centered headline poster; subline sits under the headline",
@@ -80,9 +93,10 @@ Requirements for EACH copy set:
 - bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, no punctuation.
 - Every headline must differ from the others in BOTH wording and angle. Do not reuse the same selling point across sets.
 - Bullets must express buyer benefits (e.g. "Snips Wires Cleanly", "Comfort Grip", "Rust Proof"). NEVER use raw size numbers or the product category itself as a feature label ("5 INCH SIZE", "HAND TOOL" style labels are forbidden).
+{benefit_rule}
 - All plain ASCII English. No emojis, no quotes, no hashtags. No absolute claims (best, No.1, #1, guaranteed, 100%, perfect).
 
-Output ONLY a JSON object: {{"copies": [{{"key": "<layout key>", "headline": "...", "subline": "...", "bullets": ["...", "..."]}}, ...]}}"""
+Output ONLY a JSON object: {{"copies": [{{"key": "<layout key>", "headline": "...", "subline": "...", "bullets": ["...", "..."], "benefits": [{{"title": "...", "detail": "..."}}]}}, ...]}}"""
 
 
 def _set_piece_names(set_pieces: Sequence[str]) -> list[str]:
@@ -98,6 +112,47 @@ def _set_piece_names(set_pieces: Sequence[str]) -> list[str]:
         if len(cleaned) >= 8:
             break
     return cleaned
+
+
+_BENEFIT_TITLE_MAX = 24
+_BENEFIT_DETAIL_MAX = 60
+
+
+def _clip_words(text: str, limit: int) -> str:
+    """按词截断到 limit 字符（不把单词劈两半）。"""
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:") or value[:limit]
+
+
+def _parse_benefits(raw: Any, limit: int = 5) -> list[tuple[str, str]]:
+    """解析侧栏优点行：``[{"title", "detail"}]`` → ``[(标题, 解释)]``。
+
+    非 ASCII 标题丢弃、解释非 ASCII 置空（保留标题仍可用）；超长按词截断，
+    保证渲染进竖栏不会溢出。旧回执没有该字段时返回空，渲染层回退 bullets。
+    """
+    if not isinstance(raw, list):
+        return []
+    result: list[tuple[str, str]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            title = str(item.get("title") or "").strip()
+            detail = str(item.get("detail") or "").strip()
+        else:
+            title, detail = str(item or "").strip(), ""
+        if not title or not title.isascii():
+            continue
+        if not detail.isascii():
+            detail = ""
+        title = _clip_words(title, _BENEFIT_TITLE_MAX)
+        detail = _clip_words(detail, _BENEFIT_DETAIL_MAX)
+        if not title or (title, detail) in result:
+            continue
+        result.append((title, detail))
+        if len(result) >= limit:
+            break
+    return result
 
 
 def build_copy_set_messages(
@@ -140,6 +195,14 @@ def build_copy_set_messages(
             f"express one of these points): {str(key_info).strip()[:300]}"
         )
     count = max(1, int(set_count or 1))
+    if count <= 1:
+        # 单品链接：多色/多 SKU 很容易让文案模型写成「套装/全套」口径，这里明确禁止。
+        facts += (
+            "\nThis is ONE single product, not a set, kit, bundle, or multi-pack. "
+            "Never use set language such as 'everything included', 'sold separately', "
+            "'all pieces', 'what is in the box', 'kit', or 'bundle'. "
+            "Do not present color variants as separate products."
+        )
     if count > 1:
         facts += (
             f"\nSet size: {count} pieces. One of the headlines or sublines must make it "
@@ -170,6 +233,7 @@ def build_copy_set_messages(
                 count=len(keys),
                 layout_lines=layout_lines,
                 bullet_count=bullets,
+                benefit_rule=_BENEFIT_RULE,
             )
             + facts,
         },
@@ -222,7 +286,12 @@ def parse_copy_set_response(text: str, templates: Sequence[str]) -> dict[str, Ma
             subline = ""
         headline = headline.replace("\\n", "\n").strip('" ')
         subline = subline.replace("\\n", "\n").strip('" ')
-        result[key] = MarketingCopy(headline=headline, subline=subline, bullets=bullets)
+        result[key] = MarketingCopy(
+            headline=headline,
+            subline=subline,
+            bullets=bullets,
+            benefits=_parse_benefits(item.get("benefits")),
+        )
     return result
 
 
@@ -264,6 +333,14 @@ def build_copy_messages(
             f"express one of these points): {str(key_info).strip()[:300]}"
         )
     count = max(1, int(set_count or 1))
+    if count <= 1:
+        # 单品链接：多色/多 SKU 很容易让文案模型写成「套装/全套」口径，这里明确禁止。
+        facts += (
+            "\nThis is ONE single product, not a set, kit, bundle, or multi-pack. "
+            "Never use set language such as 'everything included', 'sold separately', "
+            "'all pieces', 'what is in the box', 'kit', or 'bundle'. "
+            "Do not present color variants as separate products."
+        )
     if count > 1:
         facts += (
             f"\nSet size: {count} pieces. The headline or subline must make it clear "
@@ -287,6 +364,7 @@ def build_copy_messages(
                 category=str(category or "general").strip()[:120],
                 layout_hint=layout_hint,
                 bullet_count=bullets,
+                benefit_rule=_BENEFIT_RULE,
             )
             + facts,
         },
@@ -328,7 +406,12 @@ def parse_copy_response(text: str) -> MarketingCopy | None:
     # JSON 里允许用 \n 控制断行；清洗掉引号残留
     headline = headline.replace("\\n", "\n").strip('" ')
     subline = subline.replace("\\n", "\n").strip('" ')
-    return MarketingCopy(headline=headline, subline=subline, bullets=bullets)
+    return MarketingCopy(
+        headline=headline,
+        subline=subline,
+        bullets=bullets,
+        benefits=_parse_benefits(data.get("benefits")),
+    )
 
 
 def fallback_copy(title: str, variant: int = 0) -> MarketingCopy:

@@ -274,8 +274,9 @@ export type PreviewImageBucket = "source" | "processed";
 export type PreviewSourceKind = "main" | "gallery" | "sku" | "detail" | "";
 
 /** SKU 原图中文复核状态：""=尚未检测，clear=未检出中文，flagged=检出中文待人工处理，
- * text_check_failed=检测流程失败（不影响图片本身可用）。 */
-export type PreviewTextReviewStatus = "" | "clear" | "flagged" | "text_check_failed";
+ * text_check_failed=检测流程失败（不影响图片本身可用），
+ * qc_failed=AI 质检两次未过但已保留候选，需人工复核（红字提醒）。 */
+export type PreviewTextReviewStatus = "" | "clear" | "flagged" | "text_check_failed" | "qc_failed";
 
 export type PreviewImageAsset = {
   id: string;

@@ -86,7 +86,7 @@ PLANS: dict[str, BlockPlan] = {
     "callout_ring": BlockPlan("callout_ring", hero=True, details=0, label="编号标注"),
     # A+ 信息图：图 A 卖点+利益点+2×2 场景卡；图 B 细节清单+编号引线+尺寸。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=4, label="信息图·卖点场景"),
-    "infographic_details": BlockPlan("infographic_details", hero=True, details=5, label="信息图·细节标注"),
+    "infographic_details": BlockPlan("infographic_details", hero=True, details=0, label="使用场景图"),
     # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
     # 会降级成对应的单件孪生版式。
@@ -315,8 +315,8 @@ def compose(
 
     if plan.template in {"infographic_hero", "infographic_details"}:
         # 信息图是独立的多区块版式，不参与 S1-S4 骨架与「细节缺坐标就跳过」的规则。
-        # 「细节标注」没有真实细节图时仍走自己的文本清单版式，不再降级成卖点信息图
-        # ——否则两个版式会输出几乎一样的图，用户选 4 个版式只得到 2 种画面。
+        # 「使用场景图」（历史 key=infographic_details）走满幅场景 + 底部短词的
+        # 独立版式（2026-12-02 从细节清单版式改版——与卖点场景同族且更弱）。
         return _compose_infographic(
             kind=plan.template,
             hero=hero,
@@ -577,6 +577,10 @@ def _compose_marketing_html(
             headline=filter_copy(copy.headline),
             subline=filter_copy(copy.subline),
             bullets=[filter_copy(item) for item in (copy.bullets or [])],
+            benefits=[
+                (filter_copy(title), filter_copy(detail))
+                for title, detail in (getattr(copy, "benefits", None) or [])
+            ],
             category_id=category_id,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题绝不能阻断出图
@@ -669,6 +673,10 @@ def _compose_skeleton_html(
             headline=filter_copy(copy.headline),
             subline=filter_copy(copy.subline),
             bullets=[filter_copy(item) for item in (copy.bullets or [])],
+            benefits=[
+                (filter_copy(title), filter_copy(detail))
+                for title, detail in (getattr(copy, "benefits", None) or [])
+            ],
             details=details,
             callout_parts=callout_parts,
             category_id=category_id,
