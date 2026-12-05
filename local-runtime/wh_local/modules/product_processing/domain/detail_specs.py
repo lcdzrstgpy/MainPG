@@ -313,7 +313,7 @@ def build_detail_styled_prompt(
         chunks.append(f"Use the same scene, surface and lighting mood as: {scene}.")
     people = (
         "A person may wear or use the product - the person must be a white or Black "
-        "adult with no visible face and "
+        "American adult with no visible face and "
         "never copied from the reference photos; no visible face: "
         "frame below the chin or fully cover the face with a mask, sunglasses or a hat "
         "brim; no full body."
@@ -387,7 +387,7 @@ def build_detail_photo_prompt(scene: str) -> str:
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings. The product stays the clear focal point, fully visible and well lit. "
         "A person may wear or use the product - the person must be a white or Black "
-        "adult with no visible face and "
+        "American adult with no visible face and "
         "never copied from the reference photos; no visible face: frame below the chin "
         "or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
         "no full body. "
@@ -428,8 +428,10 @@ def build_person_usage_prompt(
         )
     return (
         "Square photorealistic lifestyle product photo of the exact product in the "
-        "reference images actually being used by a person. "
+        "reference images actually being used by a person in the US market. "
         f"{' '.join(chunks)} "
+        "The person must be a white or Black American adult; never reuse a person or "
+        "model from the reference photos. "
         "A partial adult person (hands, torso, back or head turned away) is clearly "
         "wearing, holding or operating the product; the product must stay complete, "
         "sharp, unobstructed and the clear focal point. Never show a visible face: "

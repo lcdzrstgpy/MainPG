@@ -453,6 +453,96 @@ def _feature_callout_svg(
     )
 
 
+def _contain_rect(
+    hero: bytes, card: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
+    """object-fit: contain 后图片在卡片内的可见矩形（画布比例 0-1）。
+
+    S2 的照片卡是竖卡、hero 多为方图：contain 会按宽度铺满、上下留白。
+    标注点必须落在可见图内，不能按整张卡的比例算。
+    """
+
+    card_left, card_top, card_w, card_h = (float(value) for value in card)
+    try:
+        from io import BytesIO  # noqa: PLC0415
+
+        from PIL import Image  # noqa: PLC0415
+
+        with Image.open(BytesIO(hero)) as opened:
+            image_w, image_h = opened.size
+    except Exception:  # noqa: BLE001 - 读不出尺寸按方图处理
+        image_w = image_h = 1
+    aspect = float(image_w or 1) / float(image_h or 1)
+    if aspect <= 0:
+        aspect = 1.0
+    if aspect >= card_w / max(0.01, card_h):
+        width = card_w
+        height = card_w / aspect
+    else:
+        height = card_h
+        width = card_h * aspect
+    left = card_left + (card_w - width) / 2
+    top = card_top + (card_h - height) / 2
+    return left, top, width, height
+
+
+def _rail_markers(
+    hero: bytes,
+    count: int,
+    *,
+    accent: str,
+    size: int,
+) -> str:
+    """S2 侧栏编号对应的图上标注点。
+
+    右侧 1/2/3 原来只是列表编号，商品图上没有任何对应标记（用户口径：图上
+    必须有编号标注）。这里按商品包围盒长轴均匀放点，保证点落在商品上；它是
+    版式标注，不冒充视觉识别出的精确部位坐标。
+    """
+
+    count = max(0, min(5, int(count or 0)))
+    if count <= 0 or not hero:
+        return ""
+    try:
+        from .premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+        bbox = content_bbox_ratios(hero)
+    except Exception:  # noqa: BLE001
+        bbox = None
+    if not bbox:
+        # 浅色商品配浅底时识别不到主体：退回画面中心的竖向区域，仍在商品附近。
+        bbox = (0.28, 0.14, 0.72, 0.86)
+    left, top, width, height = _contain_rect(hero, (0.04, 0.05, 0.56, 0.90))
+    x0, y0, x1, y1 = (float(value) for value in bbox)
+    center_x = (x0 + x1) / 2
+    span_y = max(0.04, y1 - y0)
+    dot = max(26, int(size * 0.034))
+    font_size = max(14, int(dot * 0.46))
+    marks: list[str] = []
+    for index in range(count):
+        fraction = (index + 1) / (count + 1)
+        # 左右轻微错开，避免编号连成一条直线；仍夹在商品包围盒内。
+        offset = (-1 if index % 2 == 0 else 1) * 0.10 * (x1 - x0)
+        marker_x = min(max(center_x + offset, x0), x1)
+        marker_y = y0 + fraction * span_y
+        x_pct = (left + marker_x * width) * 100
+        y_pct = (top + marker_y * height) * 100
+        marks.append(
+            f'<span style="position:absolute;left:{x_pct:.2f}%;top:{y_pct:.2f}%;'
+            f'width:{dot}px;height:{dot}px;transform:translate(-50%,-50%);'
+            f'border-radius:50%;background:{accent};border:3px solid #fff;'
+            f'box-shadow:0 6px 18px rgba(20,16,10,.28);color:#fff;'
+            f'font-size:{font_size}px;font-weight:800;line-height:1;display:flex;'
+            f'align-items:center;justify-content:center;font-family:Segoe UI,Arial,sans-serif;'
+            f'z-index:4">{index + 1}</span>'
+        )
+    return (
+        '<div style="position:absolute;inset:0;pointer-events:none;z-index:4">'
+        + "".join(marks)
+        + "</div>"
+    )
+
+
 def build_feature_cards_html(
     *,
     hero: bytes,
@@ -1469,21 +1559,11 @@ def _promo_row(item: dict[str, Any], index: int) -> str:
     )
 
 
-def _rail_benefit_rows(
+def _rail_rows(
     benefits: Sequence[tuple[str, str]],
     items: Sequence[dict[str, Any]],
-    *,
-    accent: str,
-    accent_light: str,
-    title_size: int = 26,
-    detail_size: int = 18,
-    dot: int = 62,
-) -> str:
-    """侧栏编号优点清单：编号 + 优点标题 + 一句买家收益（用户口径 2026-12-03）。
-
-    LLM 没给足 benefits 时用短词补齐标题（解释留空），保证右栏永远排满、
-    不退回「图标小图 + 大块空白」的旧样式。
-    """
+) -> list[tuple[str, str]]:
+    """侧栏编号清单的最终行（编号/标记共用同一份数据，数量必须一致）。"""
 
     rows = [
         (str(title or "").strip(), str(detail or "").strip())
@@ -1500,6 +1580,26 @@ def _rail_benefit_rows(
             used.add(label)
             if len(rows) >= 3:
                 break
+    return rows
+
+
+def _rail_benefit_rows(
+    benefits: Sequence[tuple[str, str]],
+    items: Sequence[dict[str, Any]],
+    *,
+    accent: str,
+    accent_light: str,
+    title_size: int = 26,
+    detail_size: int = 18,
+    dot: int = 62,
+) -> str:
+    """侧栏编号优点清单：编号 + 优点标题 + 一句买家收益（用户口径 2026-12-03）。
+
+    LLM 没给足 benefits 时用短词补齐标题（解释留空），保证右栏永远排满、
+    不退回「图标小图 + 大块空白」的旧样式。
+    """
+
+    rows = _rail_rows(benefits, items)
     return "".join(
         f'<div style="flex:1;min-height:0;display:flex;align-items:center;gap:18px;'
         f'padding:0 18px;border-radius:22px;background:#f7f4ee">'
@@ -1954,13 +2054,20 @@ def build_skeleton_html(
         if str(subline or "").strip()
         else ""
     )
-    markers = (
-        _sk_callout_markers(
+    markers = ""
+    if key == "callout_ring":
+        markers = _sk_callout_markers(
             callout_parts, visible, accent=accent, accent_light=accent_light
         )
-        if key == "callout_ring"
-        else ""
-    )
+    elif sk == "S2" and key == "headline_hero":
+        # 侧栏 1/2/3 只是列表编号时，商品图上没有任何对应标记（用户口径：
+        # 图上必须有编号标注）。按商品包围盒放同样数量的编号点。
+        markers = _rail_markers(
+            hero,
+            len(_rail_rows(benefits, items)),
+            accent=accent,
+            size=int(size),
+        )
     # 商品包围盒参与 S2/S4 的 cover 裁切定位：按商品真实中心对齐，
     # 而不是一律居中（否则商品偏一侧时会被裁掉边缘）。
     s2_position = "center center"

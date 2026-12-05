@@ -33,6 +33,26 @@ VALID_DESCRIPTION = "\n".join(
 )
 
 
+def test_marketing_image_budgets_are_independent_per_product_and_reset_per_run() -> None:
+    from wh_local.modules.product_processing.domain import image_budget
+
+    image_budget.reset_budget(91001, [91002, 91003])
+    first = image_budget.budget_for(91001, 91002)
+    other = image_budget.budget_for(91001, 91003)
+
+    assert first is image_budget.budget_for(91001, 91002)
+    assert first is not other
+    assert first.try_reserve() is True
+    assert first.used == 1
+    assert other.used == 0
+    assert image_budget.peek_budget(91001, 91002) is first
+    assert image_budget.peek_budget(91001, 91003) is other
+
+    image_budget.reset_budget(91001, [91002])
+    assert image_budget.budget_for(91001, 91002) is not first
+    assert image_budget.budget_for(91001, 91003) is other
+
+
 def test_doubao_source_image_download_retries_transient_failure(monkeypatch) -> None:
     service = object.__new__(ProductProcessingService)
     service._source_data_url_cache = {}
@@ -1896,7 +1916,11 @@ def test_person_usage_photo_skips_when_image_budget_exhausted(monkeypatch) -> No
     )
     exhausted = budget_module.ImageBudget(1)
     assert exhausted.try_reserve() is True
-    monkeypatch.setattr(budget_module, "peek_budget", lambda _task_id: exhausted)
+    monkeypatch.setattr(
+        budget_module,
+        "peek_budget",
+        lambda _task_id, _product_draft_id: exhausted,
+    )
     calls: list[int] = []
 
     def _generate(**_kwargs):
@@ -1915,6 +1939,7 @@ def test_person_usage_photo_skips_when_image_budget_exhausted(monkeypatch) -> No
         category="hand_tools",
         ai_notes=notes,
         count_budget=True,
+        product_draft_id=7,
     )
 
     assert paths == [] and via_ai is False and calls == []

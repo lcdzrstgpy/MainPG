@@ -267,16 +267,25 @@ def render_blocks(
             for item in (getattr(copy, "bullets", None) or [])
             if str(item or "").strip()
         ]
-        if not from_specs and callable(specs_factory) and plan.template != "feature_cards":
-            # 其他细节布局可从商品包围盒裁切；细节标注必须有真实点位，不能猜测。
+        if not from_specs and callable(specs_factory):
+            # 细节布局都可以从商品包围盒切段兜底。feature_cards（细节标注）以前
+            # 在这里直接放弃，视觉识别不到点位时整张版式退化成无标注海报；用户
+            # 口径是「图上必须有编号标注」，所以同样用中性 Detail N 兜底，不猜部位名。
+            fallback_labels = [] if plan.template == "feature_cards" else labels
             specs = fallback_detail_specs(
-                labels,
+                fallback_labels,
                 limit=plan.details,
                 bbox=_product_bbox_ratios(blocks["hero"]),
             )
             parts = list(specs)
             from_specs = bool(specs)
             fallback_used = from_specs
+            if (
+                from_specs
+                and plan.template == "feature_cards"
+                and ai_notes is not None
+            ):
+                ai_notes.append(f"marketing:callout:fallback-bbox:{len(specs)}")
         if not from_specs:
             # 调用方没提供部位识别能力：仍然只生 hero，不按营销短词自由重画
             # （那种特写经常是歪的/不对位的，拼进去反而毁图）。
@@ -545,9 +554,9 @@ def compose(
             engine_notes.append("set_flow:pil")
         return rendered
 
-    if plan.template == "feature_cards" and not skeleton:
-        if not hero or not details:
-            return None
+    if plan.template == "feature_cards" and hero and details:
+        # 细节标注的编号引线是版式本体：即使本次分到了 S1-S4 骨架，也优先用
+        # 专用 callout 版式（骨架版不会画标注点，用户看到的就是「没有标注」）。
         callouts = list(blocks.get("callout_parts") or [])
         if len(callouts) != len(details):
             if engine_notes is not None:

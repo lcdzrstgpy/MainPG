@@ -4824,8 +4824,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .domain.image_budget import budget_for  # noqa: PLC0415
 
         # 生图配额（成本硬上限 ≈¥0.30/商品）：本商品的 hero / 细节块 / 套装场景 /
-        # 白底主图 / 逐件白底全部共用这一份；紧随其后的自动详情图按 task_id 取同一实例。
-        image_budget = budget_for(task_id)
+        # 白底主图 / 逐件白底 / 自动详情图全部共用这一份；同任务其他商品各有独立额度。
+        image_budget = budget_for(task_id, draft_id)
         pro_state: dict[str, Any] = {"enabled": True, "image_budget": image_budget}
         # 套装 hero：原图抠图本地合成（件数/颜色 100% 保真）；顺带拿到各件的
         # 画布坐标与真实抠图，供「套装清单 / 件件一卡」两个专属版式使用。
@@ -6540,8 +6540,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if chinese_skipped:
                 ai_notes.append(f"marketing:detail:chinese-skip:{chinese_skipped}")
         # 全部候选被闸门拦掉（多色款颜色闸/文字图/裁切不合格）时不能一张小图都不给：
-        # 从参考图商品区域沿长轴切段兜底。默认真实像素、不重绘、颜色必然一致；
-        # 标签是中性「Detail N」，不编造部位名（套装切到模特时才重绘去人）。
+        # 从参考图商品区域沿长轴切段兜底。单件把兜底裁切重绘成同风格微距（细节卡
+        # 必须是 AI 图）；套装保留真实像素、只有切到模特时才重绘去人。标签是中性
+        # 「Detail N」，不编造部位名。
         if not images and reference_bytes:
             try:
                 from io import BytesIO  # noqa: PLC0415
@@ -6551,6 +6552,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 from .domain.detail_specs import fallback_detail_specs  # noqa: PLC0415
 
                 bbox = _product_bbox_ratios(reference_bytes)
+                fallback_styled = 0
                 for spec in fallback_detail_specs(
                     [], limit=max(1, int(limit)), bbox=bbox
                 ):
@@ -6594,11 +6596,37 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             skin_skipped += 1
                             continue
                     else:
-                        images.append(
-                            (lift_detail_exposure(cropped), spec.display_label)
-                        )
+                        # 单件：兜底裁切也重绘成同风格微距。直接放原图放大块的话，
+                        # 细节卡看起来就是「原图裁切」而不是 AI 图（用户口径：
+                        # 精选里的细节卡必须是 AI 图）。重绘不合格自动回退原像素。
+                        styled = b""
+                        if allow_people:
+                            styled = self._marketing_style_detail(
+                                cropped,
+                                # 兜底标签是中性的 Detail N，不能直接进提示词
+                                # （「the Detail 1 of the product」模型看不懂部位）。
+                                "product detail",
+                                category_id=category_id,
+                                style_template=style_template,
+                                image_tier=image_tier,
+                                reference_data_url=reference_url,
+                                ai_notes=ai_notes,
+                                pro_state=pro_state,
+                                allow_people=allow_people,
+                            )
+                        if styled:
+                            images.append((styled, spec.display_label))
+                            fallback_styled += 1
+                        else:
+                            images.append(
+                                (lift_detail_exposure(cropped), spec.display_label)
+                            )
                 if images and ai_notes is not None:
                     ai_notes.append(f"marketing:detail:fallback-crop:{len(images)}")
+                    if fallback_styled:
+                        ai_notes.append(
+                            f"marketing:detail:fallback-styled:{fallback_styled}"
+                        )
             except Exception:  # noqa: BLE001 - 兜底失败就是没有小图，不阻断出图
                 pass
         if ai_notes is not None:
@@ -13341,7 +13369,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 20 张，第二轮 hero 全部 budget-exhausted → 0/4，还被误报成链接有问题）。
         from .domain.image_budget import reset_budget  # noqa: PLC0415
 
-        reset_budget(task_id)
+        reset_budget(
+            task_id,
+            [
+                int(item["product_draft_id"])
+                for item in task.get("items", [])
+                if item.get("product_draft_id")
+            ],
+        )
         requested_workers = max(1, min(20, int(settings.get("max_parallel_drafts", 1))))
         # Product orchestration may use all employee-selected workers. Text and image
         # providers keep their own narrower semaphores, so silently shrinking an
@@ -16033,6 +16068,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             workspace_id=workspace_id,
                             batch_image_prompt=batch_image_prompt,
                             count_budget=True,
+                            product_draft_id=int(draft["id"]),
                         )
                     except Exception as exc:  # noqa: BLE001 - 详情图失败不拖垮精选主流程
                         ai_notes.append(f"detail_images:auto-failed:{str(exc)[:80]}")
@@ -16055,6 +16091,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 workspace_id=workspace_id,
                                 batch_image_prompt=batch_image_prompt,
                                 count_budget=True,
+                                product_draft_id=int(draft["id"]),
                             )
                         except Exception as exc:  # noqa: BLE001 - 人物图失败不拖垮详情图
                             ai_notes.append(
@@ -18158,6 +18195,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         workspace_id: str = "local",
         batch_image_prompt: str = "",
         count_budget: bool = False,
+        product_draft_id: int | None = None,
     ) -> tuple[list[str], bool]:
         """AI 详情图（2026-12-03 改版，取代 4 图拼贴）：描述→画面→一张无文字整图。
 
@@ -18186,6 +18224,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             workspace_id=workspace_id,
             batch_image_prompt=batch_image_prompt,
             count_budget=count_budget,
+            product_draft_id=product_draft_id,
         )
         if not media:
             return [], False
@@ -18279,12 +18318,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         workspace_id: str = "local",
         batch_image_prompt: str = "",
         count_budget: bool = False,
+        product_draft_id: int | None = None,
     ) -> list[Any]:
         """生无文字详情图：质检通过 1 张；两次都不过则两张候选都保留（带 qc_failed 标记）。
 
         用户口径（2026-12-04）：质检可能误判，两次不过两张都放上去、红字提醒人工
         复核，不再实拍图兜底。返回列表（0/1/2 张），空列表=生成本身没产出。
-        ``count_budget``：精选流程传 True，与版式/白底共用同一份生图配额。
+        ``count_budget``：精选流程传 True，与版式/白底共用同一商品配额。
         """
         from .domain.detail_specs import (  # noqa: PLC0415
             build_detail_photo_prompt,
@@ -18317,6 +18357,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             batch_image_prompt=batch_image_prompt,
             note_prefix="detail_images",
             count_budget=count_budget,
+            product_draft_id=product_draft_id,
         )
 
     def _detail_media_from_prompt(
@@ -18334,6 +18375,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         batch_image_prompt: str = "",
         note_prefix: str = "detail_images",
         count_budget: bool = False,
+        product_draft_id: int | None = None,
     ) -> list[Any]:
         """按已构造提示词生成详情类图片：质检失败保留候选，可选共享生图配额。
 
@@ -18354,10 +18396,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         refs = [ref for ref, _data in sources[:2]]
         processor = self._media_processor()
         budget = None
-        if count_budget and task_id is not None:
+        if count_budget and task_id is not None and product_draft_id is not None:
             from .domain.image_budget import peek_budget  # noqa: PLC0415
 
-            budget = peek_budget(int(task_id))
+            budget = peek_budget(int(task_id), int(product_draft_id))
         # 用户口径（2026-12-04）：质检可能误判，两次不过不丢弃——两张候选都保留并
         # 打「qc_failed」标记（前端红字提醒）交人工复核；不再实拍图兜底（兜底曾把
         # 1688 广告长图顶进轮播，「太抽象」）。生成本身没产出才返回空。
@@ -18441,6 +18483,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         workspace_id: str = "local",
         batch_image_prompt: str = "",
         count_budget: bool = False,
+        product_draft_id: int | None = None,
     ) -> tuple[list[str], bool]:
         """生成详情图第二张：人物真实使用/佩戴（仅单件精选调用）。
 
@@ -18472,6 +18515,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             batch_image_prompt=batch_image_prompt,
             note_prefix="detail_images:person-usage",
             count_budget=count_budget,
+            product_draft_id=product_draft_id,
         )
         if not media:
             return [], False

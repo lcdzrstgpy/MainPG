@@ -213,7 +213,10 @@ def test_render_blocks_skips_detail_generation_without_specs_factory() -> None:
 
 
 def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() -> None:
-    """视觉调用失败/返回空坐标时：按商品包围盒切段兜底，版式不再整张不出。"""
+    """视觉调用失败/返回空坐标时：feature_cards 也按商品包围盒切段兜底。
+
+    用户口径：细节标注图上必须有编号标注；不能再整张退化成无标注海报。
+    """
     seen: list[str] = []
 
     def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -232,14 +235,16 @@ def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() ->
         specs_factory=lambda _hero: [],
     )
 
-    assert blocks["detail_source"] == "label"
-    assert blocks["details"] == []
-    assert not blocks.get("callout_parts")
-    assert len(seen) == 1
+    assert blocks["detail_source"] == "fallback-crop"
+    assert len(blocks["details"]) == 4
+    assert len(blocks.get("callout_parts") or []) == 4
+    # 不编造部位名：兜底卡一律是中性 Detail N
+    assert all(str(label).startswith("Detail") for _content, label in blocks["details"])
+    assert len(seen) == 1  # crop 模式不重新生图，只生成了 hero
 
 
 def test_feature_cards_ignores_unpaired_external_detail_images() -> None:
-    """细节标注只接受最终 hero 上识别出的点位和同源裁切。"""
+    """细节标注只接受最终 hero 上识别出的点位和同源裁切；外部图不成对时走 hero 兜底。"""
     seen: list[str] = []
 
     def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -258,10 +263,11 @@ def test_feature_cards_ignores_unpaired_external_detail_images() -> None:
         ],
     )
 
-    assert blocks["detail_source"] == "label"
-    assert blocks["details"] == []
+    assert blocks["detail_source"] == "fallback-crop"
+    assert len(blocks["details"]) == 4
+    assert len(blocks.get("callout_parts") or []) == 4
+    assert all("CUTTING" not in str(label).upper() for _content, label in blocks["details"])
     assert len(seen) == 1
-    assert not blocks.get("callout_parts")
 
 
 def test_fallback_detail_specs_follow_product_bbox() -> None:

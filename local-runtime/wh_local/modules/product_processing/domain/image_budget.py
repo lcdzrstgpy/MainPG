@@ -5,7 +5,8 @@
 升级、白底主图、逐件白底、自动详情图、人物使用图……任何一条路径失控都会把单商品
 成本顶上去。
 
-这里用一个「任务级」配额对象统一记账：
+这里用一个「任务 + 商品级」配额对象统一记账：
+- 每个商品在一次任务执行中独享一份配额；
 - 每次真正发出生图请求前先 ``try_reserve()`` 占一个名额；
 - 请求失败 / 返回空图（没产生费用）就 ``release()`` 退回；
 - 名额用完抛 ``ImageBudgetExhausted``，由各调用点既有的降级分支兜住
@@ -69,10 +70,11 @@ class ImageBudget:
         return f"budget:{used}/{self.total}≈{used * IMAGE_UNIT_YUAN:.2f}"
 
 
-_REGISTRY: dict[int, tuple[ImageBudget, float]] = {}
+_BudgetKey = tuple[int, int]
+_REGISTRY: dict[_BudgetKey, tuple[ImageBudget, float]] = {}
 _REGISTRY_LOCK = threading.Lock()
 _REGISTRY_TTL_SECONDS = 6 * 3600.0
-_REGISTRY_MAX_ENTRIES = 64
+_REGISTRY_MAX_ENTRIES = 512
 
 
 def _prune_locked(now: float) -> None:
@@ -87,13 +89,21 @@ def _prune_locked(now: float) -> None:
         _REGISTRY.pop(key, None)
 
 
-def budget_for(task_id: int, total: int = MARKETING_IMAGE_BUDGET) -> ImageBudget:
-    """取（或建）该任务的生图配额。
+def _budget_key(task_id: int, product_draft_id: int) -> _BudgetKey:
+    return int(task_id), int(product_draft_id)
 
-    同一任务的「精选出图」与紧随其后的「自动详情图」必须共用一份配额，所以按
-    ``task_id`` 注册，而不是把对象层层传参（调用链上有并行线程，传参容易漏）。
+
+def budget_for(
+    task_id: int,
+    product_draft_id: int,
+    total: int = MARKETING_IMAGE_BUDGET,
+) -> ImageBudget:
+    """取（或建）该任务中该商品独享的生图配额。
+
+    精选出图与紧随其后的自动详情图按同一个 ``task_id + product_draft_id`` 注册，
+    同一批其他商品使用各自独立的配额。
     """
-    key = int(task_id)
+    key = _budget_key(task_id, product_draft_id)
     now = time.time()
     with _REGISTRY_LOCK:
         _prune_locked(now)
@@ -105,16 +115,20 @@ def budget_for(task_id: int, total: int = MARKETING_IMAGE_BUDGET) -> ImageBudget
         return entry[0]
 
 
-def peek_budget(task_id: int | None) -> ImageBudget | None:
-    """只取已存在的配额，不新建——详情图等共用入口用（普通流程不受影响）。"""
-    if task_id is None:
+def peek_budget(
+    task_id: int | None, product_draft_id: int | None
+) -> ImageBudget | None:
+    """只取已存在的商品配额，不新建——详情图共用入口用。"""
+    if task_id is None or product_draft_id is None:
         return None
     with _REGISTRY_LOCK:
-        entry = _REGISTRY.get(int(task_id))
+        entry = _REGISTRY.get(_budget_key(task_id, product_draft_id))
         return entry[0] if entry else None
 
 
-def reset_budget(task_id: int) -> None:
-    """任务结束时清理（可选；未清理的条目会在 6 小时后被裁剪）。"""
+def reset_budget(task_id: int, product_draft_ids: list[int] | tuple[int, ...]) -> None:
+    """任务开跑时清理本轮商品配额；未清理的旧条目会在 6 小时后被裁剪。"""
+    keys = {_budget_key(task_id, product_draft_id) for product_draft_id in product_draft_ids}
     with _REGISTRY_LOCK:
-        _REGISTRY.pop(int(task_id), None)
+        for key in keys:
+            _REGISTRY.pop(key, None)

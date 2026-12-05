@@ -1567,6 +1567,10 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     assert "being used by a person" in prompt
     assert "visible face" in prompt
     assert "Absolutely no added text" in prompt
+    # 美国市场口径：人物必须是美国白人/黑人，不能沿用原图模特。
+    assert "white or Black American adult" in prompt
+    assert "US market" in prompt
+    assert "never reuse a person or model from the reference photos" in prompt
     # 没有 usage_scene 时也要有可画的通用使用场景，不能退化成纯商品图。
     fallback = build_person_usage_prompt({})
     assert "being used by a person" in fallback
@@ -2415,6 +2419,23 @@ def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) ->
     ), "兜底必须留痕"
     # 兜底标签是中性 Detail N，不编造部位名
     assert all(str(label).startswith("Detail") for _content, label in images)
+
+    # 单件：兜底裁切也必须走 AI 同风格重绘（细节卡要 AI 图），失败才回退原像素。
+    styled_bytes = _photo_bytes(300)
+    service._marketing_style_detail = lambda *_args, **_kwargs: styled_bytes
+    styled_notes: list[str] = []
+    styled_images = service._marketing_detail_images(
+        ["https://img.example/a.jpg"],
+        reference_bytes=_photo_bytes(800),
+        ai_notes=styled_notes,
+        allow_people=True,
+    )
+    assert styled_images and all(
+        content == styled_bytes for content, _label in styled_images
+    )
+    assert any(
+        note.startswith("marketing:detail:fallback-styled:") for note in styled_notes
+    ), "单件兜底重绘必须留痕"
 
     # 源图太小（360px）切出的碎图必须丢弃：糊成色块不如没有小图。
     small_notes: list[str] = []

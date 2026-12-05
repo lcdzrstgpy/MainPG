@@ -232,6 +232,29 @@ def test_skeleton_s2_uses_numbered_benefits_and_keeps_product_complete() -> None
     assert "flex:1;min-height:0" in html
 
 
+def test_skeleton_s2_headline_hero_draws_numbered_markers_on_photo() -> None:
+    """侧栏编号 1/2/3 必须在商品图上有对应标注点，不能只在右栏列编号。"""
+    html = build_skeleton_html(
+        template="headline_hero",
+        skeleton="S2",
+        hero=_jpeg(),
+        headline="Cozy Up This Winter",
+        bullets=["Warm Ear Coverage"],
+        benefits=[
+            ("Warm Ear Coverage", "Full coverage against cold wind"),
+            ("Slim Face Shape", "Relaxed silhouette"),
+            ("Versatile Styling", "Pairs with everyday outfits"),
+        ],
+        size=800,
+        category_id="apparel_accessories",
+    )
+
+    # 右栏三条编号 + 照片卡内三个同号标注点
+    assert html.count("translate(-50%,-50%)") == 3
+    assert 'z-index:4">1</span>' in html
+    assert 'z-index:4">3</span>' in html
+
+
 def test_icons_follow_label_semantics() -> None:
     """图标跟卖点语义走：齿轮=耐用、羽毛=轻便，而不是按序号轮换。"""
     from wh_local.modules.product_processing.domain.premium_composer import (
