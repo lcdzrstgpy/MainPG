@@ -392,6 +392,8 @@ export type DraftSkuAvailabilityItem = {
   all_sku_chinese?: boolean;
   /** 规格原图不是 1:1 的 SKU 变种导出键（店小秘「变种预览图」列强制方图）。 */
   not_square_variant_keys?: string[];
+  /** 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。 */
+  needs_normalize_variant_keys?: string[];
   /** 参与检测图片的内容指纹：导出侧据此判断结论是否仍然对应当前图集。 */
   fingerprint?: string;
   /** 判定范围被兜底放宽（现存变种缺少可用标识），结论不参与 auto 策略。 */
@@ -552,6 +554,8 @@ export type PreviewItem = {
     reason: string;
     /** 规格原图非 1:1 的 SKU 变种导出键；非空即说明这批链接为何不能直接用规格原图。 */
     not_square_variant_keys?: string[];
+    /** 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。 */
+    needs_normalize_variant_keys?: string[];
   } | null;
   /** 变种网格缺口。店小秘按「属性值一 × 属性值二」的笛卡尔积识别规格商品，
    * 导出行组合数不足会以「SKU quantity and specification product do not match」整单拒收；

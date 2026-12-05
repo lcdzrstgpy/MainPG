@@ -45,6 +45,7 @@ from .domain.workbooks import (
     create_miaoshou_workbook,
     create_result_workbook,
     require_final_public_image_urls,
+    variant_export_key,
     variant_grid_gaps,
 )
 from .infrastructure.assets import ProductProcessingAssets
@@ -152,6 +153,46 @@ def _instance_recover_lock(directory: Path, *, timeout: float = 5.0):
                     msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
+
+
+def _normalize_sku_image_800(content: bytes) -> bytes | None:
+    """把 SKU 规格原图规范化为 800×800 的 JPEG 字节（用于店小秘发布兜底）。
+
+    - 已是 1:1 且最小边 ≥ 800（店小秘要求）：无需规范化，返回 None，调用方沿用原图 URL，
+      避免无谓重编码。
+    - 否则：居中铺白底补成方图，再用 LANCZOS 缩放到 800×800，输出 JPEG。
+    - 解码失败 / 空字节也返回 None：调用方据此保留原图，绝不因规范化失败而丢图。
+    """
+    if not content:
+        return None
+    try:
+        import io  # noqa: PLC0415
+
+        from PIL import Image  # noqa: PLC0415
+
+        with Image.open(io.BytesIO(content)) as img:
+            img.load()
+            width, height = int(img.size[0]), int(img.size[1])
+            if width <= 0 or height <= 0:
+                return None
+            square = abs(width - height) <= max(
+                1, round(max(width, height) * sku_availability.SQUARE_TOLERANCE_RATIO)
+            )
+            if square and min(width, height) >= sku_availability.MIN_SKU_IMAGE_SIZE:
+                return None
+            rgb = img.convert("RGB")
+            side = max(width, height)
+            canvas = Image.new("RGB", (side, side), (255, 255, 255))
+            canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
+            final = canvas.resize(
+                (sku_availability.MIN_SKU_IMAGE_SIZE, sku_availability.MIN_SKU_IMAGE_SIZE),
+                Image.LANCZOS,
+            )
+            buffer = io.BytesIO()
+            final.save(buffer, format="JPEG", quality=92)
+            return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 任何解码/编码失败都回退原图，不影响导出
+        return None
 
 
 class PreviewImageService:
@@ -2598,6 +2639,15 @@ class PreviewImageService:
             sku_availability.merge_excluded_variant_keys(
                 overrides, sku_state.get("chinese_variant_keys") or [],
             )
+            # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
+            # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
+            self._normalize_sku_source_images(
+                records=result.get("source_variant_records") or [],
+                overrides=overrides,
+                sku_state=sku_state,
+                draft=drafts_by_id.get(draft_id) or {},
+                workspace_id=workspace_id,
+            )
             result["preview_overrides"] = overrides
             # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
             # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
@@ -2744,6 +2794,114 @@ class PreviewImageService:
                 stored, current_fingerprint=None, fingerprint_error=True,
             )
         return sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+
+    def _publish_bytes_best_effort(
+        self, content: bytes, content_type: str, workspace_id: str
+    ) -> str:
+        """把内存字节发布到 COS，返回公网 URL；任何失败都吞掉返回空串。
+
+        用于导出前的规格原图 800×800 规范化兜底：这是锦上添花的物理修正，即便发布失败
+        也应保留原图继续导出，绝不能因为「顺手规范化」把整单导出搞挂。复用公共发布回执表
+        （同一内容 digest 命中已发布对象则直接复用），成功后才登记 published。
+        """
+        if self.publisher is None or not content:
+            return ""
+        digest = hashlib.sha256(content).hexdigest()
+        try:
+            existing = self.repository.get_publication(workspace_id, digest)
+            if existing and existing.get("status") == "published" and self._trusted(
+                existing.get("public_url")
+            ):
+                return str(existing["public_url"])
+            try:
+                claim = self.repository.claim_publication(
+                    workspace_id, digest, content_type=content_type, byte_size=len(content)
+                )
+            except PreviewPublicationConflict:
+                current = self.repository.get_publication(workspace_id, digest)
+                if current and current.get("status") == "published" and self._trusted(
+                    current.get("public_url")
+                ):
+                    return str(current["public_url"])
+                return ""
+            if claim.get("status") == "published":
+                url = str(claim.get("public_url") or "")
+                return url if self._trusted(url) else ""
+            token = str(claim.pop("claim_token", ""))
+            url = self._publish_with_retry(content, content_type, ".jpg", digest, workspace_id)
+            if not self._trusted(url):
+                raise ValueError("COS returned an untrusted or non-public image URL")
+            self.repository.mark_publication_succeeded(workspace_id, digest, token, url)
+            return url
+        except Exception:  # noqa: BLE001 - 规范化发布失败不得影响导出主流程
+            logger.warning(
+                "sku image normalize publish skipped digest=%s", digest[:16], exc_info=True
+            )
+            return ""
+
+    def _normalize_sku_source_images(
+        self,
+        *,
+        records: Sequence[Mapping[str, Any]],
+        overrides: dict[str, Any],
+        sku_state: Mapping[str, Any],
+        draft: Mapping[str, Any],
+        workspace_id: str,
+    ) -> None:
+        """宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800。
+
+        店小秘要求变种预览图 1:1 且 ≥ 800px，否则整单发布失败。宽松模式不因尺寸问题判死，
+        而是在导出前把这些规格原图重编码成 800×800（白底补方 + LANCZOS），发布到 COS 后
+        覆写对应变种的 ``variant_image_urls``；发布失败时保留原图（绝不因规范化失败丢图）。
+
+        跳过条件（任一）：
+        - 严格模式（``strict_sku_source``）：不合格原图已在预检判不可用并回退主图，无需规范化；
+        - 结论未判定 / 不可用（``usable_source`` 为假）：导出会整条回退主图，无原图可规范化；
+        - 无命中键 / 无发布器。
+        人工逐个 SKU 换过图的变种优先，不被覆盖。
+        """
+        draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
+            return
+        # 「全部使用主图」会把变种预览图强制成商品主图；此时若再写入规范化原图的
+        # variant_image_urls 覆盖，反而会把用户主动放弃的原图「复活」，必须跳过。
+        if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+            return
+        if not (bool(sku_state.get("judged")) and bool(sku_state.get("usable_source"))):
+            return
+        needs = {
+            str(key).strip()
+            for key in (sku_state.get("needs_normalize_variant_keys") or [])
+            if str(key or "").strip()
+        }
+        if not needs or self.publisher is None:
+            return
+        resolved = dict(overrides.get("variant_image_urls") or {})
+        changed = False
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key not in needs:
+                continue
+            if str(resolved.get(key) or "").strip():
+                continue  # 人工换图优先
+            source = str(record.get("image_url") or "").strip()
+            if not source or not is_safe_external_url(source):
+                continue
+            try:
+                fetched = self.public_image_fetcher(source)
+                normalized = _normalize_sku_image_800(bytes(fetched.content))
+                if not normalized:
+                    continue
+                url = self._publish_bytes_best_effort(normalized, "image/jpeg", workspace_id)
+                if url and self._trusted(url):
+                    resolved[key] = url
+                    changed = True
+            except Exception:  # noqa: BLE001 - 单张规格图规范化失败不影响其余变种
+                logger.warning("sku image normalize skipped key=%s", key, exc_info=True)
+        if changed:
+            overrides["variant_image_urls"] = resolved
 
     def _source_main_fallback(
         self,

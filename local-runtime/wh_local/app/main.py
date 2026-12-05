@@ -158,14 +158,19 @@ _REMOTE_TOKEN_RESOLVER = None
 
 
 def _provider_config(actor: DailySelectionActor) -> Mapping[str, Any]:
-    """Resolve OneBound credentials from the platform collect-key service.
+    """Resolve OneBound credentials: prefer the server grant, fall back to bundled.
 
-    The API key/secret never ship with the client software. Each collection
-    obtains them from the server (which verifies the user account) using an
-    RSA-wrapped one-time AES session key, so credentials stay out of the
-    client's disk and source code. Failure to obtain the server grant fails
-    closed; production and development runtimes never use a local long-lived
-    OneBound key as a fallback.
+    采集凭据有两条来源，按优先级：
+
+    1. **服务器下发**：每次采集向 collect-key 端点申请，服务端用 RSA 包裹的
+       一次性 AES 会话密钥回传（服务端按会话 token 校验账号）。这是首选路径，
+       可远程轮换 / 吊销。
+    2. **安装包内置兜底**：打包时把 ``onebound.enc``（加密）随安装包一起下发，
+       ``default_config()`` 会从中读出 ``onebound_1688_api_key/api_secret``。
+       当服务器下发失败（接口不通 / 未登录 / 服务异常）时回落到这份内置凭据，
+       保证用户下载安装后即可直接采集，不会因拿不到服务器密钥而 403。
+
+    两条都没有时才 403 失败关闭。
     """
     config = default_config()
     token = ""
@@ -186,6 +191,21 @@ def _provider_config(actor: DailySelectionActor) -> Mapping[str, Any]:
             token=token,
         )
     except CollectCredentialsError as error:
+        # 服务器下发失败：回落到安装包内置的 onebound.enc 凭据（若存在）。
+        bundled_key = str(getattr(config, "onebound_1688_api_key", "") or "").strip()
+        bundled_secret = str(getattr(config, "onebound_1688_api_secret", "") or "").strip()
+        if bundled_key and bundled_secret:
+            logger.warning(
+                "collect-key service unavailable (%s); falling back to bundled OneBound credentials",
+                error,
+            )
+            return {
+                "api_key": bundled_key,
+                "api_secret": bundled_secret,
+                "base_url": str(getattr(config, "onebound_1688_base_url", "") or "")
+                or "https://api-gw.onebound.cn/1688",
+                "enabled": True,
+            }
         raise HTTPException(status_code=403, detail=str(error)) from error
     return {
         "api_key": credentials.get("api_key", ""),

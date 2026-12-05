@@ -36,6 +36,11 @@ DECIDED_STATUSES = frozenset({STATUS_CLEAN, STATUS_UNAVAILABLE})
 # 仅差一两像素的方图误判成非方图；来源图本质上不会有这种舍入误差。
 SQUARE_TOLERANCE_RATIO = 0.01
 
+# 店小秘还要求变种预览图最小边不低于 800px，否则整单发布失败。来源规格原图常是
+# 750x750 之类的旧尺寸，导出时会物理放大到该下限（见 preview_image_service 的
+# 800×800 规范化）。这里只负责「是否需要规范化」的判定。
+MIN_SKU_IMAGE_SIZE = 800
+
 
 def is_square_view(view: Mapping[str, Any]) -> bool:
     """该规格图宽高是否为 1:1。
@@ -51,6 +56,40 @@ def is_square_view(view: Mapping[str, Any]) -> bool:
     if width <= 0 or height <= 0:
         return True
     return abs(width - height) <= max(1, round(max(width, height) * SQUARE_TOLERANCE_RATIO))
+
+
+def is_min_side_ok(view: Mapping[str, Any], *, minimum: int = MIN_SKU_IMAGE_SIZE) -> bool:
+    """该规格图最小边是否 ≥ 店小秘下限（默认 800px）。
+
+    宽高缺失（0 / 非法值）时返回 True：无从判断不误报，交由后续实际读取图片时兜底，
+    避免把「尺寸元数据读不出来」的图误判成「太小」而错误回退主图。
+    """
+    try:
+        width = int(view.get("width") or 0)
+        height = int(view.get("height") or 0)
+    except (TypeError, ValueError):
+        return True
+    if width <= 0 or height <= 0:
+        return True
+    return min(width, height) >= int(minimum)
+
+
+def needs_normalize_view(view: Mapping[str, Any], *, minimum: int = MIN_SKU_IMAGE_SIZE) -> bool:
+    """该规格原图导出前是否需要「物理规范化」到 800×800。
+
+    命中任一条件即需要：非 1:1（店小秘强制方图），或最小边 < 800（店小秘最小尺寸）。
+    宽高缺失时视为「无需规范化」——导出侧会直接沿用原始字节，不做无谓重编码。
+    """
+    try:
+        width = int(view.get("width") or 0)
+        height = int(view.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    if not is_square_view(view):
+        return True
+    return min(width, height) < int(minimum)
 
 
 def fingerprint_of(sku_views: Sequence[Mapping[str, Any]]) -> str:
@@ -119,6 +158,9 @@ def resolve_draft_usable(
         "chinese_variant_keys": chinese_variant_keys(stored) if judged else [],
         # 结论有效时给出「规格原图不是 1:1」的 SKU，供预检页给出可照做的提示。
         "not_square_variant_keys": not_square_variant_keys(stored) if judged else [],
+        # 结论有效时给出「导出前需物理规范化到 800×800」的 SKU 变种导出键：非 1:1 或最小边
+        # < 800 的规格原图，导出侧据此放大/补方，保证店小秘能发布。
+        "needs_normalize_variant_keys": needs_normalize_variant_keys(stored) if judged else [],
     }
 
 
@@ -158,6 +200,20 @@ def not_square_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
     if not stored:
         return []
     raw = stored.get("not_square_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def needs_normalize_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「导出前需物理规范化到 800×800」的变种导出键（去重排序）。
+
+    覆盖「非 1:1」与「最小边 < 800」两类规格原图，导出侧据实际字节再做一次精确判断
+    （宽高元数据缺失时宁可保留原图也不误放大）。
+    """
+    if not stored:
+        return []
+    raw = stored.get("needs_normalize_variant_keys") or []
     if not isinstance(raw, (list, tuple)):
         return []
     return sorted({str(value).strip() for value in raw if str(value or "").strip()})

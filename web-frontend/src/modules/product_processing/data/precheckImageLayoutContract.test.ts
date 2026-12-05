@@ -26,9 +26,10 @@ test("source-pool cards only promote to library", () => {
   assert.doesNotMatch(sourcePoolSource, /加入轮播/);
 });
 
-test("gallery and detail source groups are independently collapsed by default", () => {
-  assert.match(sourcePoolSource, /gallery: false/);
-  assert.match(sourcePoolSource, /detail: false/);
+test("gallery, sku and detail source groups are expanded by default", () => {
+  assert.match(sourcePoolSource, /gallery: true/);
+  assert.match(sourcePoolSource, /sku: true/);
+  assert.match(sourcePoolSource, /detail: true/);
   assert.match(sourcePoolSource, /aria-expanded=\{expanded\}/);
   assert.match(sourcePoolSource, /\{expanded \? "收起" : "展开"\}/);
 });

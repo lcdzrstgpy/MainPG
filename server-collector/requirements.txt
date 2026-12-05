@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿fastapi>=0.115
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿fastapi>=0.115
 uvicorn[standard]>=0.30
 playwright>=1.40
 cryptography>=43.0

@@ -661,6 +661,7 @@ def create_product_processing_router(
             workspace_id=_workspace(workspace_id),
             force=bool(body.force),
             skip_text_check=bool(body.skip_text_check),
+            strict_sku_source=bool(body.strict_sku_source),
         )
 
     @router.post("/drafts/process")

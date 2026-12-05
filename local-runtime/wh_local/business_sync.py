@@ -348,12 +348,64 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
         date_column="created_at",
         note="货源关联",
     ),
+    "product_sourcing_source_images": TableSpec(
+        "product_sourcing_source_images",
+        ("id",),
+        "created_at",
+        date_column="created_at",
+        copy_links=(("source_id", "product_sourcing_sources", "id"),),
+        note="货源自定义图片",
+    ),
+    "product_sourcing_deleted": TableSpec(
+        "product_sourcing_deleted",
+        ("workspace_id", "skc"),
+        "deleted_at",
+        date_column="deleted_at",
+        note="台账已删除商品墓碑（防止导入后重新出现）",
+    ),
+    "product_item_site_overrides": TableSpec(
+        "product_item_site_overrides",
+        ("workspace_id", "skc"),
+        "updated_at",
+        note="商品站点手动覆盖（配置，始终完整导出）",
+    ),
+    "product_item_store_overrides": TableSpec(
+        "product_item_store_overrides",
+        ("workspace_id", "skc"),
+        "updated_at",
+        note="商品店铺手动覆盖（配置，始终完整导出）",
+    ),
     "product_declared_prices": TableSpec(
         "product_declared_prices",
         ("id",),
         "updated_at",
         date_column="created_at",
+        copy_links=(("batch_id", "plugin_onebound_capture_batches", "batch_id"),),
         note="申报价",
+    ),
+    "product_declared_price_selections": TableSpec(
+        "product_declared_price_selections",
+        ("workspace_id", "skc"),
+        "updated_at",
+        note="申报价 SKU 选择（配置，始终完整导出）",
+    ),
+    "product_declared_price_exclusions": TableSpec(
+        "product_declared_price_exclusions",
+        ("workspace_id", "skc", "sku_ref"),
+        "updated_at",
+        note="申报价 SKU 排除项（配置，始终完整导出）",
+    ),
+    "product_market_links": TableSpec(
+        "product_market_links",
+        ("workspace_id", "skc", "market", "site"),
+        "updated_at",
+        note="商品主档与市场商品绑定（配置，始终完整导出）",
+    ),
+    "product_listing_states": TableSpec(
+        "product_listing_states",
+        ("workspace_id", "skc"),
+        "updated_at",
+        note="上架标题与状态（配置，始终完整导出）",
     ),
     "profit_activity_records": TableSpec(
         "profit_activity_records",
@@ -362,6 +414,13 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
         exclude_columns=("id",),
         date_column="created_at",
         note="利润活动档案（按站点+SKC 命中）",
+    ),
+    "profit_activity_sites": TableSpec(
+        "profit_activity_sites",
+        ("workspace_id", "site_code"),
+        "updated_at",
+        exclude_columns=("id",),
+        note="自定义站点与费用配置（配置，始终完整导出）",
     ),
     "profit_activity_settings": TableSpec(
         "profit_activity_settings",
@@ -910,7 +969,10 @@ def _copy_offset(conn: sqlite3.Connection, target_workspace: str, source_workspa
     max_row = conn.execute(
         "SELECT COALESCE(MAX(id_offset), 0) FROM business_sync_workspace_offsets"
     ).fetchone()
-    offset = (int(max_row[0]) + 1) * COPY_OFFSET_BLOCK
+    # 注意：id_offset 存的就是偏移值本身，递增一个块即可。历史上这里写成
+    # ``(已有偏移 + 1) * COPY_OFFSET_BLOCK``，第二次导入会变成 1e9 * 1e9 ≈ 1e18，
+    # 超过前端 JS 的安全整数上限（2^53），导致草稿 id 被四舍五入后删不掉、打不开。
+    offset = int(max_row[0]) + COPY_OFFSET_BLOCK
     conn.execute(
         "INSERT INTO business_sync_workspace_offsets "
         "(target_workspace_id, source_workspace_id, id_offset) VALUES (?, ?, ?)",

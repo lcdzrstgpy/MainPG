@@ -108,8 +108,13 @@ class DraftSkuAvailabilityRequest(BaseModel):
     force: bool = False
     # 只判尺寸、跳过中文 OCR：1:1 判定读的是库里已存的宽高元数据（零成本），
     # 中文检测要逐张跑 OCR（实测约 277ms/张，4 并发下 1400 张要 ~98 秒）。
-    # 勾选后跳过 OCR，按「尺寸口径可用」落库（仍会拦住非 1:1，保住店小秘整单拒收这条硬合规）。
+    # 勾选后跳过 OCR，按「尺寸口径可用」落库（严格模式下仍会拦住非 1:1 / 偏小，
+    # 保住店小秘整单拒收这条硬合规）。
     skip_text_check: bool = False
+    # 严格使用原 SKU 原图：默认 False（宽松）。宽松模式下非 1:1 / 最小边 < 800 的规格原图
+    # 不判死，导出时物理规范化到 800×800 后仍用原图；严格模式下仅「本身 1:1、≥800 且无中文」
+    # 才用原图，否则回退商品主图。
+    strict_sku_source: bool = False
 
     @field_validator("draft_ids")
     @classmethod
@@ -141,6 +146,10 @@ class DraftProcessRequest(BaseModel):
     # 「优化链接 SKU」勾选结果：{draft_id: [variant_key, ...]}，命中的来源变种导出时整行剔除。
     # 处理时并入草稿预检覆盖的 excluded_variant_keys（与用户手工排除取并集）。
     variant_image_exclusions: dict[int, list[str]] = {}
+    # 「严格使用原 SKU 原图」开关：False（默认，宽松）时非 1:1 / 最小边 < 800 的规格原图
+    # 导出时物理规范化到 800×800 后仍用原图；True 时仅本身合格的原图才用，否则回退主图。
+    # 处理时写入草稿预检覆盖，导出最终版表格按此分流。
+    strict_sku_source: bool = False
     # 旧版布尔开关（向后兼容）
     title_optimize: bool = True
     description: bool = True

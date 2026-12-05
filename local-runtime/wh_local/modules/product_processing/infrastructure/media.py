@@ -177,6 +177,16 @@ GRID_IMAGE_SINGLE_LINK_MAX_SUBMITS = 2
 _PROVIDER_CURSOR_LOCK = threading.Lock()
 _PROVIDER_CURSORS: dict[str, int] = {}
 
+# 进程级「总生图请求」并发硬上限（2026-12-05 用户明确要求：每个商品内部仍 4 张并发，
+# 但全服务同时进行中的生图请求不超过 8）。
+# 背景：每个 ProductProcessingService 实例各自持有一个 image_workers（默认 4）信号量，
+# 而 app/service/router/marketing 等处会构造多个实例，多商品并行时实际并发会叠加成
+# 10+，把 gptcoming 中转打到 429 并拉长单张耗时。这里用模块级共享信号量把「所有实例、
+# 所有链路」的在途请求统一封顶到 8；各实例自身的 image_workers 仍保留（每任务 4 张），
+# 二者同时生效 → 既保证单商品 4 张并发不被压死，又保证全局不超过 8。
+GLOBAL_IMAGE_REQUEST_LIMIT = 8
+_GLOBAL_IMAGE_SEMAPHORE = threading.BoundedSemaphore(GLOBAL_IMAGE_REQUEST_LIMIT)
+
 
 def _resolve_reference_limit(config: dict[str, Any], stage: str) -> int:
     """解析某 stage 的参考图上限：配置缺失时 grid_image 取 1、其余取 2。
@@ -459,7 +469,7 @@ class ProductImageProcessor:
         providers = self._providers(config)
         if not providers:
             raise MediaConfigurationError("image provider is not configured")
-        with self._image_semaphore:
+        with _GLOBAL_IMAGE_SEMAPHORE, self._image_semaphore:
             return self._generate_with_limits(
                 stage,
                 prompt,
@@ -696,7 +706,7 @@ class ProductImageProcessor:
         if not providers:
             raise MediaConfigurationError("image provider is not configured")
         prior = (prior_content, "generated_previous.png", prior_content_type or "image/png")
-        with self._image_semaphore:
+        with _GLOBAL_IMAGE_SEMAPHORE, self._image_semaphore:
             return self._generate_with_limits(
                 stage,
                 prompt,

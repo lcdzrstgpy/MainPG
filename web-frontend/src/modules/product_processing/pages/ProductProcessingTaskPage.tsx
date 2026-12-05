@@ -428,8 +428,14 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const [skuCheckDone, setSkuCheckDone] = useState(false);
   const [skuCheckError, setSkuCheckError] = useState('');
   const [skuCheckProgress, setSkuCheckProgress] = useState({ done: 0, total: 0 });
-  /** 只判尺寸、跳过中文 OCR：1:1 读元数据零成本，中文检测要逐张跑 OCR（很慢）。 */
+  /** 只判尺寸、跳过中文 OCR：读元数据零成本，中文检测要逐张跑 OCR（很慢）。 */
   const [skipSkuTextCheck, setSkipSkuTextCheck] = useState(false);
+  /**
+   * 严格使用原 SKU 原图（默认关闭 = 宽松）：
+   * - 宽松：非 1:1 或最小边 < 800 的规格原图不判死，导出时物理放大到 800×800 后仍用原图；
+   * - 严格：只有本身合格（1:1、最小边 ≥ 800 且无中文）的规格原图才用，否则回退商品主图。
+   */
+  const [strictSkuSource, setStrictSkuSource] = useState(false);
   /** 用户确认跳过检测：本批 SKU 图统一用生成后的主图，不再复用规格原图。 */
   const [skuCheckSkipped, setSkuCheckSkipped] = useState(false);
   /** 跳过前的二次确认弹窗。 */
@@ -541,6 +547,13 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const skuNotSquareCount = useMemo(() => {
     if (!initialDraftIds?.length) return 0;
     return initialDraftIds.filter((id) => skuResults[id]?.reason === 'not_square_image').length;
+  }, [initialDraftIds, skuResults]);
+  // 宽松模式下会被自动放大到 800×800 的链接数（非 1:1 或最小边 < 800 的规格原图）。
+  const skuNormalizeCount = useMemo(() => {
+    if (!initialDraftIds?.length) return 0;
+    return initialDraftIds.filter(
+      (id) => (skuResults[id]?.needs_normalize_variant_keys?.length ?? 0) > 0,
+    ).length;
   }, [initialDraftIds, skuResults]);
   const skuFallbackCount = Math.max(0, skuTotalChecked - skuCleanCount - skuPendingSyncCount);
   // 检测进度百分比：进度条与右侧计数共用；total 为 0 时保持 0。
@@ -665,7 +678,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     try {
       for (let offset = 0; offset < draftIds.length; offset += SKU_CHECK_BATCH_SIZE) {
         const chunk = draftIds.slice(offset, offset + SKU_CHECK_BATCH_SIZE);
-        const data = await checkDraftSkuAvailability(ctx, chunk, false, skipSkuTextCheck);
+        const data = await checkDraftSkuAvailability(ctx, chunk, false, skipSkuTextCheck, strictSkuSource);
         if (skuCheckRunRef.current !== runId) return;
         for (const item of data.results) collected[item.draft_id] = item;
         setSkuResults({ ...collected });
@@ -719,6 +732,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
           skuPendingSyncIds,
           false,
           skipSkuTextCheck,
+          strictSkuSource,
         );
         if (stopped) return;
         setSkuResults((prev) => {
@@ -736,7 +750,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck]);
+  }, [skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck, strictSkuSource]);
 
   // 「全部回退主图」按钮：用户等不及 pending_sync，手动把未定稿的草稿钉死成 main。
   // 已判 clean/unavailable/skipped 的保持原样不动。
@@ -982,6 +996,8 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         variant_image_classification: skuPlan.classification,
         // 「优化链接 SKU」命中的来源变种：导出时整行剔除。
         variant_image_exclusions: skuPlan.exclusions,
+        // 「严格使用原 SKU 原图」：写入草稿预检覆盖，导出时决定非 1:1 / 偏小原图是规范化还是回退主图。
+        strict_sku_source: strictSkuSource,
       };
       const signature = JSON.stringify(body);
       if (!startRequestRef.current || startRequestRef.current.signature !== signature) {
@@ -1506,6 +1522,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   />
                   <span>跳过中文检测（只判 1:1，快）</span>
                 </label>
+                <label
+                  className="verify-scope-check"
+                  title="默认关闭（宽松）：非 1:1 或小于 800×800 的规格原图导出时会被物理放大到 800×800 后仍用原图，避免店小秘拒收。勾选后改为严格：只有本身 1:1、≥800 且无中文的原图才复用，否则回退商品主图。"
+                >
+                  <input
+                    type="checkbox"
+                    checked={strictSkuSource}
+                    onChange={(e) => setStrictSkuSource(e.target.checked)}
+                  />
+                  <span>严格使用原 SKU 原图</span>
+                </label>
                 {!skuCheckBusy && !skuCheckDone && !skuCheckSkipped && (
                   <>
                     <button
@@ -1547,6 +1574,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               <p className="verify-sku-check-purpose">
                 这一步决定本批 <b>SKU 图能否直接复用原图链接</b>：逐张检查规格图是否含中文水印、是否为 1:1 方图。
                 可复用时沿用规格原图（与主图同一套视觉、导出更一致）；不可用、未检测或跳过时，SKU 图统一改用<b>生成后的主图</b>。
+                非 1:1 或小于 <b>800×800</b> 的规格原图会被自动放大到 800×800（店小秘要求），无需担心发布失败；如需「只用本身合格的原始图」，勾选<b>严格使用原 SKU 原图</b>。
               </p>
               {skuCheckBusy && (
                 <div
@@ -1597,7 +1625,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                     <div className="verify-count success">可用原图 <b>{skuCleanCount}</b></div>
                     <div className="verify-count">改用主图 <b>{skuFallbackCount}</b></div>
                     <div className="verify-count">规格图过多跳过 <b>{skuSkippedCount}</b></div>
-                    {skuNotSquareCount > 0 && (
+                    {skuNormalizeCount > 0 && (
+                      <div className="verify-count">自动放大 800 <b>{skuNormalizeCount}</b></div>
+                    )}
+                    {strictSkuSource && skuNotSquareCount > 0 && (
                       <div className="verify-count">原图非 1:1 <b>{skuNotSquareCount}</b></div>
                     )}
                     {skuPendingSyncCount > 0 && (
@@ -1607,11 +1638,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <p className="verify-sku-check-hint">
                     共检测 <b>{skuTotalChecked}</b> 条链接：<b>{skuCleanCount}</b> 条 SKU 规格图可用，导出时用「规格原图」；
                     <b>{skuFallbackCount}</b> 条改用「商品主图」（含 {skuSkippedCount} 条 SKU 规格图 ≥ 50 张的链接
-                    {skuNotSquareCount > 0 && <>，以及 {skuNotSquareCount} 条规格原图不是 1:1 的链接</>}）。
-                    {skuNotSquareCount > 0 && (
+                    {strictSkuSource && skuNotSquareCount > 0 && <>，以及 {skuNotSquareCount} 条规格原图不是 1:1 的链接</>}）。
+                    {strictSkuSource && skuNotSquareCount > 0 && (
                       <>
-                        {' '}店小秘要求「变种预览图必须为 1:1 尺寸」，这些链接直接导规格原图会被拒收，
+                        {' '}已勾选「严格使用原 SKU 原图」：这些规格原图本身不合格（非 1:1 或 &lt; 800×800），
                         已自动改用 1:1 的商品主图；如需保留原图，请先在预检页把图片裁成正方形。
+                      </>
+                    )}
+                    {!strictSkuSource && skuNormalizeCount > 0 && (
+                      <>
+                        {' '}其中 <b>{skuNormalizeCount}</b> 条链接存在非 1:1 或 &lt; 800×800 的规格原图，
+                        导出时会自动物理放大到 800×800（白底补方），确保店小秘正常发布。
                       </>
                     )}
                     {skuPendingSyncCount > 0 && (
