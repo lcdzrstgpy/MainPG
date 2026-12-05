@@ -44,6 +44,7 @@ from ..config import (
     ensure_data_dir_ready,
 )
 from ..customer.auth_service import SQLiteCustomerAuthService
+from ..local_host_guard import LocalHostGuardMiddleware, cors_allow_origins
 from ..customer.collect_credentials import CollectCredentialsError, request_collect_credentials
 from ..customer.contracts import CustomerAuthPermissionError
 from ..customer.db_store import SQLiteCustomerSessionStore
@@ -694,13 +695,16 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_allow_origins(),
         # 鉴权走 Authorization: Bearer 头，不依赖 cookie；关闭 allow_credentials
         # 避免 Starlette 回显任意 Origin 并放行跨域带凭据请求（同源防护形同虚设）。
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # Host 回环校验放在最外层（后 add 的包得更外）：连 preflight 也一起挡，
+    # 堵 DNS rebinding —— 见 local_host_guard 模块头的背景说明。
+    app.add_middleware(LocalHostGuardMiddleware)
     # 桌面端：前端页面关闭后自动终止后端进程（服务器环境不启用 watchdog）。
     runtime_exit = _RuntimeExitController()
     if runtime_exit.enabled:
@@ -1015,81 +1019,8 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         prefix="/api",
     )
 
-    # 订单利润：插件采集 Temu 订单 → 列表/详情合并 → 月度利润与当日预估
-    from ..modules.order_profit.repository import OrderProfitRepository
-    from ..modules.order_profit.routes import create_order_profit_router
-    from ..modules.order_profit.service import OrderProfitService
-    from ..modules.team_store.client import TeamApiClient
-
-    def _team_remote_token(authorization: str | None) -> str:
-        """从本地会话取出远端令牌，用于向团队服务登记店铺。"""
-        text = str(authorization or "").strip()
-        if not text.lower().startswith("bearer "):
-            return ""
-        token = text[7:].strip()
-        if not token:
-            return ""
-        session = customer_sessions.store.get_session(token)
-        return str(getattr(session, "remote_token", "") or "")
-
-    order_profit_service = OrderProfitService(
-        OrderProfitRepository(db_path),
-        plugin_queue=plugin_queue,
-    )
-    app.include_router(
-        create_order_profit_router(
-            order_profit_service,
-            team_client=TeamApiClient(config.team_api_base_url),
-            remote_token_provider=_team_remote_token,
-        ),
-        prefix="/api",
-    )
-
-    # 成本桥接：向采集服务器拉取绑定店铺的链接数据，并回传填写的成本。
-    from ..modules.bridge.client import BridgeApiClient
-    from ..modules.bridge.routes import create_bridge_router
-
-    app.include_router(
-        create_bridge_router(
-            BridgeApiClient(
-                config.bridge_base_url,
-                config.bridge_key,
-                config.bridge_client_id,
-                label=config.bridge_client_label,
-            )
-        ),
-        prefix="/api",
-    )
-
-    # 自动同步：本机常驻时按间隔给已绑定店铺下发采集，用户无需点击。
-    from ..modules.order_profit.auto_capture import AutoCaptureTask
-
-    def _auto_capture_workspaces() -> list[str]:
-        resolver = getattr(customer_sessions, "active_remote_sessions", None)
-        workspace_ids: list[str] = []
-        if callable(resolver):
-            try:
-                workspace_ids = [
-                    str(workspace) for _user, workspace, _token in resolver() if str(workspace)
-                ]
-            except Exception:  # noqa: BLE001 - 取不到会话时退回默认工作区
-                workspace_ids = []
-        return workspace_ids or ["default"]
-
-    app.state.order_profit_service = order_profit_service
-    app.state.auto_capture_task = AutoCaptureTask(
-        service=order_profit_service,
-        workspaces=_auto_capture_workspaces,
-    )
-
-    # 每周六自动把店铺汇总提交到团队服务；其余时间由用户在采集页手动补交。
-    from ..modules.team_store.sync import TeamRollupTask
-
-    app.state.team_rollup_task = TeamRollupTask(
-        repository=OrderProfitRepository(db_path),
-        client=TeamApiClient(config.team_api_base_url),
-        sessions=customer_sessions,
-    )
+    # 订单利润已下架（2026-11）：服务注册、店铺汇总任务与团队登记一并移除，
+    # 模块代码保留在仓库里但不再挂载。同步自 MainPG-default 的下架决定。
 
     # 公告消息：从公告发布后台定时同步，前端右上角站内信读取。
     # 身份：同步时带上「远端会话令牌」作为真正身份，后台按令牌解析账号再做定向过滤。

@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-from .server_ai_proxy import granted_image_plan, granted_keys_snapshot
+from .server_ai_proxy import granted_image_plan, granted_keys_snapshot, local_file_key
 
 AI_PROVIDER = "aicoming"
 # 默认中转站：用户通过 https://station-88.aicoming.top/ 购买 key（运营转售模式）。
@@ -43,7 +43,9 @@ TEXT_MODEL = "gpt-5.6-terra"
 TEXT_MODEL_FALLBACK_ORDER = ("gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4-mini", "gemini-3.1-flash-lite-antigravity")
 
 # AI 处理默认生图模型：火山方舟 Seedream 5.0 Flash（参考图直传、无水印）。
+# 营销图会显式覆盖成 Pro；个人中心可把 AI 处理模型切到 Pro（下方白名单已放开）。
 DEFAULT_IMAGE_MODEL = "doubao-seedream-5-0-flash-260915"
+PRO_IMAGE_MODEL = "doubao-seedream-5-0-pro-260628"
 IMAGE_MODEL = DEFAULT_IMAGE_MODEL
 REFERENCE_IMAGE_MODEL = DEFAULT_IMAGE_MODEL
 REFERENCE_IMAGE_MODEL_1K = "gpt-image-2-1k"
@@ -52,9 +54,10 @@ REFERENCE_IMAGE_MODEL_1K = "gpt-image-2-1k"
 # （两次提交都 stalled、烧满 660s 预算后回退来源图），且失败会连带拖慢整批。
 # 白名单收窄到单项后，个人中心保存过的 image_gpt / image_gpt_2.5 会被
 # ``_normalized_image_model`` 自动回落成 Seedream，不再需要单独迁移旧配置。
-IMAGE_MODEL_CHOICES = (DEFAULT_IMAGE_MODEL,)
+IMAGE_MODEL_CHOICES = (DEFAULT_IMAGE_MODEL, PRO_IMAGE_MODEL)
 _IMAGE_MODEL_ALIASES = {
     DEFAULT_IMAGE_MODEL: DEFAULT_IMAGE_MODEL,
+    PRO_IMAGE_MODEL: PRO_IMAGE_MODEL,
     # 无印链路的历史值/别名：一律收敛到豆包，避免老配置把出图拉回无印。
     "image_gpt": DEFAULT_IMAGE_MODEL,
     "image_gpt_2.5": DEFAULT_IMAGE_MODEL,
@@ -66,6 +69,14 @@ _IMAGE_MODEL_ALIASES = {
 IMAGE_SIZE = "2048x2048"
 REFERENCE_IMAGE_SIZE_1K = "1024x1024"
 IMAGE_QUALITY = "medium"
+# 营销图优先用 Pro 档（与 POD 自由创意同一模型 id：保真与排版明显强于 flash）。
+# 上游拒绝（无权限/模型不可用）时由调用方自动落回 Flash。
+# WH_PP_IMAGE_MODEL_PRO / WH_PP_IMAGE_MODEL_DEFAULT：把营销图两档整体指到别的
+# 上游时用（如中转 gpt-image-2.6-*）；不设置保持豆包默认，白名单不受影响。
+MARKETING_IMAGE_MODEL_PRO = os.environ.get("WH_PP_IMAGE_MODEL_PRO", PRO_IMAGE_MODEL)
+MARKETING_IMAGE_MODEL_FALLBACK = os.environ.get(
+    "WH_PP_IMAGE_MODEL_DEFAULT", DEFAULT_IMAGE_MODEL
+)
 # 精品模式固定一次 4K 四宫格，再在本地无降采样拆为四张约 2048×2048 轮播图。
 # 精品档同样只走豆包：``gpt-image-2-4k`` 是无印的历史值，已停用。
 PREMIUM_IMAGE_MODEL = DEFAULT_IMAGE_MODEL
@@ -341,6 +352,18 @@ def normalize_image_model(value: Any) -> str:
     return _IMAGE_MODEL_ALIASES.get(str(value or "").strip().lower(), DEFAULT_IMAGE_MODEL)
 
 
+def channel_backup_model(model: str) -> str:
+    """同款模型的备用渠道名：「特惠」失败时换「稳定」渠道（用户要求：优先特惠）。
+
+    模型名带「特惠」渠道后缀时返回把后缀换成「稳定」的同款模型；
+    其它名字返回空（没有渠道备链，失败照常抛）。
+    """
+    value = str(model or "").strip()
+    if value.endswith("特惠"):
+        return value[: -len("特惠")] + "稳定"
+    return ""
+
+
 def local_image_chain() -> dict[str, str] | None:
     """本地联调用的生图链路覆盖（不设置环境变量时返回 None）。
 
@@ -385,6 +408,22 @@ def local_image_chain() -> dict[str, str] | None:
         "model": model,
         "reference_model": model,
     }
+
+
+def marketing_image_api_key() -> str:
+    """精选处理专属生图 key：只覆盖营销图出图的 api_key。
+
+    取值：``WH_PP_MARKETING_IMAGE_API_KEY`` > ``ai_keys.local.json`` 的
+    ``marketing_image_api_key`` 字段；为空表示不启用专属 key，营销图继续走
+    原有链路（批次下发/内置兜底）。
+
+    范围红线：只允许营销图（``_marketing_media_processor``）读取这个 key，
+    文本、视觉、POD、组合套装一律不受影响——它们仍走 ``resolve_ai_provider``。
+    """
+    from_env = str(os.environ.get("WH_PP_MARKETING_IMAGE_API_KEY", "")).strip()
+    if from_env:
+        return from_env
+    return local_file_key("marketing_image_api_key")
 
 
 def _chain_for_model(model: str) -> dict[str, str] | None:

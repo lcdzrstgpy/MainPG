@@ -44,6 +44,7 @@ const OrderProfitBindingPage = lazy(() => import("../../modules/order_profit/pag
 const OrderProfitCostPage = lazy(() => import("../../modules/order_profit/pages/OrderProfitCostPage").then((m) => ({ default: m.OrderProfitCostPage })));
 const ProductProcessingVerifyPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingVerifyPage").then((m) => ({ default: m.ProductProcessingVerifyPage })));
 const ProductProcessingTaskPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingTaskPage").then((m) => ({ default: m.ProductProcessingTaskPage })));
+const ProductMarketingPage = lazy(() => import("../../modules/product_processing/pages/ProductMarketingPage").then((m) => ({ default: m.ProductMarketingPage })));
 const ProductProcessingHistoryPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingHistoryPage").then((m) => ({ default: m.ProductProcessingHistoryPage })));
 const ProductSourcingCostPage = lazy(() => import("../../modules/product_processing/pages/ProductSourcingCostPage").then((m) => ({ default: m.ProductSourcingCostPage })));
 const ProductProcessingPrecheckPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingPrecheckPage").then((m) => ({ default: m.ProductProcessingPrecheckPage })));
@@ -906,8 +907,8 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
 
   // 从「商品货源及成本展示」的 SKU 明细跳转到「利润活动」单品利润表单，并预填成本与货源链接。
   const openProfitActivity = (prefill: ProfitActivityPrefill) => {
-    setExpandedGroupId("data_insights");
-    setExpandedSubgroupId("sourcing_workflow");
+    setExpandedGroupId("sourcing_workflow");
+    setExpandedSubgroupId(null);
     setTabs((current) => {
       const existing = current.find((tab) => tab.moduleId === "profit_activity");
       if (existing) {
@@ -1137,8 +1138,31 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
       case "product_processing":
         content = <ProductProcessingVerifyPage onStartProcessing={openProcessingTask} onOpenCollection={() => openModule("daily_selection")} isActive={isActive} />;
         break;
+      case "product_processing_marketing":
+        content = (
+          <ProductMarketingPage
+            mode="single"
+            onOpenTask={openProcessingTaskDetail}
+            onOpenCollection={() => openModule("daily_selection")}
+            isActive={isActive}
+          />
+        );
+        break;
+      case "product_processing_marketing_set":
+        content = (
+          <ProductMarketingPage
+            mode="set"
+            onOpenTask={openProcessingTaskDetail}
+            onOpenCollection={() => openModule("daily_selection")}
+            isActive={isActive}
+          />
+        );
+        break;
       case "product_processing_history":
-        content = <ProductProcessingHistoryPage onOpenTask={openProcessingTaskDetail} onOpenPrecheck={openProcessingPrecheck} />;
+        content = <ProductProcessingHistoryPage onOpenTask={openProcessingTaskDetail} onOpenPrecheck={openProcessingPrecheck} kind="processing" />;
+        break;
+      case "product_processing_marketing_history":
+        content = <ProductProcessingHistoryPage onOpenTask={openProcessingTaskDetail} onOpenPrecheck={openProcessingPrecheck} kind="marketing" />;
         break;
       case "product_processing_sourcing":
         content = <ProductSourcingCostPage isActive={isActive} onOpenProfitActivity={openProfitActivity} />;
@@ -1227,12 +1251,6 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
         break;
       case "order_profit_binding":
         content = <OrderProfitBindingPage isActive={isActive} />;
-        break;
-      case "order_profit_freight":
-        content = <OrderProfitPage view="align" isActive={isActive} />;
-        break;
-      case "order_profit_profit":
-        content = <OrderProfitPage view="profit" isActive={isActive} />;
         break;
       case "order_profit_costs":
         content = <OrderProfitCostPage isActive={isActive} />;

@@ -1458,10 +1458,10 @@ def test_detail_generation_keeps_original_main_before_1688_detail_images(
         },
     )
     def detail(*args, **_kwargs):
-        captured["references"] = args[5]
-        return ["https://example.com/generated-detail.jpg"]
+        captured["references"] = args[2]
+        return (["https://example.com/generated-detail.jpg"], True)
 
-    monkeypatch.setattr(service, "_generate_detail_images", detail)
+    monkeypatch.setattr(service, "_generate_detail_photo", detail)
     settings = {
         **_settings(),
         "processing_scope": ["title", "details", "detail_images"],
@@ -1478,8 +1478,7 @@ def test_detail_generation_keeps_original_main_before_1688_detail_images(
 
 def test_empty_detail_image_result_is_retryable_failure(monkeypatch) -> None:
     service = _process_service(monkeypatch)
-    monkeypatch.setattr(service, "_generate_detail_images_local", lambda *args, **kwargs: [])
-    monkeypatch.setattr(service, "_generate_detail_images", lambda *args, **kwargs: [])
+    monkeypatch.setattr(service, "_generate_detail_photo", lambda *args, **kwargs: ([], False))
     monkeypatch.setattr(
         service,
         "_generate_grid_images",
@@ -1678,13 +1677,8 @@ def test_source_fallback_grid_skips_detail_local_synthesis_and_ai(monkeypatch) -
     service = _process_service(monkeypatch)
     monkeypatch.setattr(
         service,
-        "_generate_detail_images_local",
-        lambda *args, **kwargs: pytest.fail("四宫格回退来源图时不得本地合成详情图"),
-    )
-    monkeypatch.setattr(
-        service,
-        "_generate_detail_images",
-        lambda *args, **kwargs: pytest.fail("四宫格回退来源图时不得发起 AI 详情图"),
+        "_generate_detail_photo",
+        lambda *args, **kwargs: pytest.fail("四宫格回退来源图时不得生成详情图"),
     )
     monkeypatch.setattr(
         service,
@@ -1717,11 +1711,10 @@ def test_source_fallback_grid_skips_detail_local_synthesis_and_ai(monkeypatch) -
 def test_ai_detail_success_appends_detail_ai_note(monkeypatch) -> None:
     """真走 AI 详情图并成功时才追加 detail_images:ai。"""
     service = _process_service(monkeypatch)
-    monkeypatch.setattr(service, "_generate_detail_images_local", lambda *args, **kwargs: [])
     monkeypatch.setattr(
         service,
-        "_generate_detail_images",
-        lambda *args, **kwargs: ["https://example.com/generated-detail.jpg"],
+        "_generate_detail_photo",
+        lambda *args, **kwargs: (["https://example.com/generated-detail.jpg"], True),
     )
     monkeypatch.setattr(
         service,
@@ -1746,30 +1739,186 @@ def test_ai_detail_success_appends_detail_ai_note(monkeypatch) -> None:
     assert "detail_images:ai" in result["result"]["ai_notes"]
 
 
-def test_local_detail_synthesis_keeps_existing_notes(monkeypatch) -> None:
-    """真 AI 四宫格下本地合成语义不变：记 detail_images:local_synthesis，且不误记 detail_images:ai。"""
+def test_detail_photo_keeps_both_rejected_candidates_with_qc_flag(monkeypatch) -> None:
+    """质检两次不过：两张候选都保留并打 qc_failed 标记（红字提醒），不再实拍兜底。
+
+    用户口径（2026-12-04）：质检可能误判，两次不过两张都放上去交人工复核；
+    旧「实拍大图兜底」曾把 1688 广告长图顶进轮播（太抽象），已删除。
+    """
+    from types import SimpleNamespace
+
     service = object.__new__(ProductProcessingService)
     notes: list[str] = []
     monkeypatch.setattr(service_module, "_media_types", lambda: (object, RuntimeError, ValueError))
     monkeypatch.setattr(service_module, "detect_chinese_text", lambda _content: None)
-    monkeypatch.setattr(service, "_media_processor", lambda: object())
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "_note_content_reference", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        service, "_compose_local_detail_image", lambda *args, **kwargs: b"jpeg-bytes"
+        service, "_apply_user_image_additions", lambda prompt, _key: prompt
     )
+    monkeypatch.setattr(
+        service, "_apply_batch_image_guidelines", lambda prompt, *_args, **_kwargs: prompt
+    )
+    monkeypatch.setattr(
+        service, "_local_source_bytes", lambda value: value if isinstance(value, bytes) else None
+    )
+    monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: False)
+    persisted: list = []
     monkeypatch.setattr(
         service,
         "_persist_media_for_preview",
-        lambda *args, **kwargs: ["https://example.com/local-detail.jpg"],
+        lambda parts, *_args, **_kwargs: (
+            persisted.extend(parts) or [f"https://example.com/detail-{index}.jpg" for index in range(len(parts))]
+        ),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "DoubaoArkClient",
+        lambda *args, **kwargs: SimpleNamespace(
+            complete=lambda *args, **kwargs: "A cap on a cafe table."
+        ),
+    )
+    captured: list = []
+
+    def _generate(**kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(content=b"x" * 2048, model="m")
+
+    monkeypatch.setattr(
+        service, "_media_processor", lambda: SimpleNamespace(generate=_generate)
     )
 
-    paths = service._generate_detail_images_local(
-        12, 7, [b"grid-bytes"], "Title", "Kitchen", "en", notes
+    paths, via_ai = service._generate_detail_photo(
+        12,
+        7,
+        [b"x" * 4096],
+        title="Cap",
+        description="solid black fabric",
+        category="apparel",
+        ai_notes=notes,
     )
 
-    assert paths == ["https://example.com/local-detail.jpg"]
-    assert "detail_images:local_synthesis" in notes
-    assert "detail_images:ocr_unavailable" in notes
-    assert "detail_images:ai" not in notes
+    assert len(captured) == 2  # 质检不过补生成一次后保留两张候选
+    assert len(paths) == 2 and len(persisted) == 2, "两次不过两张候选都放上去"
+    assert all(getattr(item, "review_status", "") == "qc_failed" for item in persisted)
+    assert all(getattr(item, "review_reason", "") for item in persisted)
+    assert via_ai is True, "保留的候选是 AI 生成，如实记 ai"
+    assert "detail_images:qc-failed-kept:2" in notes
+    assert not any(note.startswith("detail_images:photo-fallback") for note in notes)
+
+
+def test_person_usage_photo_uses_vision_scene_and_persists(monkeypatch) -> None:
+    """人物使用图：用视觉 usage_scene 构造提示词，质检通过后登记为详情图。"""
+    from types import SimpleNamespace
+
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "_note_content_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        service, "_apply_user_image_additions", lambda prompt, _key: prompt
+    )
+    monkeypatch.setattr(
+        service, "_apply_batch_image_guidelines", lambda prompt, *_args, **_kwargs: prompt
+    )
+    monkeypatch.setattr(
+        service,
+        "_detail_photo_sources",
+        lambda _values, _workspace_id: [
+            ("data:image/jpeg;base64,AAAA", b"x" * 4096)
+        ],
+    )
+    monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: True)
+    captured: list[str] = []
+
+    def _generate(**kwargs):
+        captured.append(str(kwargs.get("prompt") or ""))
+        return SimpleNamespace(content=b"x" * 2048, model="m")
+
+    monkeypatch.setattr(
+        service, "_media_processor", lambda: SimpleNamespace(generate=_generate)
+    )
+    persisted: list = []
+    monkeypatch.setattr(
+        service,
+        "_persist_media_for_preview",
+        lambda parts, *_args, **_kwargs: (
+            persisted.extend(parts) or ["https://example.com/person-usage.jpg"]
+        ),
+    )
+
+    paths, via_ai = service._generate_person_usage_photo(
+        12,
+        7,
+        ["https://example.com/source.jpg"],
+        title="Wire Rope Cutter",
+        category="hand_tools",
+        vision_identity={
+            "usage_scene": {
+                "place": "a workshop bench",
+                "action": "cutting a steel wire rope",
+                "on_person": "both gloved hands",
+            }
+        },
+        ai_notes=notes,
+    )
+
+    assert paths == ["https://example.com/person-usage.jpg"]
+    assert via_ai is True and len(persisted) == 1
+    assert "a workshop bench" in captured[0]
+    assert "cutting a steel wire rope" in captured[0]
+    assert "visible face" in captured[0]
+    assert "Absolutely no added text" in captured[0]
+
+
+def test_person_usage_photo_skips_when_image_budget_exhausted(monkeypatch) -> None:
+    """共享配额用完时人物使用图直接跳过，不再发起付费生图。"""
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.domain import image_budget as budget_module
+
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "_note_content_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        service, "_apply_user_image_additions", lambda prompt, _key: prompt
+    )
+    monkeypatch.setattr(
+        service, "_apply_batch_image_guidelines", lambda prompt, *_args, **_kwargs: prompt
+    )
+    monkeypatch.setattr(
+        service,
+        "_detail_photo_sources",
+        lambda _values, _workspace_id: [
+            ("data:image/jpeg;base64,AAAA", b"x" * 4096)
+        ],
+    )
+    exhausted = budget_module.ImageBudget(1)
+    assert exhausted.try_reserve() is True
+    monkeypatch.setattr(budget_module, "peek_budget", lambda _task_id: exhausted)
+    calls: list[int] = []
+
+    def _generate(**_kwargs):
+        calls.append(1)
+        return SimpleNamespace(content=b"x" * 2048, model="m")
+
+    monkeypatch.setattr(
+        service, "_media_processor", lambda: SimpleNamespace(generate=_generate)
+    )
+
+    paths, via_ai = service._generate_person_usage_photo(
+        12,
+        7,
+        ["https://example.com/source.jpg"],
+        title="Wire Rope Cutter",
+        category="hand_tools",
+        ai_notes=notes,
+        count_budget=True,
+    )
+
+    assert paths == [] and via_ai is False and calls == []
+    assert "detail_images:person-usage:budget-exhausted" in notes
 
 
 def test_process_force_import_enables_explicit_grid_quality_override(monkeypatch) -> None:

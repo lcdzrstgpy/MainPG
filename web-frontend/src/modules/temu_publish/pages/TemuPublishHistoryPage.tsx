@@ -1,10 +1,12 @@
+import { FailureTrendDialog } from "../components/FailureTrendDialog";
+import { LowStockDialog } from "../components/LowStockDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { httpBlob } from "../../../transport/http/client";
 import { temuPublishApi } from "../api/temuPublishApi";
 import type { TemuPublishHistoryItem } from "../types";
-import { TEMU_LIBRARY_FOCUS_KEY } from "../types";
-import { explainPublishError, shortReasonLabel } from "../data/errorExplain";
+import { TEMU_LIBRARY_FOCUS_KEY, TEMU_LIBRARY_RETRY_EVENT, TEMU_LIBRARY_RETRY_KEY } from "../types";
+import { explainPublishError, isStaleAttributeError, shortReasonLabel } from "../data/errorExplain";
 import {
   copyText,
   dayLabelOf,
@@ -60,7 +62,7 @@ function useNearViewport(): [(node: Element | null) => void, boolean] {
  *
  * 发布时存的是「当时那张主图」的地址：网店图是公网 https（直接显示），
  * 本地 AI/POD 产物是带签名的本地媒体地址 —— 签名两小时就过期，所以走 httpBlob
- * 带登录态取，和草稿库同一套逻辑。取不到就显示占位块，不留破图。
+ * 带登录态取，和成品库同一套逻辑。取不到就显示占位块，不留破图。
  */
 function HistoryThumb({ path, alt }: { path: string; alt: string }) {
   const [thumbRef, inView] = useNearViewport();
@@ -132,15 +134,19 @@ function HistoryThumb({ path, alt }: { path: string; alt: string }) {
  * 记录来自后端台账 `temu_publish_submissions`，本机清缓存/换机器都还在。
  *
  * 列表里每条都尽量把「这是哪件商品、发到哪个店、卖多少钱、什么时候发的、
- * 错在哪」摆出来：只有标题和时间的列表，用户还得点回草稿库去认货。
+ * 错在哪」摆出来：只有标题和时间的列表，用户还得点回成品库去认货。
  */
 export function TemuPublishHistoryPage({
   onOpenDraftLibrary,
 }: {
-  /** 失败那条要重发时，跳回草稿库挑成品 */
+  /** 失败那条要重发时，跳回成品库挑成品 */
   onOpenDraftLibrary?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("success");
+  /** 低库存清单弹窗 */
+  const [lowStockOpen, setLowStockOpen] = useState(false);
+  /** 失败趋势弹窗 */
+  const [trendOpen, setTrendOpen] = useState(false);
   const [items, setItems] = useState<TemuPublishHistoryItem[]>([]);
   const [counts, setCounts] = useState({ success: 0, failed: 0 });
   const [total, setTotal] = useState(0);
@@ -153,6 +159,8 @@ export function TemuPublishHistoryPage({
   const [copied, setCopied] = useState("");
   /** 失败页签的「常见原因」筛选：点某个原因只看这一类（清空＝看全部） */
   const [reasonFilter, setReasonFilter] = useState("");
+  /** 失败页签勾选的条目（批量重试用）：item.id 列表 */
+  const [retryPicked, setRetryPicked] = useState<number[]>([]);
   // 剪贴板被浏览器/WebView 拒绝时不能静默：用户点「复制 id」没反应会以为功能坏了
   const [copyError, setCopyError] = useState("");
   // 列表可能是几分钟前拉的：相对时间要有东西可参照，避免「刚刚」永远不刷新
@@ -264,8 +272,8 @@ export function TemuPublishHistoryPage({
   const emptyText = appliedKeyword
     ? `没有匹配「${appliedKeyword}」的记录，换个关键词试试（标题、商品 id、类目名都能搜）。`
     : tab === "success"
-      ? "还没有成功发布过商品。从成品库挑一条发布成功后，这里会记下商品 id。"
-      : "还没有失败记录 —— 失败时这里会显示 Temu 的原话和错误码，方便照着改。";
+      ? "暂无发布成功记录。从成品库发布商品成功后，此处将记录商品 ID。"
+      : "暂无失败记录——发布失败时，此处将显示平台原始提示与错误码。";
 
   async function handleCopy(key: string, text: string) {
     const ok = await copyText(text);
@@ -278,6 +286,33 @@ export function TemuPublishHistoryPage({
     window.setTimeout(() => setCopied((current) => (current === key ? "" : current)), 1600);
   }
 
+  /**
+   * 批量重试：把勾选的失败条目一次性送回成品库重新发。
+   *
+   * 失败大头是「类目属性模板变了」——旧估填留着只会再败一遍，所以先清掉，
+   * 成品库按新模板重估后再批量发。没 draft_id 的老记录按标题定位（库里能对上就收）。
+   */
+  const batchRetry = (targets?: TemuPublishHistoryItem[]) => {
+    const picked = targets ?? items.filter((item) => retryPicked.includes(item.id));
+    if (!picked.length) return;
+    const ids: string[] = [];
+    const titles: string[] = [];
+    for (const item of picked) {
+      if (item.draft_id) ids.push(item.draft_id);
+      // 标题都带上：id 深的条目（普通聚合每任务只出前 20 条）要靠标题走搜索找
+      if (item.title.trim()) titles.push(item.title.trim());
+    }
+    try {
+      window.sessionStorage.setItem(TEMU_LIBRARY_RETRY_KEY, JSON.stringify({ ids, titles }));
+    } catch {
+      // 隐私模式写不进 storage：退回普通跳转（用户自己在库里勾）
+    }
+    // 库页签已挂载时 effect 不会因切页签重跑 —— 再发事件把它叫醒（双通道，同预填）
+    window.dispatchEvent(new CustomEvent(TEMU_LIBRARY_RETRY_EVENT));
+    setRetryPicked([]);
+    onOpenDraftLibrary?.();
+  };
+
   let lastDay = "";
 
   return (
@@ -288,6 +323,8 @@ export function TemuPublishHistoryPage({
           <p>成功与失败分开记；成功过的成品会自动从成品库移除，避免重复上架。</p>
         </div>
       </header>
+      {lowStockOpen ? <LowStockDialog onClose={() => setLowStockOpen(false)} /> : null}
+      {trendOpen ? <FailureTrendDialog onClose={() => setTrendOpen(false)} /> : null}
 
       <div className="temu-history-toolbar">
         <div className="temu-history-tabs" role="tablist">
@@ -300,6 +337,7 @@ export function TemuPublishHistoryPage({
               setTab("success");
               setExpanded({});
               setReasonFilter("");
+              setRetryPicked([]);
             }}
           >
             成功 <em>{succeeded}</em>
@@ -313,11 +351,29 @@ export function TemuPublishHistoryPage({
               setTab("failed");
               setExpanded({});
               setReasonFilter("");
+              setRetryPicked([]);
             }}
           >
             失败 <em>{failed}</em>
           </button>
         </div>
+
+        <button
+          type="button"
+          className="temu-btn temu-history-lowstock"
+          title="近 30 天失败按原因归堆，看哪类在变多"
+          onClick={() => setTrendOpen(true)}
+        >
+          失败趋势
+        </button>
+        <button
+          type="button"
+          className="temu-btn temu-history-lowstock"
+          title="扫描店铺商品，列出存在零库存 SKU 的商品"
+          onClick={() => setLowStockOpen(true)}
+        >
+          低库存清单
+        </button>
 
         <label className="temu-history-search">
           <span className="temu-history-search-icon" aria-hidden="true">⌕</span>
@@ -344,7 +400,11 @@ export function TemuPublishHistoryPage({
               type="button"
               className={`temu-history-reason-chip${reasonFilter === group.reason ? " is-active" : ""}`}
               title={group.reason}
-              onClick={() => setReasonFilter(reasonFilter === group.reason ? "" : group.reason)}
+              onClick={() => {
+                setReasonFilter(reasonFilter === group.reason ? "" : group.reason);
+                // 换筛选就清勾选：不然计数/全选状态还挂着上一类的条目
+                setRetryPicked([]);
+              }}
             >
               {(() => {
                 // 显示人话（Temu 原文太工程化），筛选仍用原文当 key 才筛得准
@@ -355,10 +415,58 @@ export function TemuPublishHistoryPage({
             </button>
           ))}
           {reasonFilter ? (
-            <button type="button" className="temu-history-reason-clear" onClick={() => setReasonFilter("")}>
+            <button
+              type="button"
+              className="temu-history-reason-clear"
+              onClick={() => {
+                setReasonFilter("");
+                setRetryPicked([]);
+              }}
+            >
               看全部
             </button>
           ) : null}
+        </div>
+      ) : null}
+
+      {tab === "failed" ? (
+        <div className="temu-history-retry-bar">
+          <label className="temu-history-retry-all">
+            <input
+              type="checkbox"
+              checked={listItems.length > 0 && retryPicked.length >= listItems.length}
+              onChange={(event) =>
+                setRetryPicked(event.target.checked ? listItems.map((item) => item.id) : [])
+              }
+            />
+            全选
+          </label>
+          <span className="temu-muted">
+            {retryPicked.length ? `已勾 ${retryPicked.length} 条` : "勾选失败条目可批量重试"}
+          </span>
+          {reasonFilter ? (
+            <button
+              type="button"
+              className="temu-btn temu-btn-sm temu-btn-primary"
+              title="当前原因筛选下的全部条目一起重试：清旧估填 → 回成品库自动勾选 → 批量发布"
+              onClick={() => batchRetry(listItems)}
+            >
+              一键重试这类（{listItems.length} 条）
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="temu-btn temu-btn-sm temu-btn-primary"
+            disabled={!retryPicked.length}
+            title={
+              retryPicked.length
+                ? "清掉旧估填（属性模板可能已变）→ 回成品库自动勾选 → 点「批量发布」重发"
+                : "先勾选要重试的条目"
+            }
+            onClick={() => batchRetry()}
+          >
+            批量重试{retryPicked.length ? `（${retryPicked.length} 条）` : ""}
+          </button>
         </div>
       ) : null}
 
@@ -401,6 +509,21 @@ export function TemuPublishHistoryPage({
                 </p>
               ) : null}
               <article className={`temu-history-row is-${item.status}`}>
+                {!isSuccess ? (
+                  <input
+                    type="checkbox"
+                    className="temu-history-pick"
+                    checked={retryPicked.includes(item.id)}
+                    title="勾选后可用上方「批量重试」一次性送回成品库"
+                    onChange={() =>
+                      setRetryPicked((current) =>
+                        current.includes(item.id)
+                          ? current.filter((id) => id !== item.id)
+                          : [...current, item.id],
+                      )
+                    }
+                  />
+                ) : null}
                 <HistoryThumb path={item.image} alt={item.title || "商品主图"} />
 
                 <div className="temu-history-body">
@@ -494,30 +617,52 @@ export function TemuPublishHistoryPage({
                         >
                           {copied === `err-${item.id}` ? "已复制" : "复制原因"}
                         </button>
-                        {onOpenDraftLibrary ? (
-                          <button
-                            type="button"
-                            className="temu-history-retry"
-                            title={
-                              item.draft_id
-                                ? "回成品库自动打开这条草稿，改完再发"
-                                : "手填的商品没有来源草稿，回成品库重新挑一条"
-                            }
-                            onClick={() => {
-                              // 记了来源草稿 id → 草稿库自动打开那条；没记就只切过去
-                              if (item.draft_id) {
-                                try {
-                                  window.sessionStorage.setItem(TEMU_LIBRARY_FOCUS_KEY, item.draft_id);
-                                } catch {
-                                  // 隐私模式写不进 storage：退回普通跳转
-                                }
-                              }
-                              onOpenDraftLibrary();
-                            }}
-                          >
-                            {item.draft_id ? "去修这条" : "去成品库重发"}
-                          </button>
-                        ) : null}
+        {onOpenDraftLibrary ? (
+          <>
+            {isStaleAttributeError(item.error || reason) ? (
+              <button
+                type="button"
+                className="temu-history-retry"
+                title="类目属性模板已变更：清除该条已预填的属性，打开成品重新选择（自动填充将按新模板重新执行）"
+                onClick={() => {
+                  // 带 reselect: 前缀：库页定位到成品后先清估填再打开。
+                  // 没有来源成品 id 的老数据按标题找（失败台账记的就是标题）
+                  const target = item.draft_id || `title:${item.title}`;
+                  try {
+                    window.sessionStorage.setItem(TEMU_LIBRARY_FOCUS_KEY, `reselect:${target}`);
+                  } catch {
+                    // 隐私模式写不进 storage：退回普通跳转
+                  }
+                  onOpenDraftLibrary();
+                }}
+              >
+                重选属性
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="temu-history-retry"
+              title={
+                item.draft_id
+                  ? "回成品库自动打开该成品，完善后重新提交"
+                  : "手工填写的商品无来源成品，回成品库重新选择"
+              }
+              onClick={() => {
+                // 记了来源成品 id → 成品库自动打开那条；没记就只切过去
+                if (item.draft_id) {
+                  try {
+                    window.sessionStorage.setItem(TEMU_LIBRARY_FOCUS_KEY, item.draft_id);
+                  } catch {
+                    // 隐私模式写不进 storage：退回普通跳转
+                  }
+                }
+                onOpenDraftLibrary();
+              }}
+            >
+              {item.draft_id ? "去修这条" : "去成品库重发"}
+            </button>
+          </>
+        ) : null}
                       </div>
                     </div>
                   )}

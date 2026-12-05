@@ -5,6 +5,9 @@ export type WorkspaceModuleId =
   | "daily_selection"
   | "daily_selection_collection"
   | "product_processing"
+  | "product_processing_marketing"
+  | "product_processing_marketing_set"
+  | "product_processing_marketing_history"
   | "product_processing_history"
   | "product_processing_sourcing"
   | "product_processing_tasks"
@@ -38,22 +41,16 @@ export type WorkspaceModuleId =
   | "order_profit_recon"
   | "order_profit_settlement"
   | "order_profit_records"
-  | "order_profit_freight"
-  | "order_profit_profit"
   | "personal_center";
 
 export type WorkspaceNavigationGroupId =
   | "ai_image_service"
   | "product_workflow"
+  | "marketing_workflow"
   | "combo_workflow"
   | "pod_workflow"
-  | "data_insights"
   | "sourcing_workflow"
   | "order_profit"
-  | "order_profit_temu_group"
-  | "order_profit_freight_group"
-  | "order_profit_cost_workflow"
-  | "order_profit_profit_workflow"
   | "overseas_listing"
   | "personal_center"
   | "system_settings"
@@ -135,6 +132,28 @@ const productProcessing: WorkspaceModule = {
   icon: "",
   iconClass: "iconfont icon-robot",
   description: "管理草稿池、处理设置与任务进度",
+};
+
+const productProcessingMarketing: WorkspaceModule = {
+  id: "product_processing_marketing",
+  label: "精选处理",
+  icon: "",
+  iconClass: "iconfont icon-star",
+  description: "选商品生成电商营销图（照片层 AI + 排版层合成）",
+};
+
+/** 侧栏里的「单件精选」入口；页签仍沿用注册表里的「精选处理」标题。 */
+const marketingStart: WorkspaceModule = {
+  ...productProcessingMarketing,
+  label: "单件精选",
+};
+
+const productProcessingMarketingHistory: WorkspaceModule = {
+  id: "product_processing_marketing_history",
+  label: "历史记录",
+  icon: "",
+  iconClass: "iconfont icon-reloadtime",
+  description: "查看精选处理批次、进度与输出文件",
 };
 
 const dimensionCanvas: WorkspaceModule = {
@@ -279,37 +298,26 @@ const sourcingLedger: WorkspaceModule = {
   description: "采集货源、Temu 申报价、利润核算与入产品库",
 };
 
-/** 业务入口按数据采集、成本填入、利润核算组织，旧数据页面保留路由。 */
+/**
+ * 店铺数据侧栏：数据量偏少的页面合并展示。
+ * 经营概览 = 首页指标 + 流量 + 销量；账户资金 = 对账流水 + 结算回款。
+ * 2026-11-09：成本桥接改造期间，旧的六个子板块先从侧栏隐藏（路由保留），
+ * 「店铺绑定」与「链接成本」作为两个独立入口；验收后再清理旧代码。
+ */
 const orderProfitBindingModule: WorkspaceModule = {
   id: "order_profit_binding",
-  label: "账号绑定",
+  label: "店铺绑定",
   icon: "",
   iconClass: "iconfont icon-user",
-  description: "管理 TEMU 店铺账号绑定",
+  description: "输入 Temu 账号密码，校验服务器上的店铺记录并建立绑定",
 };
 
 const orderProfitCostModule: WorkspaceModule = {
   id: "order_profit_costs",
-  label: "成本填入",
+  label: "链接成本",
   icon: "",
   iconClass: "iconfont icon-calculator",
-  description: "按店铺与 SKU 填写、导入及导出单件成本",
-};
-
-const orderProfitFreightModule: WorkspaceModule = {
-  id: "order_profit_freight",
-  label: "单号数据对齐",
-  icon: "",
-  iconClass: "iconfont icon-orderedlist",
-  description: "XM/头程平台自动采集接口待接入；现有对齐链路可在下方打开",
-};
-
-const orderProfitReservedModule: WorkspaceModule = {
-  id: "order_profit_profit",
-  label: "利润核算（暂定）",
-  icon: "",
-  iconClass: "iconfont icon-dashboard",
-  description: "利润口径待业务确认，当前不展示计算结果",
+  description: "手动同步已绑定店铺的链接数据并回填单件成本",
 };
 
 const orderProfitModules: WorkspaceModule[] = [
@@ -323,7 +331,7 @@ const orderProfitModules: WorkspaceModule[] = [
   },
   {
     id: "order_profit_orders",
-    label: "采集数据信息",
+    label: "订单列表",
     icon: "",
     iconClass: "iconfont icon-orderedlist",
     description: "全部/待发货/已发货/已签收/已取消订单",
@@ -339,7 +347,7 @@ const orderProfitModules: WorkspaceModule[] = [
   },
   {
     id: "order_profit_capture",
-    label: "订单信息采集",
+    label: "数据采集",
     icon: "",
     iconClass: "iconfont icon-cloud-download",
     description: "插件会话、一键采集与实时进度",
@@ -437,7 +445,6 @@ export const systemSettingPanels: WorkspaceNavigationPanel[] = [
   { id: "version", label: "系统版本", iconClass: "iconfont icon-setting" },
   { id: "preferences", label: "偏好设置", iconClass: "iconfont icon-skin" },
   { id: "storage", label: "存储空间", iconClass: "iconfont icon-database" },
-  { id: "migration", label: "数据迁移", iconClass: "iconfont icon-swap" },
   { id: "plugin", label: "插件设置", iconClass: "iconfont icon-link" },
 ];
 
@@ -477,6 +484,19 @@ const productWorkflow: WorkspaceNavigationGroup = {
   children: [collection, productProcessing, productProcessingHistory, productProcessingSourcing, dimensionCanvas],
 };
 
+/** 精选处理分组：入口 + 自己的历史记录，和普通 AI 处理历史彻底分开。 */
+const marketingWorkflow: WorkspaceNavigationGroup = {
+  id: "marketing_workflow",
+  label: "精选处理",
+  icon: "",
+  iconClass: "iconfont icon-star",
+  description: "单物/套装选品出图与精选历史",
+  defaultChildId: "product_processing_marketing",
+  // 套装精选入口暂时隐藏（2026-12-02 用户要求：先专心做单品精选），
+  // 页面组件与后端能力保留，后续恢复只需把入口加回来。
+  children: [marketingStart, productProcessingMarketingHistory],
+};
+
 const comboWorkflow: WorkspaceNavigationGroup = {
   id: "combo_workflow",
   label: "商品自定义",
@@ -511,7 +531,7 @@ const aiVideoWorkflow: WorkspaceNavigationGroup = {
   panels: aiVideoPanels,
 };
 
-/** 数据信息下的二级分组：商品核价及利润、店铺数据管理。 */
+/** 商品核价及利润一级分组（原「数据信息」外壳已拆，订单利润已下架移除）。 */
 const sourcingWorkflow: WorkspaceNavigationGroup = {
   id: "sourcing_workflow",
   label: "商品核价及利润",
@@ -522,67 +542,6 @@ const sourcingWorkflow: WorkspaceNavigationGroup = {
   children: [sourcingLedger, priceVerification, profitActivity, productLibrary],
 };
 
-const orderProfitWorkflow: WorkspaceNavigationGroup = {
-  id: "order_profit",
-  label: "数据采集",
-  icon: "",
-  iconClass: "iconfont icon-cloud-download",
-  description: "TEMU 订单与对账采集、历史订单查询及现有 XM 对齐入口",
-  defaultChildId: "order_profit_capture",
-  children: [
-    {
-      id: "order_profit_temu_group",
-      label: "TEMU 数据采集",
-      icon: "",
-      iconClass: "iconfont icon-cloud-download",
-      description: "TEMU 订单与对账数据采集",
-      defaultChildId: "order_profit_capture",
-      children: [
-        {
-          ...orderProfitModules.find((module) => module.id === "order_profit_capture")!,
-          label: "订单信息采集",
-          hiddenFromSidebar: false,
-        },
-        {
-          ...orderProfitModules.find((module) => module.id === "order_profit_orders")!,
-          label: "采集数据信息",
-          hiddenFromSidebar: false,
-        },
-      ],
-    },
-    {
-      id: "order_profit_freight_group",
-      label: "运费平台采集",
-      icon: "",
-      iconClass: "iconfont icon-orderedlist",
-      description: "自动采集接口待接入；查看现有店小秘 XM 对齐",
-      defaultChildId: "order_profit_freight",
-      children: [orderProfitFreightModule],
-    },
-    orderProfitBindingModule,
-  ],
-};
-
-const orderProfitCostWorkflow: WorkspaceNavigationGroup = {
-  id: "order_profit_cost_workflow",
-  label: "成本填入",
-  icon: "",
-  iconClass: "iconfont icon-calculator",
-  description: "按 SKU 维护人工单件成本",
-  defaultChildId: "order_profit_costs",
-  children: [orderProfitCostModule],
-};
-
-const orderProfitProfitWorkflow: WorkspaceNavigationGroup = {
-  id: "order_profit_profit_workflow",
-  label: "利润核算（暂定）",
-  icon: "",
-  iconClass: "iconfont icon-dashboard",
-  description: "利润核算规则待确认",
-  defaultChildId: "order_profit_profit",
-  children: [orderProfitReservedModule],
-};
-
 export const workspaceModules: WorkspaceNavigationItem[] = [
   dashboard,
   {
@@ -591,9 +550,10 @@ export const workspaceModules: WorkspaceNavigationItem[] = [
     label: "图像服务",
     icon: "",
     iconClass: "iconfont icon-image",
-    description: "产品处理、POD定制、商品自定义与 AI 视频",
+    description: "产品处理、精选处理、POD定制、商品自定义与 AI 视频",
     defaultChildId: "daily_selection",
-    children: [productWorkflow, podWorkflow, comboWorkflow, aiVideoWorkflow],
+    // 精选处理直接挂在「图像服务」下，与产品处理/POD定制同级，不再埋在 AI 处理里。
+    children: [productWorkflow, marketingWorkflow, podWorkflow, comboWorkflow, aiVideoWorkflow],
   },
   {
     // 海外上架：成品库在前、发布页在后 —— 进来第一眼是「有哪些成品可以发」，
@@ -606,18 +566,7 @@ export const workspaceModules: WorkspaceNavigationItem[] = [
     defaultChildId: "temu_draft_library",
     children: [temuDraftLibrary, temuPublish, temuPublishHistory],
   },
-  {
-    id: "data_insights",
-    label: "数据信息",
-    icon: "",
-    iconClass: "iconfont icon-reconciliation",
-    description: "商品核价、货源与利润活动",
-    defaultChildId: "sourcing_ledger",
-    children: [sourcingWorkflow],
-  },
-  orderProfitWorkflow,
-  orderProfitCostWorkflow,
-  orderProfitProfitWorkflow,
+  sourcingWorkflow,
   {
     // 个人中心仍是单个页签模块，但侧栏里按分组展开二级面板。
     id: "personal_center",
@@ -651,6 +600,8 @@ export const workspacePageModules: WorkspaceModule[] = [
   collectionPanel,
   productProcessing,
   productProcessingHistory,
+  productProcessingMarketing,
+  productProcessingMarketingHistory,
   productProcessingSourcing,
   temuPublish,
   temuDraftLibrary,
@@ -672,8 +623,6 @@ export const workspacePageModules: WorkspaceModule[] = [
   ...orderProfitModules,
   orderProfitBindingModule,
   orderProfitCostModule,
-  orderProfitFreightModule,
-  orderProfitReservedModule,
   ...orderProfitLegacyModules,
   personalCenter,
 ];

@@ -44,11 +44,17 @@ import type {
   DailySelectionRun,
   DailySelectionRunSummary,
   SelectionScope,
+  SkuRepullFailure,
   SkuRepullState,
   SourceVariantRecord,
   TargetSite,
 } from "../types";
 import "../styles/daily-selection.css";
+
+/** SKU 补齐失败摘要：后端只留最近几条，这里压成一行给用户和 hover 提示用。 */
+function formatRepullFailure(failure: SkuRepullFailure): string {
+  return [failure.code, failure.message].filter(Boolean).join(" ") || "未知错误";
+}
 
 type Direction = {
   id: string;
@@ -362,7 +368,7 @@ type DailySelectionPageProps = {
 };
 
 export function DailySelectionPage({ view = "directions", initialDirectionId, onOpenCollection, onOpenProductProcessingDraft, topbarStatusVisible = true, isActive = true }: DailySelectionPageProps) {
-  // 视图支持内部轮转：主模块默认直接进采集视图，点「模板预设」切到预设页，
+  // 视图支持内部轮转：主模块默认直接进采集视图；预设页（directions）当前无入口，
   // 在预设页点方向卡再回到采集视图，而不再新开独立面板。
   const [internalView, setInternalView] = useState<"directions" | "collection">(view);
   const collectionView = internalView === "collection";
@@ -1368,18 +1374,13 @@ export function DailySelectionPage({ view = "directions", initialDirectionId, on
       )}
       {!collectionView && (
         <>
-      <section className="daily-page-heading">
-        <div>
-          <p className="daily-kicker">DAILY PRODUCT DISCOVERY</p>
-          <h1>每日选品</h1>
-          <p>关键词或参考图驱动商品采集，筛选后确认进入产品处理。</p>
-        </div>
-        {!onOpenCollection && (
+      {!onOpenCollection && (
+        <div className="daily-view-back-row">
           <button type="button" className="back-to-collection-button" onClick={() => setInternalView("collection")}>
             <span aria-hidden="true">←</span> 返回采集
           </button>
-        )}
-      </section>
+        </div>
+      )}
 
       <section className="daily-panel direction-panel">
         <div className="daily-panel-title">
@@ -1503,32 +1504,6 @@ export function DailySelectionPage({ view = "directions", initialDirectionId, on
 
       {collectionView && (
         <div className="daily-collection-workspace">
-          <section className="daily-page-heading">
-            <div>
-              <p className="daily-kicker">DAILY PRODUCT DISCOVERY</p>
-              <h1>每日选品</h1>
-              <p>关键词或参考图驱动商品采集，筛选后确认进入产品处理。</p>
-            </div>
-            {(!onOpenCollection || collectionWorkspaceMode === "shop" || collectionWorkspaceMode === "plugin") && (
-              <div className="daily-page-heading-actions">
-                {!onOpenCollection && (
-                  <button type="button" className="preset-entry-button" onClick={() => setInternalView("directions")}>
-                    <span aria-hidden="true">▦</span> 模板预设
-                  </button>
-                )}
-                {collectionWorkspaceMode === "shop" && (
-                  <button type="button" className="shop-batch-manager-trigger" onClick={() => shopCollectionPanelRef.current?.openBatchManager()}>
-                    <span className="iconfont icon-time-circle" aria-hidden="true"></span> 批次管理 <b>{shopBatchCount}</b>
-                  </button>
-                )}
-                {collectionWorkspaceMode === "plugin" && (
-                  <button type="button" className="shop-batch-manager-trigger" onClick={() => pluginCapturePanelRef.current?.openBatchManager()}>
-                    <span className="iconfont icon-time-circle" aria-hidden="true"></span> 批次管理 <b>{pluginBatchCount}</b>
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
           {!collectionEntered ? (
             <CollectionEntryGate
               onEnter={(mode) => {
@@ -1558,6 +1533,16 @@ export function DailySelectionPage({ view = "directions", initialDirectionId, on
                       : "关键词 / 参考图 · 逐条拉详情"}
                 </small>
               </div>
+              {collectionWorkspaceMode === "shop" && (
+                <button type="button" className="shop-batch-manager-trigger" onClick={() => shopCollectionPanelRef.current?.openBatchManager()}>
+                  <span className="iconfont icon-time-circle" aria-hidden="true"></span> 批次管理 <b>{shopBatchCount}</b>
+                </button>
+              )}
+              {collectionWorkspaceMode === "plugin" && (
+                <button type="button" className="shop-batch-manager-trigger" onClick={() => pluginCapturePanelRef.current?.openBatchManager()}>
+                  <span className="iconfont icon-time-circle" aria-hidden="true"></span> 批次管理 <b>{pluginBatchCount}</b>
+                </button>
+              )}
               <div className="collection-mode-switch" role="group" aria-label="切换采集方式">
                 {([
                   ["daily", "定向"],
@@ -1673,9 +1658,21 @@ export function DailySelectionPage({ view = "directions", initialDirectionId, on
                         <button type="button" className="sku-repull-cancel" disabled={skuRepullBusy} onClick={() => void cancelSkuRepullNow()}>{skuRepullBusy ? <><i className="app-spinner is-sm" aria-hidden="true" />中断</> : "中断"}</button>
                       </>
                     ) : (
-                      <i>
+                      <i
+                        title={
+                          skuRepull.errors?.length
+                            ? skuRepull.errors
+                                .map((item) => `${item.offer_id}：${formatRepullFailure(item)}`)
+                                .join("\n")
+                            : undefined
+                        }
+                      >
                         {skuRepull.status === "completed"
-                          ? `第 ${skuRepull.round} 轮完成（成功 ${skuRepull.succeeded} / 失败 ${skuRepull.failed}）`
+                          ? `第 ${skuRepull.round} 轮完成（成功 ${skuRepull.succeeded} / 失败 ${skuRepull.failed}）${
+                              skuRepull.errors?.length
+                                ? ` · 首个失败：${formatRepullFailure(skuRepull.errors[0])}`
+                                : ""
+                            }`
                           : skuRepull.status === "cancelled"
                             ? `第 ${skuRepull.round} 轮已中断（完成 ${skuRepull.done}/${skuRepull.total}）`
                             : skuRepull.message}

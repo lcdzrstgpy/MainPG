@@ -19,7 +19,7 @@ function apiBaseUrl() {
   return (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 }
 
-/** 拼出带部署前缀的 API 地址：子路径部署（如 /workbench/）时自动带上 base。 */
+/** 给原始 fetch/EventSource 用的完整地址（绕开 httpJson 的场景：上传、SSE、图片直链） */
 export function apiUrl(path: string) {
   return `${apiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 }

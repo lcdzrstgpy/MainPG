@@ -12,6 +12,8 @@ import {
 } from "../components/PublishSkuPanel";
 import type { VariantRow } from "../components/PublishSkuPanel";
 import { DraftImagePicker } from "../components/DraftImagePicker";
+import { useAppConfirm } from "../components/ConfirmDialog";
+import { SizeChartDialog } from "../components/SizeChartDialog";
 import { CheckGlyph } from "../components/CheckGlyph";
 import { TemuPropertyForm } from "../components/TemuPropertyForm";
 import { DEFAULT_SHIPMENT_DAYS, ShipmentDaysPicker } from "../components/ShipmentDaysPicker";
@@ -52,6 +54,7 @@ import {
   saveAttrPicksHistory,
   saveCurrentAttrPicks,
   storageScope,
+  badAttrValuePredicate,
 } from "../data/attrPicksStore";
 import { categorySearchTexts, dedupeCategoryPaths } from "../utils/categoryMatch";
 import { categoryName, categoryPathFromDto } from "../utils/categoryPath";
@@ -61,7 +64,6 @@ import type { ProductTemplate, VariantTemplate } from "../data/localStore";
 import { TEMU_PUBLISH_PREFILL_EVENT, TEMU_PUBLISH_PREFILL_KEY } from "../types";
 import type {
   TemuAttributes,
-  TemuBuildPayloadResult,
   TemuGoodsDraft,
   TemuPublishResult,
   TemuCategory,
@@ -103,7 +105,7 @@ type SpecMismatch = {
  * 类目匹配带重试。
  *
  * 网关的 category.match 偶发 SYSTEM_EXCEPTION（实测过好几次），一次失败就让推荐列表空着，
- * 界面上看起来就像「这条草稿不识别类目」。这里最多试 3 次、退避 800/1600ms，
+ * 界面上看起来就像「这条成品不识别类目」。这里最多试 3 次、退避 800/1600ms，
  * 只有真的连续失败才返回 null（标题匹配那边本来就是「失败不打扰」的语义）。
  */
 async function matchCategoryWithRetry(
@@ -315,7 +317,7 @@ function firstSpecValue(text?: string): string {
 /**
  * 进页面时的初始类目。
  *
- * 有草稿带入且这条草稿存过类目 → 直接用它；从草稿带入但没存过 → 留空，等标题自动匹配。
+ * 有成品带入且这条成品存过类目 → 直接用它；从成品带入但没存过 → 留空，等标题自动匹配。
  * 不能无脑读「最近用过的类目」：那样打开 B 商品会先显示 A 商品的类目，看着就像没识别。
  */
 function initialCategoryPath(): TemuCategory[] {
@@ -646,7 +648,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   const [form, setForm] = useState<PublishForm>(() => {
     const saved = loadJsonLocal<Partial<PublishForm>>(`${FORM_KEY}:${storageScope()}`, {});
     // 这里**不再**把存档里的 1 天 / 7 天拉回 9 天：
-    // 发货时效改成 Temu 后台那四个档位单选（1/2/7/9 + 自定义）之后，1 和 7 是
+    // 发货时效改成 Temu 卖家中心那四个档位单选（1/2/7/9 + 自定义）之后，1 和 7 是
     // 用户可能主动选的合法值，再清洗一遍会把用户刚选的档位每次刷新都改回去。
     // 旧默认值的影响只剩「一进来看到选中了 1 个工作日」，眼就能发现并改。
     const raw = saved.shipmentDays;
@@ -664,9 +666,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   // 按标题自动匹配到的类目候选
   const [titleMatches, setTitleMatches] = useState<TemuCategoryPath[]>([]);
   const [titleMatching, setTitleMatching] = useState(false);
-  // 换草稿时自增：标题没变（同一个商品再点一次）也要重新跑一次匹配
+  // 换成品时自增：标题没变（同一个商品再点一次）也要重新跑一次匹配
   const [matchSeq, setMatchSeq] = useState(0);
-  // 请求代次：换草稿/改标题后旧请求回来不能覆盖新状态
+  // 请求代次：换成品/改标题后旧请求回来不能覆盖新状态
   const matchSeqRef = useRef(0);
   // 用户手动选过类目后，标题再变也不覆盖
   const categoryTouchedRef = useRef(false);
@@ -688,7 +690,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   /** 已经对哪个叶子类目跑过自动填：同一类目只跑一次，用户清空后不会被偷偷填回来。 */
   const autoFilledCatRef = useRef(0);
   /**
-   * 草稿库估好的属性：先存着，等类目属性表加载完再铺。
+   * 成品库估好的属性：先存着，等类目属性表加载完再铺。
    * 不能直接 setAttrPicks —— 紧接着的 applyCategory 会 setAttrPicks({}) 把它清掉。
    */
   const carriedAttrPicksRef = useRef<{
@@ -698,9 +700,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   } | null>(null);
   /** 铺进来的属性里哪些是「猜的」：表单上标「估」，让人先核对这几项 */
   const [guessedPids, setGuessedPids] = useState<number[]>([]);
-  /** 从草稿库带进来的估填项数（提示「这些是按类目估的」） */
+  /** 从成品库带进来的估填项数（提示「这些是按类目估的」） */
   const [carriedAttrCount, setCarriedAttrCount] = useState(0);
-  /** 草稿属性里「Temu 那边已经查不到」的那些名字：清空了，必须让用户知道要重选 */
+  /** 成品属性里「Temu 那边已经查不到」的那些名字：清空了，必须让用户知道要重选 */
   const [staleAttrNames, setStaleAttrNames] = useState<string[]>([]);
   const [autoFill, setAutoFill] = useState<{ hits: AutoFillHit[]; ambiguous: string[] }>({
     hits: [],
@@ -721,6 +723,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     has: boolean | null;
     info: TemuSizeChartInfo | null;
   }>({ loading: false, has: null, info: null });
+  /** 尺码表模板库弹窗（选模板/建模板） */
+  const [sizeChartLibOpen, setSizeChartLibOpen] = useState(false);
   /**
    * 是不是「服饰 / 量体」类目 —— 用「这个类目必须有尺码表」当判据。
    *
@@ -771,8 +775,6 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     null | { kind: "product" | "variant"; mode: "save" | "load" }
   >(null);
 
-  const [result, setResult] = useState<TemuBuildPayloadResult | null>(null);
-  const [copied, setCopied] = useState(false);
   /** 成功回执 JSON 的复制反馈 */
   const [receiptCopied, setReceiptCopied] = useState(false);
   const [publishResult, setPublishResult] = useState<TemuPublishResult | null>(null);
@@ -797,16 +799,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     declaredPrice?: string;
   } | null>(null);
 
-  // compose 阶段产生的提醒（如建议售价单位可疑），build 后并到 warnings 里展示
-  const composeWarnings = useRef<string[]>([]);
   const specCache = useRef(new Map<string, TemuSpecCreated>());
   const imageCache = useRef(new Map<string, string>());
   // 详情图统一宽度后的尺寸（key 同 imageCache）
   const detailSizeCache = useRef(new Map<string, { width: number; height: number }>());
   const prefillRef = useRef<TemuPublishPrefill | null>(null);
-  // 当前表单来自哪条草稿：选完类目回写给草稿库，下次不用重选
+  // 当前表单来自哪条成品：选完类目回写给成品库，下次不用重选
   const prefillDraftId = useRef("");
-  /** 最近一次带入的草稿：切店铺重取规格表后要按它重新对一次父规格 */
+  /** 最近一次带入的成品：切店铺重取规格表后要按它重新对一次父规格 */
   const lastPrefillRef = useRef<TemuPublishPrefill | null>(null);
 
   const warehouses = useMemo(
@@ -821,7 +821,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
 
   /**
    * 已选的尺码表模板 ID（逗号/空格分隔的字符串 ↔ 数组）。
-   * 店里已经有表的时候，让用户点一下直接填，别去 Temu 后台抄 ID。
+   * 店里已经有表的时候，让用户点一下直接填，别去 Temu 卖家中心抄 ID。
    */
   const selectedSizeTemplateIds = form.sizeTemplates
     .split(/[,，\s]+/)
@@ -871,8 +871,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   /**
    * 用户有没有自己动过属性下拉。
    *
-   * 只有动过才写「同类目历史」：自动填和草稿库估好的值都是程序铺的，
-   * 写进历史等于教它「以后都这么填」—— 一条没改过的草稿就会把整个类目
+   * 只有动过才写「同类目历史」：自动填和成品库估好的值都是程序铺的，
+   * 写进历史等于教它「以后都这么填」—— 一条没改过的成品就会把整个类目
    * 的复用值污染成猜出来的第一个选项，甚至清空后历史跟着变空。
    */
   const picksTouchedRef = useRef(false);
@@ -900,9 +900,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   };
 
   /**
-   * 刷新页面 / HMR 后类目是从本机存档恢复出来的（最近用过的类目、或草稿带入），
+   * 刷新页面 / HMR 后类目是从本机存档恢复出来的（最近用过的类目、或成品带入），
    * 但属性表还没拉过 —— 不补拉的话属性区一片空，连恢复出来的选择都没处显示。
-   * 只跑一次；拉回来顺手按该类目的预设值检查变种行（带入的草稿可能是别的类目存的）。
+   * 只跑一次；拉回来顺手按该类目的预设值检查变种行（带入的成品可能是别的类目存的）。
    */
   const restoredAttrsLoadedRef = useRef(false);
   useEffect(() => {
@@ -937,6 +937,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     const result = autoFillAttributePicks({
       attributes,
       picks: basePicks,
+      badValue: badAttrValuePredicate(storageSuffix),
       texts: autoFillSourceTexts({
         title: form.title,
         titleEn: form.titleEn,
@@ -956,7 +957,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     const leafCatId = Number(categoryPath[categoryPath.length - 1]?.catId ?? 0);
     if (!attributes || !leafCatId) return;
     if (autoFilledCatRef.current === leafCatId) return;
-    // 草稿库带进来的估填值先铺上（只铺空位，用户已填的不动），再补剩下没估到的
+    // 成品库带进来的估填值先铺上（只铺空位，用户已填的不动），再补剩下没估到的
     const carried = carriedAttrPicksRef.current;
     carriedAttrPicksRef.current = null;
     let base = attrPicksRef.current;
@@ -1008,7 +1009,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       return next;
     });
     setAutoFill({ hits: [], ambiguous: [] });
-    // 「草稿库估了 N 项」这条也没意义了：值已经撤掉
+    // 「成品库估了 N 项」这条也没意义了：值已经撤掉
     setCarriedAttrCount(0);
     setStaleAttrNames([]);
     setGuessedPids([]);
@@ -1016,14 +1017,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
 
   useEffect(() => {
     let alive = true;
-    // 草稿库「用于发布」带入：一次性读取后立即删除，避免下次进入重复覆盖。
+    // 成品库「用于发布」带入：一次性读取后立即删除，避免下次进入重复覆盖。
     try {
       const raw = window.sessionStorage.getItem(TEMU_PUBLISH_PREFILL_KEY);
       if (raw) {
         window.sessionStorage.removeItem(TEMU_PUBLISH_PREFILL_KEY);
         const prefill = JSON.parse(raw) as TemuPublishPrefill;
         prefillRef.current = prefill;
-        // 草稿存过类目：先标成「已选」，否则接口回来前标题匹配可能抢先覆盖它
+        // 成品存过类目：先标成「已选」，否则接口回来前标题匹配可能抢先覆盖它
         if (prefill.categoryPath?.length) categoryTouchedRef.current = true;
         applyPrefillMeta(prefill);
         setForm((current) => ({ ...current, ...prefillToForm(current, prefill) }));
@@ -1057,8 +1058,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         } else {
           missed.push("店铺凭证");
           // 店铺凭证没取到（后端刚重启/网络抖动）时 status 停在 null，而标题自动匹配
-          // 被 status.configured.ready 门控 —— 没有这层重试，草稿库点「编辑」带入的
-          // 没记忆过类目的草稿就永远不触发属性加载，界面看着是「点了没反应」还不报错。
+          // 被 status.configured.ready 门控 —— 没有这层重试，成品库点「编辑」带入的
+          // 没记忆过类目的成品就永远不触发属性加载，界面看着是「点了没反应」还不报错。
           // 静默重试三次（2s/5s/10s），取到为止；仍失败就维持「点刷新重试」的原语义。
           void (async () => {
             for (const delay of [2000, 5000, 10000]) {
@@ -1113,20 +1114,20 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         }));
         // 预填数据必须在 updater 外面取出并清空：
         // updater 在 StrictMode 下会被调用两次，把「读 ref + 置空」写在里面，
-        // 第二次就拿到 null，草稿的尺码/价格全部落不到变种行上。
+        // 第二次就拿到 null，成品的尺码/价格全部落不到变种行上。
         const prefill = prefillRef.current;
         prefillRef.current = null;
-        // 草稿只有颜色时别默认占着「尺码」父规格（否则每行都判缺尺码）
+        // 成品只有颜色时别默认占着「尺码」父规格（否则每行都判缺尺码）
         if (prefill) alignSpecParents(prefill);
         const seedRows = prefill ? buildRowsFromPrefill(prefill, whId) : null;
         setRows((current) => {
-          // 带草稿进来：整表按这条草稿重建，别把上一条的颜色/价格/尺寸留在后面几行。
-          // 一条草稿往往有多个 SKU（一个颜色一条），全部铺出来，不用用户再点生成。
+          // 带成品进来：整表按这条成品重建，别把上一条的颜色/价格/尺寸留在后面几行。
+          // 一条成品往往有多个 SKU（一个颜色一条），全部铺出来，不用用户再点生成。
           if (seedRows && seedRows.length) return seedRows;
           if (current.length) return current;
           return [createVariantRow(whId, "", "", EMPTY_BATCH, 0)];
         });
-        // 这条草稿上次选过类目：直接套回去，省得每次重选
+        // 这条成品上次选过类目：直接套回去，省得每次重选
         if (prefill?.categoryPath?.length) {
           void applyCategory(prefill.categoryPath);
         }
@@ -1147,11 +1148,11 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   function applyPrefillMeta(prefill: TemuPublishPrefill) {
     prefillDraftId.current = prefill.draftId || "";
     lastPrefillRef.current = prefill;
-    // 草稿自带颜色/尺码 → 说明这条是多规格商品，直接按多规格发。
-    // 不然「默认单 SKU」会把草稿里的颜色吞掉（用户看到填了，发出去却没有），
+    // 成品自带颜色/尺码 → 说明这条是多规格商品，直接按多规格发。
+    // 不然「默认单 SKU」会把成品里的颜色吞掉（用户看到填了，发出去却没有），
     // 那才是真正的卡点。占位值「默认」不算（那是单 SKU 的占位符）。
     if (hasRealSpecValue(prefill)) setVariantsOn(true);
-    // 草稿库按类目估好的属性：留给自动填那一步铺（那时才对得上当前类目）
+    // 成品库按类目估好的属性：留给自动填那一步铺（那时才对得上当前类目）
     carriedAttrPicksRef.current =
       prefill.attrPicks && Object.keys(prefill.attrPicks).length
         ? {
@@ -1176,7 +1177,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     });
   }
 
-  /** 草稿里的规格值是不是「真的规格」（排除单 SKU 占位符「默认」）。 */
+  /** 成品里的规格值是不是「真的规格」（排除单 SKU 占位符「默认」）。 */
   function hasRealSpecValue(prefill: TemuPublishPrefill): boolean {
     return [prefill.specValue1, prefill.specValue2].some((raw) => {
       const text = String(raw ?? "").trim();
@@ -1184,12 +1185,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     });
   }
 
-  /** 草稿值铺到表单（不动变种行）。 */
+  /** 成品值铺到表单（不动变种行）。 */
   function prefillToForm(current: PublishForm, prefill: TemuPublishPrefill): Partial<PublishForm> {
     return {
       title: prefill.title || current.title,
       // Temu 的变种属性值一/值二
-      // 草稿里的「变种属性值一/二」= 颜色列表 / 尺码列表
+      // 成品里的「变种属性值一/二」= 颜色列表 / 尺码列表
       // 有全量取值就用全量（11 个颜色都要铺出来），否则退回单个值
       colorsText:
         (prefill.specValues1?.length ? prefill.specValues1.join(",") : prefill.specValue1) ||
@@ -1204,7 +1205,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   }
 
   /**
-   * 一个变种某个字段的值：**人手设的变种覆盖** > 草稿自带 > 整条值。
+   * 一个变种某个字段的值：**人手设的变种覆盖** > 成品自带 > 整条值。
    * 和批量组装（batchPublish.skuFields）同一个取值函数，别写第二份。
    */
   function skuFieldOf(
@@ -1217,7 +1218,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     return resolveSkuField(prefill.skuFields?.[skuKeyOf(colorName, sizeName)], field, base);
   }
 
-  /** 草稿值铺到某一变种行：kg→g，价格/库存/尺寸直接搬。 */
+  /** 成品值铺到某一变种行：kg→g，价格/库存/尺寸直接搬。 */
   function prefillToRow(row: VariantRow, prefill: TemuPublishPrefill): VariantRow {
     const weightKg = Number(prefill.weightKg);
     return {
@@ -1237,9 +1238,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   }
 
   /**
-   * 草稿 → 变种行：一个 SKU 一行。
+   * 成品 → 变种行：一个 SKU 一行。
    *
-   * AI 处理采到的草稿 `source_variant_records` 本来就是「一个颜色一条」，
+   * AI 处理采到的成品 `source_variant_records` 本来就是「一个颜色一条」，
    * 价格、库存、图都各不相同。以前只读第一条，进发布页只剩一行，剩下 10 个颜色
    * 要用户手填 —— 数据明明都在，没理由让人再录一遍。
    */
@@ -1249,7 +1250,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     );
     if (variants.length <= 1) {
       const row = prefillToRow(createVariantRow(whId, "", "", EMPTY_BATCH, 0), prefill);
-      // 单 SKU 也可能被「按变种改」覆盖过（key 就是草稿里那个规格值）
+      // 单 SKU 也可能被「按变种改」覆盖过（key 就是成品里那个规格值）
       return [
         {
           ...row,
@@ -1281,7 +1282,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         ...merged,
         colorName: color,
         sizeName: size,
-        // 每个字段都按「人手设的变种覆盖 > 草稿自带 > 整条值」取（同 batchPublish）；
+        // 每个字段都按「人手设的变种覆盖 > 成品自带 > 整条值」取（同 batchPublish）；
         // 库存 0 是合法值（先建品后补货），不能用 || 兜掉
         extCode: skuFieldOf(prefill, color, size, "sku", variant.sku || merged.extCode) || merged.extCode,
         supplierPrice:
@@ -1311,11 +1312,11 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   }
 
   /**
-   * 父规格按草稿**实际带的维度**来选。
+   * 父规格按成品**实际带的维度**来选。
    *
-   * `pickSpecPair` 无条件给出「颜色 + 尺码」，可草稿经常只有颜色（单维商品）。
+   * `pickSpecPair` 无条件给出「颜色 + 尺码」，可成品经常只有颜色（单维商品）。
    * 尺码槽位空着也照样算「缺尺码」：每个变种行都被判没填全，顶部一直「还差 1 项」，
-   * 用户只能自己去把「变种属性二」改成「不选」—— 明明草稿里就没有尺码这回事。
+   * 用户只能自己去把「变种属性二」改成「不选」—— 明明成品里就没有尺码这回事。
    */
   function alignSpecParents(prefill: TemuPublishPrefill) {
     const hasColors = (prefill.specValues1?.length ?? 0) > 0 || !!prefill.specValue1?.trim();
@@ -1324,9 +1325,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     if (!hasSizes) setSizeParentId(0);
   }
 
-  /** 把草稿库带入的数据直接铺到表单（用于「页签已打开」的情况）。 */
+  /** 把成品库带入的数据直接铺到表单（用于「页签已打开」的情况）。 */
   const applyPrefillNow = (prefill: TemuPublishPrefill) => {
-    // 同一条草稿再点一次（改了价格回来）→ 保留手改；换了一条 → 整表重建
+    // 同一条成品再点一次（改了价格回来）→ 保留手改；换了一条 → 整表重建
     const sameDraft = !!prefill.draftId && prefill.draftId === prefillDraftId.current;
     applyPrefillMeta(prefill);
     alignSpecParents(prefill);
@@ -1337,12 +1338,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         return current;
       }
       if (sameDraft) return [prefillToRow(current[0], prefill), ...current.slice(1)];
-      // 换了一条草稿：按这条草稿的全部变体重建整表
+      // 换了一条成品：按这条成品的全部变体重建整表
       return buildRowsFromPrefill(prefill, current[0].warehouseId);
     });
     // 同样不能写在 updater 里（StrictMode 会跑两次）
     prefillRef.current = prefill;
-    // 换了草稿：上一条的推荐列表一律先清空（不管这条草稿存没存过类目），
+    // 换了成品：上一条的推荐列表一律先清空（不管这条成品存没存过类目），
     // 再按新标题重新匹配。存过类目的不覆盖，只把推荐换成这条商品的。
     setTitleMatches([]);
     setMatchSeq((value) => value + 1);
@@ -1359,7 +1360,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   };
 
   // 发布页已经打开时 openModule 只会切页签、不会重新挂载，
-  // 所以草稿库还要走事件通道把数据推进来，否则「用于发布」点了没反应。
+  // 所以成品库还要走事件通道把数据推进来，否则「用于发布」点了没反应。
   useEffect(() => {
     const onPrefill = (event: Event) => {
       const detail = (event as CustomEvent<TemuPublishPrefill>).detail;
@@ -1435,7 +1436,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
    * 换类目会清空已填的类目属性（不同类目的属性集不一样，留着会被判不合法），
    * 所以换之前问一句。同一叶子重套、自动推荐、产品模板套用都不问。
    */
-  const confirmCategorySwitch = (nextLeaf?: TemuCategory): boolean => {
+  const confirmCategorySwitch = async (nextLeaf?: TemuCategory): Promise<boolean> => {
     const currentLeaf = categoryPath[categoryPath.length - 1];
     if (!nextLeaf?.isLeaf) return true;
     if (!currentLeaf?.isLeaf) return true;
@@ -1444,10 +1445,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       (pick) => pick && (pick.vid > 0 || pick.text.trim()),
     ).length;
     if (!filled) return true;
-    return window.confirm(
-      `换成「${categoryName(nextLeaf)}」？\n` +
+    return appConfirm({
+      title: "换类目？",
+      message:
+        `换成「${categoryName(nextLeaf)}」？\n` +
         `已经填好的 ${filled} 个类目属性会被清空 —— 不同类目要求的属性不一样。`,
-    );
+      confirmText: "换类目",
+    });
   };
 
   const chooseCategory = (item: TemuCategory) =>
@@ -1456,7 +1460,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       // 「自动按标题匹配类目」会把用户选的类目静默换掉、连属性一起清空
       // （categoryTouchedRef 只拦自动推荐，不拦手动选择）。
       categoryTouchedRef.current = true;
-      if (!confirmCategorySwitch(item)) return;
+      if (!(await confirmCategorySwitch(item))) return;
       const next = [...categoryPath, item];
       setCategoryPath(next);
       if (item.isLeaf) {
@@ -1494,13 +1498,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     });
 
   /** 直接套用一条完整类目路径（预设、最近使用都走这里）。 */
-  const applyCategory = (
+  const applyCategory = async (
     path: TemuCategory[],
     options?: { auto?: boolean; skipConfirm?: boolean },
   ) => {
     // 换到别的叶子类目会清空已填属性：先问一句（自动推荐 / 套产品模板不问）
-    if (!options?.auto && !options?.skipConfirm && !confirmCategorySwitch(path[path.length - 1])) {
-      return Promise.resolve();
+    if (!options?.auto && !options?.skipConfirm && !(await confirmCategorySwitch(path[path.length - 1]))) {
+      return;
     }
     return run("category", async () => {
       // 自动推荐不算「用户选过」：标题一改还能继续跟着改
@@ -1527,7 +1531,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       }
       setCategoryOptions([]);
       saveJsonLocal(recentCategoryKey, path);
-      // 回写给来源草稿：草稿库那行会显示类目路径，下次带入也直接选中
+      // 回写给来源成品：成品库那行会显示类目路径，下次带入也直接选中
       if (prefillDraftId.current) {
         localStore.rememberDraftCategory(prefillDraftId.current, path);
       }
@@ -1595,8 +1599,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
    * 标题停下 1.2 秒后，用 categorySearchTexts 给出的查询词（逗号前 + 去掉 `for …` 的
    * 主体段）查一次，合并去重后取前 8 条当推荐。
    *
-   * 推荐列表**每次换草稿/改标题都重新算**（哪怕这条草稿已经记住过类目），否则打开
-   * 另一个商品还挂着上一条的推荐；只有「用户没手动选过、草稿也没记住过类目」时，
+   * 推荐列表**每次换成品/改标题都重新算**（哪怕这条成品已经记住过类目），否则打开
+   * 另一个商品还挂着上一条的推荐；只有「用户没手动选过、成品也没记住过类目」时，
    * 才自动套用第一个叶子路径，其余情况只给推荐，点一下自己切。
    */
   useEffect(() => {
@@ -1605,7 +1609,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     const timer = setTimeout(() => {
       const queries = categorySearchTexts(title);
       if (!queries.length) return;
-      // 这一轮匹配的代次：回来时如果已经不是最新的（换草稿/又改了标题）就整份丢掉，
+      // 这一轮匹配的代次：回来时如果已经不是最新的（换成品/又改了标题）就整份丢掉，
       // 否则上一条商品的结果会把当前商品的类目改掉。
       const seq = (matchSeqRef.current += 1);
       setTitleMatching(true);
@@ -1746,7 +1750,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       if (!categoryQuery.trim()) throw new Error("请输入类目关键词");
       const response = await matchCategoryWithRetry(categoryQuery.trim());
       if (!response) {
-        throw new Error("类目匹配服务暂时不可用（已重试 3 次），稍后再试，或直接用「分类浏览」逐级选");
+        throw new Error("类目匹配服务暂不可用（已重试 3 次），请稍后重试，或使用「分类浏览」逐级选择");
       }
       setMatchPaths(response.categoryPathDTOS ?? []);
     });
@@ -1793,7 +1797,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       const pair = pickSpecPair(specItems);
       setColorParentId(pair.color);
       setSizeParentId(pair.size);
-      // 切店铺会重取规格表：还按当前草稿的维度对一次，别把「尺码」又占回去
+      // 切店铺会重取规格表：还按当前成品的维度对一次，别把「尺码」又占回去
       if (lastPrefillRef.current) alignSpecParents(lastPrefillRef.current);
     }
     // 旧店的值一律丢掉，换成新店的默认值（没有就让用户自己选，别带着旧 id 发出去）
@@ -1811,7 +1815,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     run("settings", async () => {
       const token = accessToken.trim();
       if (!token) {
-        throw new Error("请先粘贴店铺 access_token（Temu 后台：系统管理 → 授权管理 → 获取授权）");
+        throw new Error("请先粘贴店铺 access_token（Temu 卖家中心：系统管理 → 授权管理 → 获取授权）");
       }
       const saved = await temuPublishApi.addShop(token);
       setStatus(saved);
@@ -1856,7 +1860,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   const deleteShop = (shop: TemuShop) =>
     run("shop", async () => {
       const label = shop.mall_name || shop.id;
-      if (!window.confirm(`删除店铺「${label}」？\n删掉之后要重新贴 token 才能再用这一家。`)) return;
+      const confirmed = await appConfirm({
+        title: "删除店铺？",
+        message: `删除店铺「${label}」？\n删掉之后要重新贴 token 才能再用这一家。`,
+        confirmText: "删除",
+        danger: true,
+      });
+      if (!confirmed) return;
       const next = await temuPublishApi.removeShop(shop.id);
       setStatus(next);
       if (!next.configured.ready) {
@@ -1869,9 +1879,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
   /** 解绑当前账号的店铺：只删自己那份凭证。 */
   const clearShop = () =>
     run("clear-shop", async () => {
-      const confirmed = window.confirm(
-        "停用当前店铺：发布时会提示还没绑定。\n这家店会留在「已保存的店铺」列表里，想再用点一下「切换到这家」即可，不用重新贴 token。确认停用？",
-      );
+      const confirmed = await appConfirm({
+        title: "停用当前店铺？",
+        message:
+          "停用当前店铺：发布时会提示还没绑定。\n" +
+          "该店铺将保留在「已保存的店铺」列表中；如需再次使用，点击「切换到这家」即可，无需重新填写授权。",
+        confirmText: "停用",
+        danger: true,
+      });
       if (!confirmed) return;
       const next = await temuPublishApi.clearSettings();
       setStatus(next);
@@ -2172,7 +2187,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     parentSpec: TemuParentSpec | null,
     specName: string,
   ): Promise<TemuSkuSpec> => {
-    if (!parentSpec) throw new Error("Temu 父规格列表为空，无法创建规格");
+    if (!parentSpec) throw new Error("平台未返回可用的规格定义，暂时无法创建规格");
     const name = specName.trim();
     if (!name) throw new Error("规格名称不能为空");
 
@@ -2181,7 +2196,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     if (cached) return cached;
 
     const options = saleValueIndex.get(parentSpec.parentSpecId) ?? [];
-    // 草稿带来的是「安卓通用款-黑色」「迷雾蓝」这种描述，先自动对齐到预设值
+    // 成品带来的是「安卓通用款-黑色」「迷雾蓝」这种描述，先自动对齐到预设值
     const matchedName = matchPresetValue(name, options.map((item) => item.name));
     const preset = matchedName ? options.find((item) => item.name === matchedName) : undefined;
     if (preset) {
@@ -2199,8 +2214,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       const specId = Number(created.specId ?? 0);
       if (!specId) {
         throw new Error(
-          `${parentSpec.parentSpecName}「${name}」建成自定义规格失败（Temu 没返回 spec_id），重试一次；` +
-            "仍失败就去 Temu 后台确认这个类目还能不能加自定义规格",
+          `${parentSpec.parentSpecName}「${name}」创建自定义规格失败（平台未返回规格 ID），请重试一次；` +
+            "仍失败就去 Temu 卖家中心确认这个类目还能不能加自定义规格",
         );
       }
       const resolved: TemuSkuSpec = {
@@ -2238,15 +2253,15 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     } catch (cause) {
       const brief = text.length > 120 ? `${text.slice(0, 120)}…` : text;
       const reason = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`${label}读不到：${brief}（${reason}）。请换一张${label}再试。`);
+      throw new Error(`${label}读取失败：${brief}（${reason}）。请更换${label}后重试。`);
     }
   };
 
   /**
    * 本地媒体路径/外链统一上传到 Temu 图床；已是 Temu 地址则复用。
    *
-   * `shape` 给定时先按比例裁一遍再上传 —— **草稿库带入的图也走这条路径**，
-   * 以前它不裁，只有「手动上传」才裁，于是从草稿带入的图在服饰类目下
+   * `shape` 给定时先按比例裁一遍再上传 —— **成品库带入的图也走这条路径**，
+   * 以前它不裁，只有「手动上传」才裁，于是从成品带入的图在服饰类目下
    * （要 3:4）和普通类目下（要 1:1）都可能比例不对而被拒。
    *
    * 缓存 key 必须带上比例：同一张原图先按 1:1 传过、改类目后又按 3:4 传，
@@ -2273,7 +2288,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       // 公网外链（如 COS）交给后端代下载，避免浏览器跨域 —— 像素拿不到，裁不了
       uploaded = await temuPublishApi.uploadImageUrl(text, cateId);
     } else {
-      // 本地草稿图 / 素材图
+      // 本地成品图 / 素材图
       const blob = await readLocalImage(text, "图片");
       uploaded = await temuPublishApi.uploadImage(await shapeIt(await blobToDataUrl(blob)), cateId);
     }
@@ -2353,12 +2368,11 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       return resolved;
     });
 
-  /** 组装发布草稿（校验 + 图片上传 + 创建规格）。build / 校验 / 发布共用同一份。 */
+  /** 组装发布成品（校验 + 图片上传 + 创建规格）。build / 校验 / 发布共用同一份。 */
   const composeDraft = async (): Promise<TemuGoodsDraft> => {
     const warnings: string[] = [];
-    composeWarnings.current = warnings;
     if (!status?.configured.ready) {
-      throw new Error("请先在「店铺凭证」里配置 client、token 与店铺 access_token");
+      throw new Error("请先在「店铺凭证」中完成店铺授权（access_token）配置");
     }
     const leaf = categoryPath[categoryPath.length - 1];
     if (!leaf?.isLeaf) throw new Error("请选择到叶子类目");
@@ -2368,13 +2382,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       throw new Error(`产品标题超过 ${TITLE_MAX_CHARS} 字符（Temu 上限，当前 ${form.title.trim().length}）`);
     }
     const carouselSource = splitLines(form.carousel);
-    // Temu 硬性要求至少 3 张（网关实测回「轮播图最少 3 张」），界面上也是这么写的。
+    // 平台强制要求至少 3 张（网关实测回「轮播图最少 3 张」），界面上也是这么写的。
     // 以前只拦空，1~2 张能一路传到网关才被拒 —— 白等一轮图片上传。
     if (carouselSource.length < 3) {
-      throw new Error(`轮播图至少 3 张（当前 ${carouselSource.length} 张）：Temu 硬性要求`);
+      throw new Error(`轮播图至少 3 张（当前 ${carouselSource.length} 张）：平台强制要求`);
     }
     if (carouselSource.length > 10) throw new Error("轮播图最多 10 张");
-    // 草稿带入 / 手填 URL 也要守上限（上传路径已经挡过，这里兜底）
+    // 成品带入 / 手填 URL 也要守上限（上传路径已经挡过，这里兜底）
     const outerSource = splitLines(form.outerImages);
     if (outerSource.length > 6) throw new Error("外包装图片最多 6 张");
     const detailSource = splitLines(form.detailImages);
@@ -2387,7 +2401,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     // 直接甩一句「发货时效必须大于 0」用户看不出是哪里没填
     const shipmentDays = form.shipmentDays.trim();
     if (!/^\d+$/.test(shipmentDays) || Number(shipmentDays) <= 0) {
-      throw new Error("请选择「承诺发货时效」；选了自定义就填一个大于 0 的天数（如 12）");
+      throw new Error("请选择「承诺发货时效」；选择自定义时，请填写大于 0 的天数（如 12）");
     }
     // 产品货号会拼进 SKC / SKU 货号，含中文或符号 Temu 直接拒
     const productCode = cleanExtCode(form.productCode);
@@ -2409,10 +2423,10 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       if (missing.length) throw new Error(`缺少必填属性：${missing.join("、")}`);
     }
 
-    // 本地草稿图/外链图在生成前统一上传到 Temu 图床；已上传过的复用缓存。
+    // 本地成品图/外链图在生成前统一上传到 Temu 图床；已上传过的复用缓存。
     //
-    // ⚠️ 主图比例按类目定（服饰 3:4、其它 1:1）：草稿库带入的图也走这条路径，
-    // 不在这里裁的话就只有「手动上传」的图是对的，草稿带入的全靠原图碰运气。
+    // ⚠️ 主图比例按类目定（服饰 3:4、其它 1:1）：成品库带入的图也走这条路径，
+    // 不在这里裁的话就只有「手动上传」的图是对的，成品带入的全靠原图碰运气。
     const apparel = sizeChart.info?.required === true;
     const carouselShape = apparel ? APPAREL_CAROUSEL_SHAPE : SQUARE_SHAPE;
     // 提交前的传图进度：轮播 + 外包装 + 详情全算进来，传完（或失败）立刻清空
@@ -2435,13 +2449,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     }
     // 服饰类目的素材图单独校验「1:1、宽>=800」，而轮播图是 3:4 竖图 ——
     // 留空回退到轮播首图会被 Temu 拒（实测报「素材图[...]校验失败，应符合 1:1，宽>=800」）。
-    // 上传轮播时已经自动另裁一张方图填进 material，走到这里还空着说明是草稿带入的竖图，
+    // 上传轮播时已经自动另裁一张方图填进 material，走到这里还空着说明是成品带入的竖图，
     // 只能让用户补一张，别默默回退去撞必然失败的校验。
     const materialSource = form.material.trim();
     if (apparel && !materialSource) {
       throw new Error(
         "服饰类目的产品素材图要单独填一张 1:1（宽 ≥800px）的方图：" +
-          "轮播图是 3:4 竖图，直接当素材图会被 Temu 拒。请上传一张或在「产品素材图」里填地址。",
+          "当前轮播图为 3:4 竖图，不能直接作为素材图（将被平台驳回）。请上传素材图，或在「产品素材图」中填写地址。",
       );
     }
     const material = materialSource
@@ -2478,7 +2492,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       });
 
     if (!rows.length) throw new Error("至少需要一个变种");
-    if (rows.length > 20) throw new Error("Temu 多变种上限 20 个");
+    if (rows.length > 20) throw new Error("平台限制：变种数量上限为 20 个");
     const colorParent = parentSpecs.find((item) => item.parentSpecId === colorParentId) ?? null;
     const sizeParent = parentSpecs.find((item) => item.parentSpecId === sizeParentId) ?? null;
 
@@ -2490,7 +2504,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
      */
     const usedSkuCodes = new Set<string>();
 
-    /** 一行变种 → 一个 SKU 草稿。带不带规格由调用方给，字段映射只写这一份。 */
+    /** 一行变种 → 一个 SKU 成品。带不带规格由调用方给，字段映射只写这一份。 */
     const buildSku = (
       row: VariantRow,
       at: string,
@@ -2502,7 +2516,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       if (suggested > 0 && price > 0 && suggested * 20 < price) {
         warnings.push(
           `${at}建议售价 ${row.suggestedPrice} 元远小于申报价 ${row.supplierPrice} 元：` +
-            "确认一下是不是少填了一位（两个都是元，不用换算）。",
+            "请确认是否少填一位数字（两项单位均为元，无需换算）。",
         );
       }
       const rawSkuCode = row.extCode.trim();
@@ -2594,7 +2608,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       if (rows.length > 1) {
         warnings.push(
           `该类目没有销售属性（不能建颜色/尺码变种）：只提交第 1 行，后面 ${rows.length - 1} 行已忽略。`
-            + " 规格会由后端自动补「款式：默认」占位。",
+            + " 系统将自动补充「款式：默认」规格。",
         );
       }
       const row = rows[0];
@@ -2652,7 +2666,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           main_specs: [colorSpec],
           skus,
         });
-        if (colorIndex > 20) throw new Error("Temu 一次最多 20 个颜色（SKC）");
+        if (colorIndex > 20) throw new Error("平台限制：单个商品最多 20 个颜色");
       }
     }
 
@@ -2678,8 +2692,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       outer_goods_url: form.externalUrl.trim(),
       properties,
       skcs,
-      // 带上来源草稿 id：发布成功后这条草稿会从草稿库移除（避免重复上架），
-      // 同时发布历史里能看出这条是从哪条草稿来的
+      // 带上来源成品 id：发布成功后这条成品会从成品库移除（避免重复上架），
+      // 同时发布历史里能看出这条是从哪条成品来的
       draft_id: prefillDraftId.current || "",
       site_ids: [SITE_ID],
       // 类目明确不需要尺码表（sizeChart.has === false）时不要带旧的模板 id：
@@ -2692,15 +2706,6 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       validate_catalog: true,
     };
   };
-
-  const buildPayload = () =>
-    run("build", async () => {
-      const draft = await composeDraft();
-      const built = await temuPublishApi.buildPayload(draft);
-      const extra = composeWarnings.current;
-      setResult({ ...built, warnings: [...built.warnings, ...extra] });
-      setCopied(false);
-    });
 
   /** 发布前校验：问网关这个叶子类目还缺哪些必填属性，不会提交商品。 */
   const checkMandatory = () =>
@@ -2726,6 +2731,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
    * 原生框样式也跟工作台不搭。这里换成应用内弹窗，顺便把「要提交什么」列清楚。
    * kind=duplicate 是后端说「24 小时内提交过同一条」时的二次确认。
    */
+  /** 换类目 / 删店铺这些确认也走应用内弹窗（原生框在 WebView 里可能被禁用） */
+  const [confirmNode, appConfirm] = useAppConfirm();
   const [publishConfirm, setPublishConfirm] = useState<
     null | {
       kind: "submit" | "duplicate";
@@ -2818,14 +2825,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           const todo = diff ? diff.staleChoices.length + diff.addedRequired.length : 0;
           if (detail && todo > 0) {
             throw new Error(
-              `Temu 后台改过这个类目的属性定义：${detail}。`
+              `Temu 卖家中心改过这个类目的属性定义：${detail}。`
                 + "请在下方「类目属性」里把这几项重新选好再提交。",
             );
           }
           if (detail) {
             // 只有 vid 重建、选值文字没变 → 已经自动沿用，不用用户动手
             throw new Error(
-              `Temu 后台改过这个类目的属性定义：${detail}。原来的选择已经自动沿用，直接再点一次提交即可。`,
+              `Temu 卖家中心已变更该类目的属性定义：${detail}。原有选择已自动沿用，请再次提交。`,
             );
           }
           // 重拉后没差异：说明属性表本身没变，问题在别处。
@@ -2835,13 +2842,13 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           // 逐个单发全都能复现，所以清缓存、重选属性怎么弄都没用。
           // 后端现在补的是真实规格（颜色 + 该类目合法的值），正常不会再撞这个错。
           throw new Error(
-            "已清掉本地的类目/属性缓存，但重新加载后属性定义没有变化 —— 跟属性表新旧无关。"
+            "已刷新本地类目与属性数据；重新加载后属性定义未发生变化——与属性表版本无关。"
               + "这个类目如果本来就没有销售属性（桌布、桌旗、餐垫、化妆包这类），"
               + "问题多半在自动补的那条规格上：把类目 id 发给开发排查，"
               + "或者先在变种区手动选一个规格值再提交。",
           );
         }
-        // 失败也要留痕：草稿库/发布页的「发布失败」列表靠这条重试
+        // 失败也要留痕：成品库/发布页的「发布失败」列表靠这条重试
         const parsed = parsePublishError(cause);
         localStore.addFailure({
           id: `${Date.now()}`,
@@ -2857,7 +2864,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           at: new Date().toLocaleString("zh-CN"),
           reason: parsed.reason,
           traceId: parsed.traceId,
-          // 带上重试所需的字段：草稿库「发布失败」里点重试可以直接回填
+          // 带上重试所需的字段：成品库「发布失败」里点重试可以直接回填
           prefill: {
             title: draft.title,
             images: draft.carousel_image_urls,
@@ -2879,16 +2886,6 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     } finally {
       publishingRef.current = false;
       setPublishing(false);
-    }
-  };
-
-  const copyPayload = async () => {
-    if (!result) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(result.payload, null, 2));
-      setCopied(true);
-    } catch {
-      setError("复制失败，请手动选中 JSON 复制");
     }
   };
 
@@ -2949,7 +2946,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
    * 发下一条：清掉「这件商品特有」的内容，保留一批商品共用的设置。
    *
    * 实际发一批货时常是同一类目、同一运费模板和仓库，只换个款（图/货号/变种不同）。
-   * 以前发完一条要回草稿库重进一次，类目和属性都得重选。
+   * 以前发完一条要回成品库重进一次，类目和属性都得重选。
    *
    * 保留：类目、属性选择、运费模板、发货仓库、时效、敏感/定制开关、多件装、产地。
    * 清掉：标题、英文标题、货号、轮播/外包装/详情图、描述、站外链接、变种行、提交结果。
@@ -2969,14 +2966,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     setRows([]);
     setError("");
     setErrorSection("");
-    setResult(null);
     setPublishResult(null);
     setMandatory(null);
     setShowFieldErrors(false);
-    setCopied(false);
-    // 上一条草稿的预填数据与来源条必须一起清：
+    // 上一条成品的预填数据与来源条必须一起清：
     // 留着的话「rows 为空就消费 prefillRef」的路径会把它重新填回来，
-    // 侧栏也还挂着「POD 草稿 · 申报价 ¥xx」。
+    // 侧栏也还挂着「POD 成品 · 申报价 ¥xx」。
     prefillRef.current = null;
     prefillDraftId.current = "";
     setPrefillInfo(null);
@@ -3119,23 +3114,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         ...(!form.warehouseId ? ["发货仓库"] : []),
       ],
     },
-    {
-      id: "sec-publish",
-      label: "校验发布",
-      hint: "检查必填 → 提交",
-      missing: [],
-    },
   ];
-  const flowSteps = flowBase.map((step) =>
-    step.id === "sec-publish"
-      ? { ...step, done: !!publishResult }
-      : { ...step, done: step.missing.length === 0 },
-  );
-  // 「校验发布」是动作不是内容，统计剩余项时不算它
-  const remainingContentSteps = flowSteps.filter((step) => step.id !== "sec-publish" && !step.done);
+  // 「校验发布」是动作不是内容步骤（操作统一在右侧检查栏），不再占步骤条一格
+  const flowSteps = flowBase.map((step) => ({ ...step, done: step.missing.length === 0 }));
+  const remainingContentSteps = flowSteps.filter((step) => !step.done);
   /** 第一个没填完的区块：给左侧状态条和区块头上色，让人一眼知道该填哪 */
   const activeSectionId = remainingContentSteps[0]?.id ?? "";
-  const doneCount = flowSteps.filter((step) => step.done).length;
   const jumpTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   /**
@@ -3153,7 +3137,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         : sectionOfValidation(cause ? errorMessage(cause) : "");
     if (section) setErrorSection(section);
     const target =
-      section || flowSteps.find((step) => step.id !== "sec-publish" && !step.done)?.id || "";
+      section || flowSteps.find((step) => !step.done)?.id || "";
     if (target) jumpTo(target);
   };
   const stepOf = (id: string) => flowSteps.find((item) => item.id === id) ?? flowSteps[0];
@@ -3299,10 +3283,9 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         <section className="temu-card temu-settings-card">
           <div className="temu-card-head">
             <h2>我的店铺</h2>
-            <span className="temu-muted">
-              凭证按登录账号各存一份：{status?.owner?.account_id || "当前账号"}
-              {status?.owner?.personal ? "（已绑定）" : "（未绑定）"}
-            </span>
+            {/* 账号 id（cust_xxx，邮箱哈希）和「已绑定/未绑定」都是内部状态：
+                用户看这行只想确认「换账号是不是另一套店铺」，给这句话就够 */}
+            <span className="temu-muted">凭证按登录账号各存一份：换账号看到的是另一套店铺</span>
           </div>
           <div className="temu-shop-status">
             <div>
@@ -3318,10 +3301,6 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
               </strong>
             </div>
             <div>
-              <span>服务商凭据</span>
-              <strong>{gatewayReady ? "已由服务器下发（不用管）" : "还没拿到"}</strong>
-            </div>
-            <div>
               <span>
                 店铺授权
                 {/* 问号放在授权状态旁边：用户是看到「已配置/未绑定」才想问怎么弄，
@@ -3329,7 +3308,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                 <button
                   type="button"
                   className="temu-help-dot"
-                  title="怎么拿 access_token？点这里看步骤和图"
+                  title="如何获取 access_token：点击此处查看步骤与图示"
                   aria-label="怎么拿 access_token"
                   onClick={() => setTokenHelpOpen(true)}
                 >
@@ -3343,7 +3322,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             <div className="temu-shop-list">
               <div className="temu-shop-list-head">
                 <strong>已保存的店铺（{status?.shops?.length ?? 0}）</strong>
-                <span className="temu-muted">换店点「切换到这家」，不用重新贴 token</span>
+                <span className="temu-muted">切换店铺请点「切换到这家」，无需重新填写授权</span>
               </div>
               {(status?.shops ?? []).map((shop) => (
                 <div className={`temu-shop-row${shop.active ? " is-active" : ""}`} key={shop.id}>
@@ -3382,18 +3361,18 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             </div>
           )}
 
-          {/* 服务商 client_id / token 由服务器统一下发：安装包里不带，也不让用户填 */}
-          <p className="temu-muted">
-            服务商凭据（client_id / token）：
-            {gatewayReady
-              ? "已由服务器下发，不用管；服务商换了凭据会自动更新"
-              : "还没拿到 —— 登录后打开本页会自动获取（需要联网）。一直拿不到请联系管理员"}
-          </p>
+          {/* 服务商凭据由服务器统一下发：拿到的时候什么也不用说（说了也是废话），
+              只在没拿到时提示正确动作 —— 安装包里不带凭据，该做的是登录一次 */}
+          {!gatewayReady ? (
+            <p className="temu-muted">
+              服务商凭据还没拿到 —— 登录后打开本页会自动获取（需要联网）。一直拿不到请联系管理员
+            </p>
+          ) : null}
           <label className="temu-field">
             <span>
-              新增店铺：粘贴 access_token
+              新增店铺：粘贴店铺授权码（access_token）
               <em className="temu-muted">
-                Temu 后台：系统管理 → 授权管理 → 获取授权（对接系统选「启邦国际跨境分销运营管理系统」），
+                Temu 卖家中心：系统管理 → 授权管理 → 获取授权（对接系统选「启邦国际跨境分销运营管理系统」），
                 复制 access_token 后面的整串。保存前会先打一次网关校验，通过才存进列表
               </em>
             </span>
@@ -3487,7 +3466,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
         <span className="temu-stepbar-progress" title="已完成的步骤数">
           <b>{flowSteps.filter((step) => step.done).length}</b>/{flowSteps.length}
         </span>
-        {/* 还没带入草稿时，把入口挂在步骤条右侧的空白里：
+        {/* 还没带入成品时，把入口挂在步骤条右侧的空白里：
             原来它单独占一整行（「来源」大条），首屏白白少看两个字段。
             带入之后摘要信息多（标题/图数/申报价/需核对项），才恢复成整行。 */}
         {!prefillInfo && onOpenDraftLibrary && (
@@ -3495,10 +3474,10 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             type="button"
             className="temu-stepbar-source"
             onClick={onOpenDraftLibrary}
-            title="草稿库里的 AI 处理 / POD 成品可以一键带入标题、图片和变种"
+            title="成品库中的 AI 处理 / POD 成品可一键带入标题、图片与变种"
           >
             <span className="temu-stepbar-source-tag">来源</span>
-            从草稿库带入
+            从成品库带入
           </button>
         )}
       </nav>
@@ -3518,26 +3497,26 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           {statusLoaded && !ready && (
             <div className="temu-bind-banner">
               <div>
-                <strong>还没绑定你的 Temu 店铺</strong>
+                <strong>尚未绑定 Temu 店铺</strong>
                 <p>
-                  发布用的是当前登录账号名下的 access_token（{status?.owner?.account_id || "当前账号"}）。
-                  填一次就行，之后这个账号发商品只会进你自己的店铺，不会用别人的。
+                  发布时将使用当前登录账号所绑定的店铺授权（access_token）。完成绑定后，
+                  通过该账号发布的商品仅会进入所绑定的店铺。
                 </p>
               </div>
               <button type="button" className="temu-btn temu-btn-primary" onClick={() => setSettingsOpen(true)}>
-                去绑定我的店铺
+                绑定店铺
               </button>
             </div>
           )}
 
-          {/* 来源条：有草稿带入就压缩成一行，没有就给一个入口 */}
+          {/* 来源条：有成品带入就压缩成一行，没有就给一个入口 */}
           {prefillInfo ? (
             <div className={`temu-source-bar${prefillInfo.needsReview?.length ? " is-warn" : ""}`}>
               <span className="temu-prefill-source">
-                {prefillInfo.source === "pod" ? "POD 草稿" : prefillInfo.source === "ai" ? "AI 处理草稿" : "草稿库"}
+                {prefillInfo.source === "pod" ? "POD 成品" : prefillInfo.source === "ai" ? "AI 处理成品" : "成品库"}
               </span>
               <div className="temu-source-main">
-                <strong>{prefillInfo.title || "已带入草稿"}</strong>
+                <strong>{prefillInfo.title || "已带入成品"}</strong>
                 <span className="temu-muted">
                   {[
                     prefillInfo.specLabel ? `变种 ${prefillInfo.specLabel}` : "",
@@ -3548,12 +3527,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                     .join(" · ") || "标题/图片已填好，核对后补类目即可"}
                 </span>
                 {prefillInfo.needsReview?.length ? (
-                  <em>需人工核对：{prefillInfo.needsReview.join("、")}（草稿带来的占位值/参考价，提交前请自己确认）</em>
+                  <em>需人工核对：{prefillInfo.needsReview.join("、")}（成品带入的预填值与参考价，提交前请核对）</em>
                 ) : null}
               </div>
               {onOpenDraftLibrary && (
                 <button type="button" className="temu-link" onClick={onOpenDraftLibrary}>
-                  换一个草稿
+                  换一个成品
                 </button>
               )}
             </div>
@@ -3568,21 +3547,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
               {mandatory.missing.length > 0 ? (
                 <p className="temu-mandatory-line is-bad">
                   还缺 {mandatory.missing.length} 个必填属性：
-                  {mandatory.missing.map((item) => item.name || `pid=${item.pid}`).join("、")}
+                  {mandatory.missing.map((item) => item.name || "未命名属性").join("、")}
                 </p>
               ) : (
                 <p className="temu-mandatory-line is-ok">必填属性都已填写</p>
               )}
-              <p className="temu-mandatory-src">
-                来源：{mandatory.source}
-                {String(mandatory.result?.unsupported || "")
-                  ? "（网关暂不支持按类目查必填配置，已改为本地属性校验）"
-                  : ""}
-              </p>
-              <details className="temu-mandatory-raw">
-                <summary>查看原始返回</summary>
-                <pre className="temu-json">{JSON.stringify(mandatory.result, null, 2)}</pre>
-            </details>
+              {String(mandatory.result?.unsupported || "") ? (
+                <p className="temu-mandatory-src">平台暂不支持按类目查询必填项，已改用本地属性校验。</p>
+              ) : null}
             </div>
           )}
 
@@ -3641,7 +3613,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                     <div className="temu-cat-selected-main">
                       <span className="temu-cat-selected-label">已选类目</span>
                       <strong>{categoryPath.map(categoryName).join(" / ")}</strong>
-                      <span className="temu-cat-selected-id">id {leaf.catId}</span>
+                      <span className="temu-cat-selected-id">类目 ID {leaf.catId}</span>
                     </div>
                     <button
                       type="button"
@@ -3671,7 +3643,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
 
                     {(titleMatching || titleMatches.length > 0) && (
                       <div className="temu-title-match">
-                        <span>{titleMatching ? "正在按标题匹配类目…" : "按标题推荐（点一下切换）"}</span>
+                        <span>{titleMatching ? "正在按标题匹配类目…" : "按标题推荐（点击切换）"}</span>
                         {titleMatches.slice(0, 3).map((dto, index) => {
                           const path = categoryPathFromDto(dto);
                           if (!path.length) return null;
@@ -3732,7 +3704,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                         className="temu-link"
                         onClick={() => void refreshCategoryTree()}
                         disabled={busy !== ""}
-                        title="Temu 后台改过类目或该类目的必填属性后点这里，不用等缓存过期"
+                        title="在 Temu 卖家中心修改类目或其必填属性后，点击此处立即刷新（无需等待自动刷新周期）"
                       >
                         刷新类目树
                       </button>
@@ -3818,14 +3790,14 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                       <span>
                         {carriedAttrCount > 0 && (
                           <>
-                            草稿库已按类目估了 <strong>{carriedAttrCount}</strong> 项属性，
+                            成品库已按类目预填 <strong>{carriedAttrCount}</strong> 项属性，
                             <em className="temu-muted">发布前请核对</em>
                             {autoFill.hits.length > 0 || staleAttrNames.length > 0 ? "；" : ""}
                           </>
                         )}
                         {staleAttrNames.length > 0 && (
                           <>
-                            <strong>{staleAttrNames.length}</strong> 项草稿属性
+                            <strong>{staleAttrNames.length}</strong> 项成品属性
                             在 Temu 那边已经失效（{staleAttrNames.slice(0, 6).join("、")}
                             {staleAttrNames.length > 6 ? " 等" : ""}），已清空 —— 这几项要重新选，
                             否则提交会被拒「请求的内容不存在或已被删除」
@@ -3847,7 +3819,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                           type="button"
                           className="temu-link-button"
                           onClick={reRunAttributeAutofill}
-                          title="标题或描述改过之后点这里，按当前文本重新识别"
+                          title="修改标题或描述后点击，按当前文本重新识别"
                         >
                           按标题重新识别
                         </button>
@@ -3916,7 +3888,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                 <span>更多选项（英文标题、货号、产地、外链）</span>
                 {(form.isSensitive || form.isCustom) && (
                   <em className="temu-muted">
-                    {[form.isSensitive ? "敏感货已开" : "", form.isCustom ? "定制已开" : ""]
+                    {[form.isSensitive ? "敏感产品已开" : "", form.isCustom ? "定制已开" : ""]
                       .filter(Boolean)
                       .join("、")}
                   </em>
@@ -3947,7 +3919,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   产品货号
                   <em className="temu-muted">
                     {form.productCode.trim() && form.productCode.trim() !== productCode
-                      ? `含中文/符号，提交时会去掉 → ${productCode || "（空，请重填）"}`
+                      ? `含中文或符号，提交时将自动移除 → ${productCode || "（空，请重新填写）"}`
                       : "ParentSKU，变种货号会用它拼前缀"}
                   </em>
                 </span>
@@ -3965,7 +3937,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
               <label className="temu-field">
                 <span>
                   产地
-                  <em className="temu-muted">两位国家代码，提交为 productOrigin</em>
+                  <em className="temu-muted">两位国家代码（如 CN）</em>
                 </span>
                 <input
                   className="temu-input"
@@ -3981,7 +3953,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   className="temu-input"
                   value={form.externalUrl}
                   onChange={(event) => patch({ externalUrl: event.target.value })}
-                  placeholder="可选，https:// 开头的商品页地址，提交为 outerGoodsUrl"
+                  placeholder="可选：商品详情页链接（以 https:// 开头）"
                 />
               </label>
             </div>
@@ -4005,7 +3977,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   <button
                     type="button"
                     className="temu-btn is-small"
-                    title="从「AI 处理 / POD 定制」的成品里直接挑，不用先存成本地文件"
+                    title="从「AI 处理 / POD 定制」的成品中选择，无需先保存为本地文件"
                     onClick={() => setPickerSlot(slot.key)}
                   >
                     从成品库挑图
@@ -4032,8 +4004,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   busy={busy !== ""}
                   emptyHint={
                     slot.key === "carousel"
-                      ? `草稿带入的图会显示在这里；上传会自动裁成 ${apparelSlot ? "3:4" : "1:1"}`
-                      : "可选，从草稿库带入或上传"
+                      ? `成品带入的图会显示在这里；上传会自动裁成 ${apparelSlot ? "3:4" : "1:1"}`
+                      : "可选：从成品库带入或上传"
                   }
                 />
                 {slot.key === "carousel" ? (
@@ -4106,12 +4078,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                 {isApparelCategory ? (
                   <em className="temu-field-note">
                     Temu 单独校验素材图「1:1、宽 ≥800」；上传轮播图时会自动另裁一张方图填进来，
-                    从草稿库带入的竖图需要在这里换一张
+                    从成品库带入的竖图需要在这里换一张
                   </em>
                 ) : null}
             </div>
             {/* 合规开关平铺：藏在「校验发布」的原始返回折叠里等于让人漏填，
-                敏感货/定制填错的后果是直接被 Temu 拒或被判违规。 */}
+                敏感产品/定制属性填写错误的后果是被平台驳回或判定违规。 */}
             <div className="temu-flags">
               <label className={`temu-flag${form.isSensitive ? " is-on" : ""}`}>
                 <input
@@ -4120,8 +4092,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   onChange={(event) => patch({ isSensitive: event.target.checked })}
                 />
                 <span>
-                  <strong>敏感货</strong>
-                  <em>带电 / 液体 / 粉末等，提交为 isSensitive</em>
+                  <strong>敏感产品</strong>
+                  <em>带电、液体、粉末类商品，需依法申报</em>
                 </span>
               </label>
               <label className={`temu-flag${form.isCustom ? " is-on" : ""}`}>
@@ -4132,7 +4104,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                 />
                 <span>
                   <strong>定制产品</strong>
-                  <em>需先在卖家中心配好定制模板，否则无法正常上架</em>
+                  <em>须先在 Temu 卖家中心配置定制模板，否则无法正常上架</em>
                 </span>
               </label>
             </div>
@@ -4144,7 +4116,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             ) : null}
 
             <details className="temu-advanced">
-              <summary>备注（不提交，只留档）</summary>
+              <summary>备注（不随商品提交，仅本地留存）</summary>
               <textarea
                 className="temu-input"
                 rows={3}
@@ -4275,17 +4247,17 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   <em className="temu-muted">
                     {sizeChart.has
                       ? `这个类目需要尺码表（店里已有 ${sizeChart.info?.count ?? 0} 张）：点下面的表直接用，也可以手填 ID`
-                      : "这个类目必须绑尺码表：先在 Temu 后台建好，再把模板 ID 填这里"}
+                      : "这个类目必须绑尺码表：先在 Temu 卖家中心建好，再把模板 ID 填这里"}
                   </em>
                 </span>
                 {sizeChart.info?.required && !sizeChart.has ? (
                   <p className="temu-sizechart-warn">
-                    <strong>店里还没有可用的尺码表。</strong>
+                    <strong>店铺暂无可用尺码表。</strong>
                     {sizeChart.info.required_elements?.length
                       ? `Temu 要求必填测量项：${sizeChart.info.required_elements.join("、")}。`
                       : ""}
-                    去卖家后台「商品管理 → 尺码表模板」建一张，再把模板 ID 填到这里
-                    （接口建表 sizecharts.create 的参数结构还没打通，暂时只能后台建）。
+                    去卖家后台「商品管理 → 尺码表模板」建一张，再把模板 ID 填到这里；
+                    或点下面「模板库…」拼好格子后试「在 Temu 建表」（实验功能，被拒会显示原因）。
                   </p>
                 ) : null}
                 {/* 店里的商品既然带尺码表，就该能直接点选 —— 以前只能去后台抄那串 ID。
@@ -4301,7 +4273,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                           type="button"
                           className={`temu-sizechart-chip${picked ? " is-picked" : ""}`}
                           onClick={() => toggleSizeTemplate(table.id)}
-                          title={picked ? "再点一下移除" : `填入模板 ID ${table.id}`}
+                          title={picked ? "再次点击移除" : `填入模板 ID ${table.id}`}
                         >
                           {table.name || "尺码表"}
                           <em>{table.id}</em>
@@ -4331,8 +4303,44 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   onChange={(event) => patch({ sizeTemplates: event.target.value })}
                   placeholder="可选，如 12345,67890"
                 />
+                <div className="temu-sizechart-lib-row">
+                  <button
+                    type="button"
+                    className="temu-btn temu-btn-sm"
+                    onClick={() => setSizeChartLibOpen(true)}
+                  >
+                    模板库…
+                  </button>
+                  <span className="temu-muted">
+                    常用尺码表存档在这：选一张自动填 ID；新建时行从本商品尺码带出
+                  </span>
+                </div>
               </div>
             )}
+            {sizeChartLibOpen ? (
+              <SizeChartDialog
+                open={sizeChartLibOpen}
+                onClose={() => setSizeChartLibOpen(false)}
+                catId={Number(categoryPath[categoryPath.length - 1]?.catId ?? 0)}
+                classId={sizeChart.info?.class_id ?? 0}
+                shopId={status?.active_shop_id ?? ""}
+                shopName={tokenInfo?.mall_name ?? ""}
+                categoryElements={(sizeChart.info?.elements ?? []).map((item) => ({
+                  id: item.id,
+                  name: item.name,
+                  // type 必须透传：建表时身体元素（type=2）要分流 bodyMeta/bodyRecords
+                  type: item.type,
+                }))}
+                requiredElements={sizeChart.info?.required_elements ?? []}
+                categorySizes={sizeChart.info?.sizes ?? []}
+                initialSizes={form.sizesText
+                  .split(/[,，\s]+/)
+                  .map((item) => item.trim())
+                  .filter(Boolean)}
+                currentIds={form.sizeTemplates}
+                onApply={(ids) => patch({ sizeTemplates: ids })}
+              />
+            ) : null}
           </section>
 
           {/* 4 包装信息 */}
@@ -4384,7 +4392,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             </div>
             {/* 发货时效原来是 two-col 的左半边，右半边空着、说明又占两行，
                 整块看着像「填了一半」。改成占满一行。
-                2026-11-05：从数字输入框改成 Temu 后台同款档位单选（1/2/7/9 + 自定义），
+                2026-11-05：从数字输入框改成 Temu 卖家中心同款档位单选（1/2/7/9 + 自定义），
                 radio 之间互斥要 label 包多个 input —— 外层不能再用 <label>，
                 否则点标题会命中第一个 radio（1 个工作日）。 */}
             <div className="temu-field temu-field-shipment">
@@ -4404,7 +4412,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             </div>
             {/* 每件装数量：只有标题写 4 Pack / 12Pcs 这类多件装才需要，默认 1 单件装 */}
             <details className="temu-more">
-              <summary>每件装数量（多件装才改，默认 1）</summary>
+              <summary>每件装数量（仅多件装商品需修改，默认 1）</summary>
                 <label className="temu-field">
                   <span>
                     每件装数量
@@ -4423,45 +4431,12 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
             </details>
           </section>
 
-          {/* 5 校验发布 */}
+          {/* 校验发布：动作区（检查/预览/提交），不再算内容步骤一格 */}
           <section className="temu-sec temu-sec-last" id="sec-publish">
             <SectionHead
-              step={stepOf("sec-publish")}
+              step={{ label: "校验发布", hint: "检查必填 → 提交", done: false }}
               index={4}
-              extra={
-                <span className="temu-muted">
-                  {doneCount}/{flowSteps.length} 项就绪
-                </span>
-              }
             />
-            <div className="temu-publish-actions">
-              <button type="button" className="temu-btn" onClick={checkMandatory} disabled={busy !== ""}>
-                {busy === "mandatory" ? "校验中…" : "检查必填"}
-              </button>
-              <button type="button" className="temu-btn" onClick={buildPayload} disabled={busy !== ""}>
-                {busy === "build" ? "生成中…" : "预览请求体"}
-              </button>
-              {result && (
-                <>
-                  <span className="temu-muted">
-                    {result.summary.skc_count} 个 SKC / {result.summary.sku_count} 个变种 · 类目{" "}
-                    {result.summary.leaf_cat_id}
-                  </span>
-                  <button type="button" className="temu-btn" onClick={copyPayload}>
-                    {copied ? "已复制" : "复制 JSON"}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="temu-btn temu-btn-primary"
-                disabled={submitDisabled}
-                onClick={() => void publishGoods()}
-                title="不可撤销；快捷键 Ctrl+Enter"
-              >
-                {publishing ? (uploadProgress ? `图片上传 ${uploadProgress.done}/${uploadProgress.total}…` : "提交中…") : "提交发布"}
-              </button>
-            </div>
 
             {publishResult && (
               <div className="temu-publish-done">
@@ -4546,41 +4521,6 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
 
               </div>
             )}
-
-            {result && result.warnings.length > 0 && (
-              <ul className="temu-warnings">
-                {result.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
-            )}
-
-            <details className="temu-advanced">
-              <summary>高级：图片地址原文、请求体</summary>
-              <label className="temu-field">
-                <span>轮播图地址（每行一个）</span>
-                <textarea
-                  className="temu-input"
-                  rows={2}
-                  value={form.carousel}
-                  onChange={(event) => patch({ carousel: event.target.value })}
-                  placeholder="https://img.kwcdn.com/..."
-                />
-              </label>
-              <label className="temu-field">
-                <span>外包装图地址</span>
-                <textarea className="temu-input" rows={2} value={form.outerImages} onChange={(event) => patch({ outerImages: event.target.value })} />
-              </label>
-              <label className="temu-field">
-                <span>详情图地址</span>
-                <textarea className="temu-input" rows={2} value={form.detailImages} onChange={(event) => patch({ detailImages: event.target.value })} />
-              </label>
-              {result ? (
-                <pre className="temu-json">{JSON.stringify(result.payload, null, 2)}</pre>
-              ) : (
-                <p className="temu-muted">点上面「预览请求体」后，这里显示即将提交给 Temu 的 goods.add 内容。</p>
-              )}
-            </details>
           </section>
         </div>
 
@@ -4601,7 +4541,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                     <span className="temu-rail-label">
                       {step.label}
                       {/* 没填完就直说差什么；填完了才显示这块包含哪些内容 */}
-                      <em>{step.done || step.id === "sec-publish" ? step.hint : `还差：${step.missing.join("、")}`}</em>
+                      <em>{step.done ? step.hint : `还差：${step.missing.join("、")}`}</em>
                     </span>
                   </button>
                 </li>
@@ -4667,7 +4607,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   type="button"
                   className="temu-btn temu-btn-primary temu-btn-sm"
                   onClick={startNextItem}
-                  title="清掉标题/图片/货号/变种；类目、属性、运费模板、仓库都留着"
+                  title="清除标题/图片/货号/变种；类目、属性、运费模板与仓库将保留"
                 >
                   <BtnIcon path={ICON_NEXT} />
                   发下一条
@@ -4703,6 +4643,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           </div>
         </aside>
       </div>
+
+      {confirmNode}
 
       {imagePreview
         ? createPortal(
@@ -4747,8 +4689,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                     <strong>{publishConfirm.kind === "submit" ? "确认提交发布" : "可能重复提交"}</strong>
                     <span>
                       {publishConfirm.kind === "submit"
-                        ? "提交后是真的在店铺里创建商品"
-                        : "后端台账发现 24 小时内提交过同一条"}
+                        ? "提交后将在店铺中真实创建商品"
+                        : "系统检测到 24 小时内已提交过相同商品"}
                     </span>
                   </div>
                   <button type="button" onClick={() => setPublishConfirm(null)} aria-label="关闭">
@@ -4800,7 +4742,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                 <p className="temu-confirm-note">
                   {publishConfirm.kind === "submit"
                     ? "接口不支持重试（连点可能重复上架）；提交成功后商品会出现在店铺里。"
-                    : "确认还要再提交一次吗？确认后店铺里会多出一件相同商品；如果只是想改内容，先取消，回草稿库改完再发。"}
+                    : "确认还要再提交一次吗？确认后店铺里会多出一件相同商品；如需修改内容，请先取消，回到成品库修改后再提交。"}
                 </p>
                 <div className="temu-confirm-actions">
                   <button type="button" className="temu-btn" onClick={() => setPublishConfirm(null)}>
@@ -4841,16 +4783,16 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
               </header>
 
               <p className="temu-help-lead">
-                发布商品用的是 <strong>Temu 卖家后台</strong>签发的 access_token，不是你登录工作台的账号。
+                发布商品使用 <strong>Temu 卖家后台</strong>签发的 access_token，与工作台登录账号无关。
                 跟着下面三步在自己的店铺后台走一次，之后一直用这个 token 发布，直到它过期。
               </p>
 
               <section className="temu-help-step">
                 <div className="temu-help-step-head">
                   <i>1</i>
-                  <strong>卖家中心 → 服务市场 → 授权管理</strong>
+                  <strong>Temu 卖家中心 → 服务市场 → 授权管理</strong>
                 </div>
-                <p>登录 Temu 卖家中心，左侧菜单最下面的「服务市场」展开后点「授权管理」。</p>
+                <p>登录 Temu 卖家中心，在左侧菜单末尾展开「服务市场」，点击「授权管理」。</p>
                 <img
                   className="temu-help-shot is-narrow"
                   src="/help/temu-auth-menu.png"
@@ -4871,8 +4813,8 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
                   <strong>点「获取授权」→ 选「启邦国际跨境分销运营管理系统」→ 确认</strong>
                 </div>
                 <p>
-                  点页面里的「获取授权」。弹窗里「请选择对接系统」的下拉<strong>可以直接打字</strong>：
-                  输入<strong>「启邦国际跨境分销运营管理系统」</strong>并选中它（我们的对接系统，别选成别的），
+                  点击页面中的「获取授权」；在弹窗「请选择对接系统」下拉框中<strong>可直接输入文字</strong>：
+                  输入并选择 <strong>「启邦国际跨境分销运营管理系统」</strong>（请勿选择其他系统），
                   再点「确认」。
                 </p>
                 <img

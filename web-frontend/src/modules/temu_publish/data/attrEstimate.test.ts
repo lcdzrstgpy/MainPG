@@ -148,3 +148,151 @@ test("属性名默认值规则：对不上时给 1，别给 0（0 会被当成�
   assert.equal(defaultNumberValue("层数"), 1);
   assert.equal(defaultNumberValue("莫名字段"), 1);
 });
+
+test("采集属性名对齐是最硬证据：材料=涤纶 直接当选，不用看标题", () => {
+  const result = estimateAttributePicks({
+    attributes: attrs([MATERIAL]),
+    texts: ["可爱抱枕套"],
+    sourceAttrs: [{ name: "材质", value: "涤纶" }],
+  });
+  assert.equal(result.picks[102]?.vid, 13);
+  assert.equal(result.items[0]?.source, "attr");
+});
+
+test("变种规格值当证据：颜色列表喂给对应属性，source=spec", () => {
+  const mainColor = prop({
+    pid: 106,
+    name: "主色",
+    values: [
+      { vid: 31, value: "红色" },
+      { vid: 32, value: "黑色" },
+      { vid: 33, value: "蓝色" },
+    ],
+  });
+  const result = estimateAttributePicks({
+    attributes: attrs([mainColor]),
+    texts: ["时尚单肩包"],
+    specTexts: ["黑色", "紫色"],
+  });
+  assert.equal(result.picks[106]?.vid, 32, "变种里只有黑色对得上选项");
+  assert.equal(result.items[0]?.source, "spec");
+});
+
+test("同义词归一：标题写 polyester，选项「涤纶」也算命中", () => {
+  const result = estimateAttributePicks({
+    attributes: attrs([MATERIAL]),
+    texts: ["polyester curtain"],
+  });
+  assert.equal(result.picks[102]?.vid, 13);
+  assert.equal(result.items[0]?.source, "text");
+});
+
+test("多值命中取更具体：「棉麻窗帘」在 [棉, 棉麻, 涤纶] 里选「棉麻」", () => {
+  const composition = prop({
+    pid: 107,
+    name: "成分",
+    values: [
+      { vid: 41, value: "棉" },
+      { vid: 42, value: "棉麻" },
+      { vid: 43, value: "涤纶" },
+    ],
+  });
+  const result = estimateAttributePicks({
+    attributes: attrs([composition]),
+    texts: ["棉麻窗帘"],
+  });
+  assert.equal(result.picks[107]?.vid, 42);
+  assert.equal(result.items[0]?.source, "text");
+});
+
+test("跨类目同 pid 历史：同类目没历史、文本没命中，用别的类目上次的选择", () => {
+  const result = estimateAttributePicks({
+    attributes: attrs([MATERIAL]),
+    texts: [],
+    historyByPid: { 102: { vid: 13, text: "" } },
+  });
+  assert.equal(result.picks[102]?.vid, 13);
+  assert.equal(result.items[0]?.source, "history");
+});
+
+test("兜底猜跳过「默认」这类占位值（Temu 判「不是有效值」的坑）", () => {
+  const style = prop({
+    pid: 108,
+    name: "风格",
+    values: [
+      { vid: 51, value: "默认" },
+      { vid: 52, value: "复古" },
+      { vid: 53, value: "简约" },
+    ],
+  });
+  const result = estimateAttributePicks({ attributes: attrs([style]), texts: [] });
+  assert.equal(result.picks[108]?.vid, 52, "「默认」不能当答案");
+  assert.equal(result.items[0]?.source, "guess");
+});
+
+test("数值属性优先取采集属性的真实数，取不到才编默认", () => {
+  const result = estimateAttributePicks({
+    attributes: attrs([THICKNESS, GSM]),
+    texts: [],
+    sourceAttrs: [{ name: "厚度", value: "0.5mm" }],
+  });
+  assert.equal(result.picks[103]?.text, "0.5", "厚度 0.5mm 是真实数");
+  assert.equal(result.items.find((item) => item.pid === 103)?.source, "attr");
+  assert.equal(result.items.find((item) => item.pid === 104)?.source, "number-guess");
+});
+
+test("选填属性没证据就留空，不猜（给 PU 包编「木材类型」就是这么来的）", () => {
+  const optional = prop({
+    pid: 109,
+    name: "木材类型",
+    required: false,
+    values: [
+      { vid: 61, value: "橡木" },
+      { vid: 62, value: "再生木" },
+    ],
+  });
+  const result = estimateAttributePicks({ attributes: attrs([optional]), texts: [] });
+  assert.equal(result.picks[109], undefined, "选填没证据不该填");
+  assert.equal(result.items.length, 0);
+
+  // 但有证据照样填（选填≠禁填）
+  const withEvidence = estimateAttributePicks({
+    attributes: attrs([optional]),
+    texts: ["oak wooden bowl"],
+    sourceAttrs: [{ name: "木材类型", value: "橡木" }],
+  });
+  assert.equal(withEvidence.picks[109]?.vid, 61);
+  assert.equal(withEvidence.items[0]?.source, "attr");
+});
+
+test("选填的数值属性没真实数不编造，必填的才兜底", () => {
+  const optionalThickness = prop({
+    pid: 110,
+    name: "厚度",
+    required: false,
+    values: [],
+    valueUnit: ["mm"],
+  });
+  const result = estimateAttributePicks({ attributes: attrs([optionalThickness]), texts: [] });
+  assert.equal(result.picks[110], undefined);
+  assert.equal(result.items.length, 0);
+});
+
+test("失败教训黑名单：被拒过的值不再给（默认/常规 这类坑只踩一次）", () => {
+  const style = prop({
+    pid: 111,
+    name: "颜色",
+    values: [
+      { vid: 71, value: "默认" },
+      { vid: 72, value: "红色" },
+    ],
+  });
+  const bad = (name: string, value: string) => name === "颜色" && value === "红色";
+  const result = estimateAttributePicks({
+    attributes: attrs([style]),
+    texts: ["红色连衣裙"],
+    badValue: bad,
+  });
+  // 红色被拉黑 → 文本命中的红色不能选，兜底只能给「默认」之外剩下的
+  assert.notEqual(result.picks[111]?.vid, 72);
+});

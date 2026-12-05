@@ -2467,6 +2467,25 @@
   line-height: 1.5;
 }
 
+/* AI 质检两次未过但保留的候选：红字提醒人工复核（用户口径 2026-12-04）。 */
+.precheck-qc-failed-flag {
+  padding: 1px 6px;
+  border: 1px solid #f5b7b1;
+  border-radius: 999px;
+  background: #fdecea;
+  color: #c0392b;
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1.5;
+}
+
+/* 预检折叠行：不展开也要看到「质检未通过」提醒，避免带病图直接导出。 */
+.precheck-card-toggle .precheck-qc-row-flag {
+  grid-column: 2 / -1;
+  justify-self: start;
+  margin-top: 2px;
+}
+
 .precheck-source-group.is-collapsed {
   gap: 0;
 }
@@ -3631,6 +3650,39 @@
   font-size: .76rem;
   font-weight: 800;
   white-space: nowrap;
+}
+
+/* 精选历史的「全部/单件/套装」出图模式筛选：与日期范围同款胶囊容器。 */
+.processing-history-mode-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--theme-module-border, #d8e7f2);
+  border-radius: 999px;
+  background: var(--theme-module-surface-soft, #f7fbfe);
+}
+
+.processing-history-mode-filter button {
+  padding: 5px 14px;
+  border: 1px solid var(--theme-module-border, #cfe0eb);
+  border-radius: 999px;
+  background: var(--theme-module-surface-raised, #fff);
+  color: var(--theme-text-secondary, #2f5878);
+  font-size: .78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color, background-color, border-color .15s ease;
+}
+
+.processing-history-mode-filter button:hover {
+  border-color: #82c9ef;
+}
+
+.processing-history-mode-filter button.is-active {
+  border-color: transparent;
+  background: var(--theme-primary-button-gradient, #0a8fca);
+  color: var(--theme-on-primary, #fff);
 }
 
 .processing-history-date-range label {

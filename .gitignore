@@ -46,6 +46,8 @@ local-runtime/wh_local/modules/product_processing/templates/妙手参考表-类�
 
 # 嵌入式 Python 运行时（打包用，体积大，不进 git）
 local-runtime/python-runtime/
+# Playwright 内置浏览器（打包时由 playwright install --only-shell 生成）
+local-runtime/pw-browsers/
 
 # 运行时日志
 *.log
@@ -60,6 +62,9 @@ _backup/
 local-runtime/python.exe
 .trae/
 product_processing.db
+# 本地自检令牌（一次性、含凭据性质）与 Playwright CLI 产物
+local-runtime/.selftest-token
+.playwright-cli/
 
 # 公告发布后台本地数据
 announcement-admin/announcements.sqlite3

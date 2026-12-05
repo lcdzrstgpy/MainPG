@@ -245,6 +245,8 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       targetLanguage: 'en',
       maxProducts: 0,
       processingScope: ['title', 'details', 'product_dimensions', 'four_grid', 'detail_images', 'qualification'],
+      marketingImages: false,
+      marketingTemplates: ['infographic_hero', 'infographic_details', 'headline_hero'],
       qualificationMode: 'standard',
       includeProductVideo: false,
       skipDuplicates: false,
@@ -915,7 +917,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         async_mode: true,
         target_site: options.targetSite,
         target_language: options.targetLanguage,
-        processing_scope: options.processingScope,
+        processing_scope: options.marketingImages
+          ? [...options.processingScope, 'marketing_images']
+          : options.processingScope,
+        marketing_templates: options.marketingImages ? (options.marketingTemplates || []) : [],
         qualification_mode: options.qualificationMode,
         include_product_video: options.includeProductVideo,
         skip_duplicates: options.skipDuplicates,
@@ -1183,9 +1188,58 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
           {initialTaskId == null && <section className="verify-section verify-settings-section">
             <div className="verify-section-head">
               <h2>处理设置</h2>
-              <span className="verify-sub">基础参数 · 出图风格 · 生图组合</span>
+              <span className="verify-sub">
+                {options.marketingImages
+                  ? '基础参数 · 出图风格 · 精选版式（选 3 个）'
+                  : '基础参数 · 出图风格 · 生图组合'}
+              </span>
             </div>
             <div className="verify-form-row">
+              <label title="精选处理：AI 出照片层、本地排版合成营销图，产出自动进轮播图。默认关闭">
+                精选处理
+                <input
+                  type="checkbox"
+                  checked={!!options.marketingImages}
+                  onChange={(e) => setOptions((p) => ({ ...p, marketingImages: e.target.checked }))}
+                />
+              </label>
+              {options.marketingImages ? (
+                <div className="verify-form-row" style={{ flexBasis: '100%' }}>
+                  <span className="verify-form-label" style={{ minWidth: 72 }}>
+                    精选版式（选 3 个）
+                  </span>
+                  {[
+                    ['infographic_hero', '信息图·卖点场景'],
+                    ['infographic_details', '使用场景图'],
+                    ['headline_hero', '大字卖点'],
+                    ['feature_cards', '功能细节卡'],
+                    ['callout_ring', '编号标注'],
+                  ].map(([key, label]) => {
+                    const picked = (options.marketingTemplates || []).includes(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`verify-chip${picked ? ' is-active' : ''}`}
+                        aria-pressed={picked}
+                        onClick={() =>
+                          setOptions((p) => {
+                            const current = p.marketingTemplates || [];
+                            const next = current.includes(key)
+                              ? current.filter((item) => item !== key)
+                              : current.length >= 3
+                                ? current
+                                : [...current, key];
+                            return { ...p, marketingTemplates: next };
+                          })
+                        }
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               <label>站点
                 <select value={options.targetSite} onChange={(e) => {
                   const site = e.target.value as ProductProcessingOptions['targetSite'];

@@ -1848,6 +1848,8 @@ class ProductProcessingRepository:
         offset: int = 0,
         date_from: str | None = None,
         date_to: str | None = None,
+        marketing: bool | None = None,
+        marketing_mode: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         with self.database.sessions() as session:
             filters = [ProcessingTaskRow.workspace_id == workspace_id]
@@ -1855,6 +1857,22 @@ class ProductProcessingRepository:
                 filters.append(ProcessingTaskRow.created_at >= f"{date_from}T00:00:00")
             if date_to:
                 filters.append(ProcessingTaskRow.created_at <= f"{date_to}T23:59:59.999999")
+            if marketing is not None:
+                # 精选处理任务在 settings_json 里带 marketing_images=true；这里用它把
+                # 普通 AI 处理历史与精选历史彻底分开，避免两边混在一起。
+                flag = ProcessingTaskRow.settings_json.like('%"marketing_images":true%')
+                filters.append(flag if marketing else ~flag)
+            if str(marketing_mode or "").strip().lower() == "set":
+                # 套装精选历史：settings_json 里带 marketing_mode:"set"（_normalize_settings
+                # 保证是规范值）。dumps 用 compact separators，LIKE 模式无空格。
+                filters.append(
+                    ProcessingTaskRow.settings_json.like('%"marketing_mode":"set"%')
+                )
+            elif str(marketing_mode or "").strip().lower() == "single":
+                # 单件精选历史：老任务没有该字段，自动归单件。
+                filters.append(
+                    ~ProcessingTaskRow.settings_json.like('%"marketing_mode":"set"%')
+                )
             total = int(
                 session.scalar(select(func.count()).select_from(ProcessingTaskRow).where(*filters)) or 0
             )

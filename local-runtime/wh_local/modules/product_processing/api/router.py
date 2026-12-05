@@ -21,6 +21,7 @@ from ....customer.contracts import (
 from ....customer.local_session import LocalSessionService
 from ....customer.remote_client import CustomerAuthClient
 from ....session import Actor, actor_from_authorization
+from ..batch_billing import MARKETING_BILLING_FEATURE, MARKETING_LINK_POINTS
 from ..cache_sweep import ProductProcessingCacheSweep
 from ..dimension_canvas_service import DimensionCanvasService
 from ..doubao_ark import DoubaoArkClient, DoubaoArkError
@@ -48,6 +49,7 @@ from .schemas import (
     BackgroundUploadRequest,
     BatchImagePromptRequest,
     ComboProcessRequest,
+    MarketingGenerateRequest,
     ComboSourceAddRequest,
     DailySelectionIntakeRequest,
     DailySelectionHandoffRequest,
@@ -359,6 +361,34 @@ def create_product_processing_router(
                 body.draft_id,
                 prompt=body.prompt or "",
                 workspace_id=_workspace(workspace_id),
+            ),
+        )
+
+    @router.post("/marketing/generate")
+    def generate_marketing(
+        request: Request,
+        body: MarketingGenerateRequest,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+        actor: Actor = Depends(actor_from_authorization),
+    ) -> dict[str, Any]:
+        """精选处理独立生成：一个草稿一张营销图（照片层 + 本地排版合成）。
+
+        计费走组合直连同款「冻结 → 短期密钥 → 结算」链路，scope 复用图片子项
+        four_grid（每张营销图 = 1 次生图；专属定价项待服务端确认）。
+        """
+        return _call(
+            service.run_combo_direct,
+            _remote_token(request, customer_sessions),
+            source_ref="product_processing:marketing:generate",
+            draft_id=body.draft_id,
+            scope=[MARKETING_BILLING_FEATURE],
+            workspace_id=_workspace(workspace_id),
+            account_id=actor.id,
+            run=lambda: service.generate_marketing_image_api(
+                body.draft_id,
+                body.template,
+                workspace_id=_workspace(workspace_id),
+                mode=body.mode,
             ),
         )
 
@@ -744,6 +774,8 @@ def create_product_processing_router(
         offset: int = Query(default=0, ge=0),
         date_from: str | None = Query(default=None),
         date_to: str | None = Query(default=None),
+        kind: Literal["processing", "marketing"] | None = Query(default=None),
+        mode: Literal["single", "set"] | None = Query(default=None),
         workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
     ) -> dict[str, Any]:
         return service.task_history(
@@ -752,6 +784,8 @@ def create_product_processing_router(
             offset=offset,
             date_from=date_from,
             date_to=date_to,
+            marketing=None if kind is None else kind == "marketing",
+            marketing_mode=mode,
         )
 
     @router.get("/tasks/{task_id}/outputs")
@@ -1781,6 +1815,10 @@ def _remote_token(request: Request, sessions: LocalSessionService | None) -> str
 
 def _billing_points_per_item(payload: dict[str, Any], pricing: dict[str, Any]) -> float:
     scope = set(payload.get("processing_scope") or [])
+    if "marketing_images" in scope:
+        # 精选处理一口价 45/商品（marketing_images 专属定价项，待服务端确认）；
+        # 不再按文字/生图/视觉子项累加预估。
+        return float(MARKETING_LINK_POINTS)
     text_enabled = (
         "title" in scope
         or "details" in scope

@@ -299,7 +299,7 @@ export function PublishSkuPanel({
   /**
    * 表格与「颜色 × 尺码」的对应关系。
    *
-   * 草稿带入时已经自动铺满，这个按钮大多数时候点下去毫无变化 —— 一直亮着
+   * 成品带入时已经自动铺满，这个按钮大多数时候点下去毫无变化 —— 一直亮着
    * 只会让人问「生成变种到底有什么用」。所以组合齐了就置灰显示「已生成」，
    * 只有用户改了上面的取值、或者手动加删过行，才亮起来提示还差几个。
    */
@@ -525,7 +525,7 @@ export function PublishSkuPanel({
                     type="button"
                     className={`temu-spec-chip${isPicked ? " is-picked" : ""}`}
                     onClick={() => toggle(name)}
-                    title={isPicked ? "再点一下从列表里移除" : `加入「${name}」`}
+                    title={isPicked ? "再次点击从列表中移除" : `加入「${name}」`}
                   >
                     {swatch ? (
                       <i
@@ -542,7 +542,7 @@ export function PublishSkuPanel({
             </div>
             <div className="temu-spec-panel-foot">
               <p className="temu-spec-panel-note">
-                只能从这些值里选（点一下加入、再点移除）。自己造的词 Temu 会判「不合法的{label}」。
+                仅支持从下列取值中选择（点击加入，再次点击移除）；自定义取值将被平台判定为「不合法的{label}」。
               </p>
               {/* 有人要拿全量清单去对表 / 报给运营，给个复制口子，别逼他一个个抄 */}
               <button
@@ -570,7 +570,7 @@ export function PublishSkuPanel({
     );
   };
 
-  // 批量编辑默认镜像第一行（草稿带入的价格/尺寸/重量能直接看到并沿用），
+  // 批量编辑默认镜像第一行（成品带入的价格/尺寸/重量能直接看到并沿用），
   // 一旦手动改过就停止同步，避免把用户填的值又冲掉。
   useEffect(() => {
     if (batchTouched) return;
@@ -651,7 +651,7 @@ export function PublishSkuPanel({
    * 尺码取值改了顺手同步到表格。
    *
    * 「变种属性二」的取值框和表格尺码列是两份数据，不点「生成变种」不同步 ——
-   * 草稿只带颜色时各行尺码都是空的，用户在上面填了「可定制尺寸」，
+   * 成品只带颜色时各行尺码都是空的，用户在上面填了「可定制尺寸」，
    * 表格里还是「输入尺码」，检查清单报「N 行没填全」却看不出差在哪。
    * 只有一种取值且各行尺码全空时直接写进去（只改这一格，不动别的数据）；
    * 多个取值没法猜行对应关系，仍靠「生成变种」按颜色 × 尺码认领。
@@ -868,7 +868,7 @@ export function PublishSkuPanel({
               真实的「颜色：默认」规格值来占位。注意：以前这里补的是 id 全 0 的
               「款式/默认」，规格校验能过、但提交永远回 6000002「货品类目属性更新」。 */}
           <br />
-          发布时会自动补一条「<strong>颜色：默认</strong>」的规格占位（Temu 接口要求规格非空），
+          发布时将自动补充「<strong>颜色：默认</strong>」规格（平台要求规格不可为空），
           商品里不会真的多出一个颜色可选。
         </p>
       ) : (
@@ -1134,7 +1134,7 @@ export function PublishSkuPanel({
           </div>
           {rows.length === 0 && (
             <p className="temu-empty">
-              {singleSku ? "还没有 SKU：点上面的「生成变种」补一行。" : "还没有变种：填好上面的尺码，点「生成变种」。"}
+              {singleSku ? "暂无 SKU：点击上方「生成变种」添加一行。" : "暂无变种：填写上方尺码后点击「生成变种」。"}
             </p>
           )}
           {rows.map((row) => (
@@ -1153,7 +1153,7 @@ export function PublishSkuPanel({
                 <button
                   type="button"
                   className="temu-thumb-edit"
-                  title={row.thumbUrl ? "更换这一行的预览图" : "未单独设置，默认取轮播第一张；点这里可以换图"}
+                  title={row.thumbUrl ? "更换此行的预览图" : "未单独设置，默认使用轮播首图；点击此处可更换图片"}
                   aria-label="更换预览图"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1404,8 +1404,8 @@ export function PublishSkuPanel({
                   aria-label="删除这一行变种"
                   title={
                     rows.length <= 1
-                      ? "至少保留 1 个变种；整件商品只有一个 SKU 的话，用类目旁的「按规格发」开关关掉多规格"
-                      : "删除这一行（同色最后一行删掉时，上面的颜色列表也会一起移除）"
+                      ? "至少保留 1 个变种；若整件商品仅有一个 SKU，请关闭类目旁的「按规格发」开关"
+                      : "删除此行（删除同色最后一行时，上方颜色列表将一并移除）"
                   }
                 >
                   ×

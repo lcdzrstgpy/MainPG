@@ -14,7 +14,6 @@ import {
   listPreviewFinalizeRuns,
   miaoshouDownloadUrl,
   miaoshouFileName,
-  regeneratePreviewDetail,
   retryMediaAsset,
   retryPreviewFinalizeRun,
   saveProductPreview,
@@ -71,6 +70,10 @@ import '../styles/ProductProcessingVerifyPage.css';
 const LocalCompositionDrawer = lazy(
   () => import('../components/LocalCompositionDrawer'),
 );
+
+// 本地拼装/批量拼装入口暂时隐藏：拼装成品质量未达标，待重做后再放开。
+// 组件、抽屉与对话框都保留，改回 false 即可恢复入口。
+const COMPOSE_ENTRY_HIDDEN = true;
 
 const API_BASE = '/api/product-processing';
 const MAX_UPLOAD_FILES = 20;
@@ -318,7 +321,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   }, [preview]);
   const [edits, setEdits] = useState<Record<number, ItemEdits>>({});
   const [retryingMediaAssetIds, setRetryingMediaAssetIds] = useState<Set<string>>(new Set());
-  const [regeneratingDetailDraftIds, setRegeneratingDetailDraftIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [pendingUploads, setPendingUploads] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -1541,47 +1543,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
   };
 
-  const regenerateDetailForItem = async (item: PreviewItem) => {
-    const draftId = item.product_draft_id;
-    if (draftId == null) return;
-    if (pendingUploads > 0) {
-      fail('图片仍在导入，请等待完成后更新');
-      return;
-    }
-    setRegeneratingDetailDraftIds((current) => new Set(current).add(draftId));
-    setError('');
-    setMessage('');
-    try {
-      // 先把当前轮播图（含本地未保存编辑）持久化，让后端按最新清单合成详情图；
-      // 否则后端只会读取到保存前的旧轮播图清单。
-      await saveProductPreview(ctx, taskId, [collectDesiredState(item)]);
-      const data = await regeneratePreviewDetail(ctx, taskId, draftId);
-      previewVersionRef.current += 1;
-      setPreview(data);
-      const refreshed = data.items.find(
-        (candidate) => (candidate.product_draft_id ?? candidate.item_id) === draftId,
-      );
-      if (refreshed) {
-        setEdits((previous) => {
-          const current = previous[draftId] ?? {};
-          return {
-            ...previous,
-            [draftId]: { ...current, imageManifest: cloneManifest(refreshed.image_manifest) },
-          };
-        });
-      }
-      notify('已根据当前轮播图更新详情图');
-    } catch (err) {
-      fail(err);
-    } finally {
-      setRegeneratingDetailDraftIds((current) => {
-        const next = new Set(current);
-        next.delete(draftId);
-        return next;
-      });
-    }
-  };
-
   // 第 4 格尺寸图重烧：只改本体长宽高，其他图片与文字保持不变。
   const reburnDimensionImage = async (item: PreviewItem) => {
     const info = item.dimension_image;
@@ -1633,7 +1594,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
   };
 
-  // 一键把本批预估尺寸标为已确认：只改来源标记，图上数字不变，不重烧。
+  // 一键确认本批预估尺寸：已出图的只改来源标记；还没出图的确认后由后端补烧一张。
   const confirmAllEstimated = async () => {
     if (dimensionSummary.estimated <= 0) return;
     setConfirmingDimensions(true);
@@ -2085,20 +2046,22 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           )}
         </div>
         <div className="verify-command-actions">
-          <button
-            type="button"
-            className="btn-mini primary"
-            onClick={() => {
-              void (async () => {
-                const allLoadedItems = await ensureAllItemsLoaded();
-                await hydrateAllMedia(allLoadedItems.filter((item) => !item.excluded));
-                setBatchComposeOpen(true);
-              })();
-            }}
-            disabled={mutationsLocked || batchComposeItems.length === 0}
-          >
-            批量拼装
-          </button>
+          {!COMPOSE_ENTRY_HIDDEN && (
+            <button
+              type="button"
+              className="btn-mini primary"
+              onClick={() => {
+                void (async () => {
+                  const allLoadedItems = await ensureAllItemsLoaded();
+                  await hydrateAllMedia(allLoadedItems.filter((item) => !item.excluded));
+                  setBatchComposeOpen(true);
+                })();
+              }}
+              disabled={mutationsLocked || batchComposeItems.length === 0}
+            >
+              批量拼装
+            </button>
+          )}
         </div>
       </header>
 
@@ -2418,6 +2381,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         const coreFields = effectiveCoreFields(item);
         const manifest = isExpanded ? effectiveManifest(item) : edit.imageManifest ?? item.image_manifest;
         const assets = isExpanded ? effectiveAssets(item) : item.assets;
+        // 折叠行也要能一眼看到质检未过的图，不能要求用户逐个展开才发现。
+        const qcFailedCount = (assets ?? []).filter(
+          (asset) => asset.text_review_status === 'qc_failed',
+        ).length;
         const sourceUrl = String(item.source_url ?? '').trim();
         const safeSourceUrl = /^https?:\/\//i.test(sourceUrl) ? sourceUrl : '';
         const listingAdvice = listingAdviceByDraftId[draftId];
@@ -2492,6 +2459,14 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                       : item.dimension_image.source === 'generated'
                         ? ' · 生成图'
                         : ''}
+                  </span>
+                )}
+                {qcFailedCount > 0 && (
+                  <span
+                    className="precheck-qc-failed-flag precheck-qc-row-flag"
+                    title="AI 质检未通过，请展开后人工复核：可删除或替换不合格的详情图/轮播图"
+                  >
+                    质检未通过 {qcFailedCount} 张，需人工复核
                   </span>
                 )}
               </button>
@@ -2773,8 +2748,6 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                     undo,
                     expiresAt: Date.now() + 5000,
                   })}
-                  regeneratingDetail={regeneratingDetailDraftIds.has(draftId)}
-                  onRegenerateDetail={() => void regenerateDetailForItem(item)}
                   onCompose={
                     item.product_draft_id != null
                       ? () => setCompositionDraftId(draftId)

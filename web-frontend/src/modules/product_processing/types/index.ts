@@ -165,6 +165,10 @@ export interface ProductProcessingOptions {
   targetLanguage: 'en' | 'es';
   maxProducts: number;
   processingScope: string[];
+  /** 精选处理：AI 照片层 + 本地排版合成营销图（默认关） */
+  marketingImages?: boolean;
+  /** 精选版式：单件 infographic_hero/infographic_details/headline_hero/feature_cards/callout_ring；套装 set_lineup/set_cards + 共用版式 */
+  marketingTemplates?: string[];
   qualificationMode: 'standard' | 'strict';
   includeProductVideo: boolean;
   skipDuplicates: boolean;
@@ -270,8 +274,9 @@ export type PreviewImageBucket = "source" | "processed";
 export type PreviewSourceKind = "main" | "gallery" | "sku" | "detail" | "";
 
 /** SKU 原图中文复核状态：""=尚未检测，clear=未检出中文，flagged=检出中文待人工处理，
- * text_check_failed=检测流程失败（不影响图片本身可用）。 */
-export type PreviewTextReviewStatus = "" | "clear" | "flagged" | "text_check_failed";
+ * text_check_failed=检测流程失败（不影响图片本身可用），
+ * qc_failed=AI 质检两次未过但已保留候选，需人工复核（红字提醒）。 */
+export type PreviewTextReviewStatus = "" | "clear" | "flagged" | "text_check_failed" | "qc_failed";
 
 export type PreviewImageAsset = {
   id: string;
@@ -725,6 +730,10 @@ export interface TaskOutputsResponse {
 export type TaskHistoryItem = {
   task_id: number;
   title: string;
+  /** 任务类型：普通 AI 处理 / 精选处理。 */
+  kind?: "processing" | "marketing";
+  /** 精选出图模式：set=套装；老任务无此字段按单件显示。 */
+  marketing_mode?: "single" | "set";
   /** 这批处理来自哪些采集批次（与「采集批次」下拉同一套命名），商品数多的排前面。 */
   batch_names?: string[];
   /** 批次里前几个商品的标题（后端最多给 3 个），用来在悬停时认出处理的是什么。 */

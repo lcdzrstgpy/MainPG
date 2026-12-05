@@ -258,7 +258,7 @@ class TemuProductClient:
             "configItems": [1, 2, 3],
         }
         if not body["bindSiteIds"]:
-            raise ValueError("必填项校验需要至少一个站点 id（bindSiteIds 不能为空）")
+            raise ValueError("必填项校验需至少一个站点 ID")
         # 同一个签名 bug：空数组会让网关算出的 sign 对不上，
         # 所以没有属性时整个字段不发（这个接口长期 `sign is invalid` 就是这个原因）。
         # 实测（2026-11-03）：空数组不发之后签名错误消失，但这类目会回
@@ -366,7 +366,7 @@ class TemuProductClient:
         result = self.create_spec(parent_id, name)
         spec_id = int((result or {}).get("specId") or 0)
         if spec_id <= 0:
-            raise RuntimeError("Temu 没有返回新建规格的 specId")
+            raise RuntimeError("平台未返回新建规格的 ID")
         spec = {
             "parentSpecId": parent_id,
             "parentSpecName": parent_name,
@@ -463,6 +463,16 @@ class TemuProductClient:
             "bg.glo.goods.sizecharts.settings.get", {"catId": int(cat_id)}, max_attempts=1
         )
 
+    def size_chart_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """新增尺码表（bg.glo.goods.sizecharts.create）。
+
+        ⚠️ 实验性：官方接口清单（马帮 ERP 权限通知）确认这个接口存在，但参数结构
+        没有公开文档样例 —— payload 按 `sizecharts.get` 返回的表结构（contentVO.meta.
+        groups/elements + records）镜像构造。网关拒绝时把原话透传给调用方，
+        拿到真实请求样例再对齐（2026-11-18 首次接）。
+        """
+        return self.call("bg.glo.goods.sizecharts.create", payload, max_attempts=1)
+
     def goods_detail(self, product_id: int) -> dict[str, Any]:
         """商品详情（bg.glo.goods.detail.get）。注意：个别商品会返回「无权访问」。"""
         return self.call("bg.glo.goods.detail.get", {"productId": int(product_id)})
@@ -522,7 +532,7 @@ class TemuProductClient:
         # 顶层空数组会让网关签名对不上（回 7000015 sign is invalid），
         # 与其让用户看到「签名无效」，不如直接说清是站点 id 没给
         if not normalized:
-            raise ValueError("取运费模板需要至少一个站点 id（siteIds 不能为空）")
+            raise ValueError("获取运费模板需至少一个站点 ID")
         return self.call(
             "bg.glo.logistics.template.get",
             {"siteIds": normalized},
@@ -533,7 +543,7 @@ class TemuProductClient:
     def warehouses(self, site_ids: list[int], supplier_id: int | None = None) -> dict[str, Any]:
         normalized = sorted({int(value) for value in site_ids if int(value) > 0})
         if not normalized:
-            raise ValueError("取仓库列表需要至少一个站点 id（siteIdList 不能为空）")
+            raise ValueError("获取仓库列表需至少一个站点 ID")
         payload: dict[str, Any] = {"siteIdList": normalized}
         if supplier_id:
             payload["supplierId"] = int(supplier_id)

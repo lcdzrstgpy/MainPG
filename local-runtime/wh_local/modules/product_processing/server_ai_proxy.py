@@ -109,6 +109,15 @@ def local_key_override(provider: str) -> str:
     return _local_key_file().get(name, "")
 
 
+def local_file_key(name: str) -> str:
+    """读取本机密钥文件里的任意字段（如 ``marketing_image_api_key``）。
+
+    与 ``local_key_override`` 同一份 ``ai_keys.local.json``，但不参与
+    ark/wuyin 的全局 key 覆盖，仅供单一链路（如精选生图）取专属 key。
+    """
+    return str(_local_key_file().get(str(name or "").strip().lower(), "")).strip()
+
+
 def granted_key(provider: str) -> str:
     """Return the granted short-lived provider key, falling back to the built-in client key.
 

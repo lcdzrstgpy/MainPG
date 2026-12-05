@@ -1303,3 +1303,47 @@ def test_restart_pauses_billed_queued_task_until_authenticated_resume(
 
     assert resumed["async_mode"] is True
     assert launched == [(task["id"], "local", "fresh-token")]
+
+
+def test_task_history_filters_marketing_mode(tmp_path: Path) -> None:
+    """历史按单件/套装筛选：set 只回套装任务，single 含无 marketing_mode 的老任务。"""
+    service = _service(tmp_path)
+
+    def _make(marketing_mode: object) -> int:
+        draft, _item = service.create_draft(
+            {
+                "source_type": "manual",
+                "title": "set-mode-product",
+                "image_url": "https://example.test/p.jpg",
+            }
+        )
+        settings = {
+            **_settings(scope=["title"]),
+            "async_mode": True,
+            "marketing_images": True,
+            "marketing_templates": ["headline_hero"],
+        }
+        if marketing_mode is not None:
+            settings["marketing_mode"] = marketing_mode
+        task = service.repository.create_task(
+            title="set-mode",
+            preflight_only=False,
+            settings=settings,
+            drafts=[draft],
+            idempotency_key=None,
+        )
+        return task["id"]
+
+    legacy_id = _make(None)  # 老任务：settings 里没有 marketing_mode
+    single_id = _make("single")
+    set_id = _make("set")
+
+    set_tasks = service.task_history(10, marketing=True, marketing_mode="set")["tasks"]
+    assert [task["task_id"] for task in set_tasks] == [set_id]
+
+    single_tasks = service.task_history(10, marketing=True, marketing_mode="single")["tasks"]
+    assert {task["task_id"] for task in single_tasks} == {legacy_id, single_id}
+
+    all_tasks = service.task_history(10, marketing=True)["tasks"]
+    assert {task["task_id"] for task in all_tasks} == {legacy_id, single_id, set_id}
+    assert {task["marketing_mode"] for task in all_tasks} == {"single", "set"}

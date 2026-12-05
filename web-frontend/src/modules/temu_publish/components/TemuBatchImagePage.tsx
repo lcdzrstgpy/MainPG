@@ -17,14 +17,14 @@ import { CAROUSEL_MAX, CAROUSEL_MIN, resolveEntryImages, sameImages } from "../d
 type Mode = "delete" | "cover" | "add" | "trim";
 
 const MODES: Array<{ key: Mode; label: string; hint: string }> = [
-  { key: "delete", label: "删除图片", hint: "按序号删掉每一行的第 N 张" },
+  { key: "delete", label: "删除图片", hint: "按序号删除每一行的第 N 张图片" },
   { key: "cover", label: "切换首图", hint: "把第 N 张移到第一位（首图）" },
   { key: "add", label: "添加图片", hint: "在第 N 张后面插入一个图片地址" },
   { key: "trim", label: "超出移除", hint: "只保留前 N 张，其余全部移除" },
 ];
 
 type Props = {
-  /** 勾选的草稿 */
+  /** 勾选的成品 */
   entries: TemuDraftEntry[];
   /** 现有图片覆盖（entry.id → 图片列表） */
   imageEdits: Record<string, string[]>;
@@ -225,13 +225,13 @@ export function TemuBatchImagePage({ entries, imageEdits, onSave, onClose }: Pro
           <label className="temu-img-edit-radio">
             <input type="radio" checked readOnly /> 产品轮播图
           </label>
-          <label className="temu-img-edit-radio is-off" title="当前草稿只有轮播图，没有 SKC 图/素材图/变种预览图">
+          <label className="temu-img-edit-radio is-off" title="当前成品只有轮播图，没有 SKC 图/素材图/变种预览图">
             <input type="radio" disabled /> 产品SKC图
           </label>
-          <label className="temu-img-edit-radio is-off" title="当前草稿只有轮播图">
+          <label className="temu-img-edit-radio is-off" title="当前成品只有轮播图">
             <input type="radio" disabled /> 产品素材图
           </label>
-          <label className="temu-img-edit-radio is-off" title="当前草稿只有轮播图">
+          <label className="temu-img-edit-radio is-off" title="当前成品只有轮播图">
             <input type="radio" disabled /> 变种预览图
           </label>
         </div>

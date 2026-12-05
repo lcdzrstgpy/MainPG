@@ -385,6 +385,10 @@ class GeneratedMedia:
     # 每次上游提交的紧凑追踪（相对本次生成开始的时间 + 该次提交的最终结果 + 合计），
     # 让排障时能看出「实际提交了几次、每次是什么结果」。不含任何原始响应体。
     provider_attempt_notes: tuple[str, ...] = ()
+    # 质检未过但保留的候选（用户口径 2026-12-04：两次不过两张都放上去，红字提醒）：
+    # 登记预览资产时写入 text_review_*，前端出「质检未通过」红标。空串=质检通过。
+    review_status: str = ""
+    review_reason: str = ""
 
 
 class ProductImageProcessor:
@@ -1515,6 +1519,7 @@ class ProductImageProcessor:
                 references,
                 timeout_seconds=timeout_seconds,
                 image_size=image_size,
+                model=model,
             )
         if _is_gptcoming_image_provider(provider):
             return self._request_gptcoming_image(
@@ -1587,6 +1592,7 @@ class ProductImageProcessor:
         *,
         timeout_seconds: float,
         image_size: str | None = None,
+        model: str | None = None,
     ) -> tuple[bytes, str]:
         """火山方舟官方生图（Seedream）：同步 JSON 一步出图。
 
@@ -1594,7 +1600,11 @@ class ProductImageProcessor:
         - ``watermark`` 必须显式 False：方舟生图默认会打「豆包AI生成」水印，商品图不能带；
         - 参考图用 **Base64 data URI** 直传（``image`` 支持 URL 或 data URI），
           因此不必先把参考图传上公网，天然免疫「上游抓不到参考图」那类问题。
+
+        ``model`` 是调用方的模型覆盖（如营销图强制 Pro）；此前该分支没把覆盖传进来，
+        导致营销图的 Pro 设置被静默忽略、全部落到默认 Flash。
         """
+
         images: list[str] = []
         for reference in references:
             content, _filename, content_type = reference[:3]
@@ -1605,7 +1615,9 @@ class ProductImageProcessor:
                 + base64.b64encode(content).decode("ascii")
             )
         payload: dict[str, Any] = {
-            "model": str(provider.get("reference_model") or provider.get("model") or "").strip(),
+            "model": str(
+                model or provider.get("reference_model") or provider.get("model") or ""
+            ).strip(),
             "prompt": prompt,
             "size": _ark_image_size(image_size or provider.get("image_size")),
             "output_format": "png",

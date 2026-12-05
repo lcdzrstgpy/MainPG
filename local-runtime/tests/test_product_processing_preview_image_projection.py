@@ -231,6 +231,64 @@ def test_v2_projection_exposes_original_main_gallery_sku_and_detail_without_copy
     assert raw["source_url"] == ""
 
 
+def test_v2_projection_keeps_qc_failed_review_flag(tmp_path: Path) -> None:
+    """V2 投影必须透出详情图「质检未通过」状态。
+
+    详情图两次质检都不过时两张候选都会保留，原生成资产行上写着
+    ``text_review_status=qc_failed``。但 V2 预检资产是从无字节 proxy 行拼装的，
+    proxy 不复制这两个字段，导致预检页没有红色提醒。这里锁住投影层的合并逻辑。
+    """
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    media = GeneratedMedia(
+        stage="detail_image",
+        content=_jpeg("blue"),
+        content_type="image/jpeg",
+        suffix=".jpg",
+        provider="ai-photo",
+        model="test-model",
+        reference_count=1,
+        review_status="qc_failed",
+        review_reason="AI 质检未通过，请人工复核",
+    )
+    asset = service.preview_images.register_generated(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=media,
+    )
+    projected = service.preview_images.project_item_images(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        result={
+            "detail_image_paths": [asset["preview_url"]],
+            "image_manifest_v2": {"detail_asset_ids": [asset["media_asset_id"]]},
+        },
+        saved={},
+        workspace_id="ws",
+        media_contract_version=2,
+    )
+    detail = next(
+        item
+        for item in projected["assets"]
+        if item["media_asset_id"] == asset["media_asset_id"]
+    )
+    assert detail["text_review_status"] == "qc_failed"
+    assert detail["text_review_reason"] == "AI 质检未通过，请人工复核"
+    # 轮播准入要靠这个查询按 URL 取回质检状态：qc_failed 不得进轮播。
+    assert (
+        service.preview_images.review_status_for_preview_url(
+            asset["preview_url"], "ws"
+        )
+        == "qc_failed"
+    )
+    assert (
+        service.preview_images.review_status_for_preview_url(
+            "https://example.com/not-a-preview.jpg", "ws"
+        )
+        == ""
+    )
+
+
 def test_v2_projection_pending_source_has_no_preview_url(tmp_path: Path) -> None:
     service, task_id, _draft_id = _seeded_v2_product(tmp_path, materialize=False)
     preview = service.task_preview(task_id, workspace_id="ws")
@@ -549,6 +607,107 @@ def test_saved_legacy_preview_asset_ids_resolve_to_current_v2_proxies(tmp_path: 
     assert proxy["preview_url"]
     assert len(manifest["detail_asset_ids"]) == 1
     assert manifest["detail_asset_ids"][0] == manifest["main_asset_id"]
+
+
+def test_grid_summary_is_hidden_from_preview_and_material_library(tmp_path: Path) -> None:
+    """四宫格拼图只是生成链路的内部传输产物：素材库/预览只给拆好的 4 张轮播图。"""
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=False)
+    summary = service.preview_images.register_generated(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=GeneratedMedia(
+            stage="grid_image_summary",
+            content=_jpeg("white"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="local-compose",
+            model="pillow",
+            reference_count=4,
+        ),
+    )
+    task = service.repository.get_task(task_id, "ws")
+    assert task is not None
+    item = task["items"][0]
+    result = dict(item["result"] or {})
+    result["grid_image_summary_path"] = summary["preview_url"]
+    service.repository.finish_task(
+        task_id,
+        [{"item_id": item["id"], "status": "completed", "reason": "", "result": result}],
+        output_file="",
+        error_report_file="",
+        video_manifest_file="",
+        workspace_id="ws",
+    )
+
+    preview = service.task_preview(task_id, workspace_id="ws")["items"][0]
+    assert all(
+        asset["media_asset_id"] != summary["media_asset_id"]
+        for asset in preview["assets"]
+    )
+    assert all(
+        summary["preview_url"] not in str(asset.get("preview_url") or "")
+        for asset in preview["assets"]
+    )
+
+
+def test_old_task_carousel_bindings_do_not_leak_into_new_task(tmp_path: Path) -> None:
+    """旧任务的轮播绑定属于旧产物：新任务素材库里不能再出现它的图为「AI 处理图」。"""
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=False)
+    draft = service.repository.get_draft(draft_id, workspace_id="ws")
+    assert draft is not None
+    previous = service.repository.create_task(
+        title="previous",
+        preflight_only=False,
+        settings={},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="ws",
+    )
+    generated = service.preview_images.register_generated(
+        task_id=int(previous["id"]),
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=GeneratedMedia(
+            stage="grid_image_1",
+            content=_jpeg("blue"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="test",
+            model="test",
+            reference_count=1,
+        ),
+    )
+    service.media_assets.bind_asset(
+        workspace_id="ws",
+        asset_id=generated["media_asset_id"],
+        product_draft_id=draft_id,
+        task_id=int(previous["id"]),
+        role="carousel",
+        slot_id="carousel.hero",
+        sort_order=0,
+    )
+    # 模拟旧版本已经为当前任务落下的代理行：仅靠绑定过滤不够，投影也要跳过它。
+    service.preview_images.register_media_proxy(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media_asset_id=generated["media_asset_id"],
+        origin="generated",
+    )
+
+    preview = service.task_preview(task_id, workspace_id="ws")["items"][0]
+    assert all(
+        asset["media_asset_id"] != generated["media_asset_id"]
+        for asset in preview["assets"]
+    )
+    # 旧绑定仍在，只是不会被新任务的投影读取。
+    bindings = service.media_assets.list_bindings("ws", product_draft_id=draft_id)
+    assert any(
+        binding["asset_id"] == generated["media_asset_id"]
+        and int(binding.get("task_id") or 0) == int(previous["id"])
+        for binding in bindings
+    )
 
 
 def _seeded_v1_product(tmp_path: Path) -> tuple[ProductProcessingService, int, int]:

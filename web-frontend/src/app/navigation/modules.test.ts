@@ -29,10 +29,7 @@ test("top level navigation groups image services, overseas listing, data and set
     "dashboard",
     "ai_image_service",
     "overseas_listing",
-    "data_insights",
-    "order_profit",
-    "order_profit_cost_workflow",
-    "order_profit_profit_workflow",
+    "sourcing_workflow",
     "personal_center",
     "system_settings",
   ]);
@@ -40,10 +37,7 @@ test("top level navigation groups image services, overseas listing, data and set
     "工作台",
     "图像服务",
     "海外上架",
-    "数据信息",
-    "数据采集",
-    "成本填入",
-    "利润核算（暂定）",
+    "商品核价及利润",
     "个人中心",
     "系统设置",
   ]);
@@ -55,12 +49,14 @@ test("image service nests the existing workflows one level deeper", () => {
   assert.equal(imageService?.label, "图像服务");
   assert.deepEqual(imageService?.children.map((child) => child.id), [
     "product_workflow",
+    "marketing_workflow",
     "pod_workflow",
     "combo_workflow",
     "ai_video",
   ]);
   assert.deepEqual(imageService?.children.map((child) => child.label), [
     "产品处理",
+    "精选处理",
     "POD定制",
     "商品自定义",
     "AI 视频（实验）",
@@ -75,6 +71,26 @@ test("image service nests the existing workflows one level deeper", () => {
     "product_processing_sourcing",
     "dimension_canvas",
   ]);
+
+  // 精选处理与产品处理/POD定制同级：单件入口 + 共用历史记录。
+  // 套装精选入口暂时隐藏（先专心做单品精选），页面组件与后端能力保留。
+  const marketingWorkflow = findGroup("marketing_workflow");
+  assert.equal(marketingWorkflow?.label, "精选处理");
+  assert.equal(marketingWorkflow?.defaultChildId, "product_processing_marketing");
+  assert.deepEqual(marketingWorkflow?.children.map((child) => child.id), [
+    "product_processing_marketing",
+    "product_processing_marketing_history",
+  ]);
+  assert.deepEqual(marketingWorkflow?.children.map((child) => child.label), [
+    "单件精选",
+    "历史记录",
+  ]);
+  assert.ok(
+    workspacePageModules.some((module) => module.id === "product_processing_marketing_history"),
+  );
+  assert.ok(
+    !workspacePageModules.some((module) => module.id === "product_processing_marketing_set"),
+  );
 
   // 海外上架（原「发布商品」）：草稿库在前、发布页在后；默认进来停在草稿库
   // （空发布表单没什么可填的，先让用户看到有哪些成品可发）。
@@ -130,24 +146,17 @@ test("overseas listing keeps the publish page and draft library side by side", (
   const overseas = findGroup("overseas_listing");
 
   assert.equal(overseas?.label, "海外上架");
-  // 默认停在草稿库而不是发布页：空发布表单没什么可填的，先让用户看到有哪些成品可发
-  // （合并 release/1.5.8 时保留的 bigdogbujiao 决定，对方分支默认是 temu_publish）
   assert.equal(overseas?.defaultChildId, "temu_draft_library");
-  assert.deepEqual(overseas?.children.map((child) => child.id), [
-    "temu_draft_library",
-    "temu_publish",
-    "temu_publish_history",
-  ]);
+  assert.deepEqual(overseas?.children.map((child) => child.id), ["temu_draft_library", "temu_publish", "temu_publish_history"]);
 });
 
-test("data insights groups sourcing profit and store data management", () => {
-  const dataInsights = findGroup("data_insights");
-
-  assert.equal(dataInsights?.label, "数据信息");
-  assert.deepEqual(dataInsights?.children.map((child) => child.id), ["sourcing_workflow"]);
-  assert.deepEqual(dataInsights?.children.map((child) => child.label), ["商品核价及利润"]);
+test("sourcing profit is a top-level group without retired store data", () => {
+  // 「数据信息」外壳已拆；订单利润已下架不再出现在导航里
+  assert.equal(findGroup("data_insights"), undefined);
+  assert.equal(findGroup("order_profit"), undefined);
 
   const sourcingWorkflow = findGroup("sourcing_workflow");
+  assert.equal(sourcingWorkflow?.label, "商品核价及利润");
   assert.equal(sourcingWorkflow?.defaultChildId, "sourcing_ledger");
   assert.deepEqual(sourcingWorkflow?.children.map((child) => child.id), [
     "sourcing_ledger",
@@ -156,20 +165,11 @@ test("data insights groups sourcing profit and store data management", () => {
     "profit_activity_products",
   ]);
 
-  const storeData = findGroup("order_profit");
-  assert.equal(storeData?.defaultChildId, "order_profit_capture");
-  assert.deepEqual(
-    storeData?.children.filter((child) => !isWorkspaceNavigationGroup(child) && !child.hiddenFromSidebar).map((child) => child.id),
-    ["order_profit_binding"],
-  );
-  assert.deepEqual(findGroup("order_profit_temu_group")?.children.map((child) => child.id), [
-    "order_profit_capture", "order_profit_orders",
-  ]);
-  assert.deepEqual(findGroup("order_profit_freight_group")?.children.map((child) => child.id), ["order_profit_freight"]);
-  assert.equal(findGroup("order_profit_cost_workflow")?.defaultChildId, "order_profit_costs");
-  assert.equal(findGroup("order_profit_profit_workflow")?.defaultChildId, "order_profit_profit");
-  // 合并前的单页入口仍保留在页面路由里，避免浏览器已保存的旧页签失效。
+  // 已下架/合并前的旧页签仍保留在页面模块注册里，避免浏览器已保存的旧页签失效。
   for (const legacyId of [
+    "order_profit_overview",
+    "order_profit_orders",
+    "order_profit_capture",
     "order_profit_home",
     "order_profit_traffic",
     "order_profit_recon",
@@ -191,7 +191,6 @@ test("personal center and system settings split their panels", () => {
     "系统版本",
     "偏好设置",
     "存储空间",
-    "数据迁移",
     "插件设置",
   ]);
 
@@ -227,6 +226,11 @@ test("system admin module is not registered in user-visible workspace navigation
 test("every sidebar leaf module has a full page definition (no half-registered entries)", () => {
   const pageById = new Map(workspacePageModules.map((module) => [module.id, module]));
   const missing: string[] = [];
+  // 侧栏显示名可以与页签标题不同（如「单件精选」页签仍叫「精选处理」），
+  // 这里显式登记这类别名，避免把有意为之的差异当成漏项。
+  const sidebarLabelAliases: Record<string, string> = {
+    product_processing_marketing: "精选处理",
+  };
 
   type NavNode = {
     id: string;
@@ -238,7 +242,8 @@ test("every sidebar leaf module has a full page definition (no half-registered e
   const walk = (node: NavNode, path: string) => {
     const page = pageById.get(node.id);
     if (page) {
-      assert.equal(page.label, node.label, `${node.id} 的 label 在分组和扁平表里不一致`);
+      const expectedPageLabel = sidebarLabelAliases[node.id] ?? node.label;
+      assert.equal(page.label, expectedPageLabel, `${node.id} 的 label 在分组和扁平表里不一致`);
       return;
     }
     const children = node.children ?? [];

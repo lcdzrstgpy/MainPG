@@ -13,6 +13,7 @@ PROCESSING_SCOPE_OPTIONS = {
     "product_dimensions": "产品尺寸",
     "four_grid": "智能生图",
     "detail_images": "详情图",
+    "marketing_images": "精选处理",
     "sku_images": "SKU 图",
     "qualification": "资质",
 }
@@ -63,6 +64,16 @@ class ComboSourceAddRequest(BaseModel):
     draft_id: int | None = None
     title: str = ""
     url: str = ""
+
+
+class MarketingGenerateRequest(BaseModel):
+    """精选处理独立生成：一个草稿、一个版式、一张营销图。"""
+
+    draft_id: int
+    template: str = Field(default="headline_hero", description="版式：headline_hero / action_proof")
+    # 出图模式：single=单件（默认，行为与旧版一致）；set=套装（多件套：强制数件数、
+    # 本地合成 hero 保件数、择优/终检加件数判据）。
+    mode: Literal["single", "set"] = "single"
 
 
 class ComboProcessRequest(BaseModel):
@@ -136,6 +147,25 @@ class DraftProcessRequest(BaseModel):
     size: bool = True
     grid_image: bool = True
     detail_image: bool = True
+    # 精选处理：AI 出照片层 + 本地排版合成营销图，产出追加进轮播图。默认关。
+    marketing_images: bool = False
+    # 精选版式（marketing_images=True 时生效）：从版式库选 3 个左右；
+    # 可选 headline_hero / action_proof / icon_grid / material_strip / use_cases。
+    marketing_templates: list[str] = Field(default_factory=list)
+    # 精选图生图档位：highest=Seedream Pro（默认，质量优先）；standard=Seedream Flash。
+    marketing_image_tier: str = "highest"
+    # 多角度出图：默认开。各输出位轮换朝向 + 轮换参考图，避免一批图全是同一个姿势；
+    # 关闭后所有版式统一正向，行为回到旧版。白底主图始终正向，不受此开关影响。
+    marketing_pose_variety: bool = True
+    # 共通模板：auto=按品类默认；bright=明亮影棚；dark=暗色质感；white=纯白极简；
+    # lifestyle=生活场景。选定后不再按品类写死亮暗（工具也能选亮色）。
+    marketing_style_template: str = "auto"
+    # 用户填写的「重要信息」（选填）：卖点进英文文案，场景/氛围影响生图；
+    # 原文绝不画进图片（照片层不拼这段文字）。
+    marketing_key_info: str = ""
+    # 精选出图模式：single=单件（默认，行为与旧版一致，含标题线索自动检测）；
+    # set=套装（多件套：强制数件数、本地合成 hero 保件数、择优/终检加件数判据）。
+    marketing_mode: Literal["single", "set"] = "single"
     product_video_template: bool = False
     cos_upload: bool = True
     strict_external: bool = False
@@ -223,6 +253,7 @@ class DraftProcessRequest(BaseModel):
             "product_dimensions": self.size,
             "four_grid": self.grid_image,
             "detail_images": self.detail_image,
+            "marketing_images": self.marketing_images,
             "sku_images": self.image_rewrite,
             "qualification": bool(self.qualification_mode) if isinstance(self.qualification_mode, bool) else True,
         }
@@ -237,6 +268,7 @@ class DraftProcessRequest(BaseModel):
             self.size = "product_dimensions" in scope
             self.grid_image = "four_grid" in scope
             self.detail_image = "detail_images" in scope
+            self.marketing_images = "marketing_images" in scope
             self.image_rewrite = "sku_images" in scope
             if isinstance(self.qualification_mode, bool):
                 self.qualification_mode = "strict" if (self.qualification_mode and "qualification" in scope) else "standard"
@@ -246,6 +278,9 @@ class DraftProcessRequest(BaseModel):
                 self.qualification_mode = "standard"
         if self.include_product_video:
             self.product_video_template = True
+        if not self.marketing_images:
+            # 没跑营销图时套装模式无意义，归一成 single 防脏数据进 settings。
+            self.marketing_mode = "single"
         return self
 
 

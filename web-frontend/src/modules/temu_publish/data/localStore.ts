@@ -1,4 +1,6 @@
 import type { TemuCategory } from "../types";
+import { parseRejectedAttrValue } from "./errorExplain";
+import { rememberBadAttrValue, storageScope } from "./attrPicksStore";
 
 /**
  * 发布页的本机数据：模板 + 发布失败记录。
@@ -95,9 +97,9 @@ const FAILURE_KEY = "temu_publish_failures";
 const MAX_FAILURES = 100;
 
 /**
- * 草稿 → Temu 类目路径。
+ * 成品 → Temu 类目路径。
  *
- * `auto: true` 表示这条是**按标题自动匹配**出来的（入草稿库时补的），不是人工选过的：
+ * `auto: true` 表示这条是**按标题自动匹配**出来的（入成品库时补的），不是人工选过的：
  * 只是「大概方向」，发布前最好扫一眼。人工选过的 memo 不带这个标记。
  */
 export type DraftCategoryMemo = {
@@ -107,13 +109,32 @@ export type DraftCategoryMemo = {
   auto?: boolean;
 };
 
-const DRAFT_CATEGORY_KEY = "temu_draft_category_v1";
+/**
+ * v2：v1 的**自动**认领被证实会中毒（英文标题 → 隐藏类目 29158 → 错误属性问卷 →
+ * 满屏瞎填），升级时只保留人工选过的；自动的拿新逻辑（属性锚定 + 互验）重配。
+ */
+const DRAFT_CATEGORY_KEY = "temu_draft_category_v2";
+const DRAFT_CATEGORY_KEY_V1 = "temu_draft_category_v1";
 
 export const localStore = {
   /** 当前登录账号的本机存储后缀（别处自己拼 key 时用）。 */
   storageScope: scope,
-  draftCategories: (): Record<string, DraftCategoryMemo> => read(DRAFT_CATEGORY_KEY, {}),
-  /** 记住某条草稿的类目：下次「用于发布」直接选中，草稿库也能显示路径。 */
+  draftCategories: (): Record<string, DraftCategoryMemo> => {
+    try {
+      const raw = window.localStorage.getItem(`${DRAFT_CATEGORY_KEY}:${scope()}`);
+      if (raw != null) return JSON.parse(raw) as Record<string, DraftCategoryMemo>;
+      // v1 → v2 迁移：只留人工选过的（memo.auto 的全是旧算法猜的）
+      const legacy = read<Record<string, DraftCategoryMemo>>(DRAFT_CATEGORY_KEY_V1, {});
+      const manual = Object.fromEntries(
+        Object.entries(legacy).filter(([, memo]) => memo && !memo.auto),
+      );
+      write(DRAFT_CATEGORY_KEY, manual);
+      return manual;
+    } catch {
+      return {};
+    }
+  },
+  /** 记住某条成品的类目：下次「用于发布」直接选中，成品库也能显示路径。 */
   rememberDraftCategory: (draftId: string, path: TemuCategory[], options?: { auto?: boolean }) => {
     if (!draftId || !path.length) return;
     const next = { ...localStore.draftCategories() };
@@ -146,6 +167,11 @@ export const localStore = {
   addFailure: (failure: PublishFailure) => {
     const next = [failure, ...localStore.failures()].slice(0, MAX_FAILURES);
     write(FAILURE_KEY, next);
+    // 失败教训进黑名单：被 Temu 判「不是有效值」的 (属性, 值) 以后不再估
+    const rejected = parseRejectedAttrValue(failure.reason || "");
+    if (rejected) {
+      rememberBadAttrValue(storageScope(), rejected.name, rejected.value);
+    }
     return next;
   },
   removeFailure: (id: string) => {

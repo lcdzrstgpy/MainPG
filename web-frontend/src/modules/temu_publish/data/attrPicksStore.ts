@@ -5,14 +5,14 @@ import type { AttrPickMap } from "./attributeModel";
  *
  * 两套东西：
  * 1. **按叶子类目**记「上次怎么填的」（连发同款时下一个商品直接沿用）；
- * 2. **按草稿**记「入草稿库时自动估的那一份」，点「用于发布」时直接带进发布页。
+ * 2. **按成品**记「入成品库时自动估的那一份」，点「用于发布」时直接带进发布页。
  *
  * 都按账号隔离：同一台电脑换账号登录，不能把上一个人选的属性带出来。
  */
 
 /**
  * 「当前这一条」的属性选择：**只用于刷新页面后恢复**，任何来源都写
- * （包括自动填和草稿库估好铺进来的值）。
+ * （包括自动填和成品库估好铺进来的值）。
  *
  * 和历史分开的原因：历史是「同类目下次沿用」的依据，写进历史等于教它
  * 「以后都这么填」。自动铺的值不是用户的决定，混进去会污染整个类目。
@@ -25,9 +25,9 @@ export const ATTR_PICKS_KEY_V1 = "temu_publish_attr_picks_v1";
 /** 按类目留多少份历史：够覆盖日常几个类目，又不至于把本地存储撑大 */
 export const ATTR_PICKS_HISTORY_MAX = 20;
 
-/** 草稿 → 入草稿库时自动估出来的属性。 */
+/** 成品 → 入成品库时自动估出来的属性。 */
 export const DRAFT_ATTR_PREFILL_KEY = "temu_publish_draft_attr_prefill_v1";
-/** 草稿预填留多少条：草稿库一页 30 条，留 200 够翻好几页 */
+/** 成品预填留多少条：成品库一页 30 条，留 200 够翻好几页 */
 export const DRAFT_ATTR_PREFILL_MAX = 200;
 
 export type AttrPicksHistory = Record<string, { picks?: AttrPickMap; at?: number }>;
@@ -43,10 +43,14 @@ export type DraftAttrPrefill = {
   guessed?: number;
   /** 哪些 pid 是猜的（没有依据、取的是第一个可用选项） */
   guessedPids?: number[];
+  /** 猜了什么（发布前透明化用）：[{name: 属性名, value: 填的值}] */
+  guessedItems?: Array<{ name: string; value: string }>;
+  /** 必填但估不出来的属性名（进「待人工」清单） */
+  manualNames?: string[];
   /**
    * 估这一份时「同类目历史」的版本（时间戳）。
    * 之后用户在发布页把属性改对了，历史会变新 —— 这里对不上就说明该重估，
-   * 否则其他草稿还留着旧的猜测值。
+   * 否则其他成品还留着旧的猜测值。
    */
   historyAt?: number;
 };
@@ -105,6 +109,28 @@ export function readAttrPicksHistory(scope: string, catId: number): AttrPickMap 
  * 按 at 排序会变成「保留最旧的、丢掉刚写的」。先 delete 再赋值，让 key 落到
  * 对象末尾，`slice(-N)` 拿到的就是最近写入的。
  */
+/**
+ * 跨类目按 pid 收集「最近一次真实选择」。
+ *
+ * pid 是 Temu 的全局属性 id：换类目遇到同一个属性（品牌/材质这类通用属性），
+ * 用户上次在**别的类目**怎么填的同样有参考价值 —— 这是同类目历史没有命中时的
+ * 下一级证据。只收历史（= 用户确认过的值），自动估填的本来就不进历史。
+ */
+export function readAttrPicksHistoryLatest(scope: string): AttrPickMap {
+  const all = readJson<AttrPicksHistory>(`${ATTR_PICKS_KEY}:${scope}`, {});
+  const merged: AttrPickMap = {};
+  // 按 at 从旧到新遍历，后写的覆盖先写的 = 每个 pid 留最近一次
+  const entries = Object.values(all ?? {}).sort((a, b) => (a?.at ?? 0) - (b?.at ?? 0));
+  for (const entry of entries) {
+    for (const [pid, pick] of Object.entries(entry?.picks ?? {})) {
+      if (pick && (Number(pick.vid) > 0 || String(pick.text ?? "").trim())) {
+        merged[Number(pid)] = pick;
+      }
+    }
+  }
+  return merged;
+}
+
 export function saveAttrPicksHistory(scope: string, catId: number, picks: AttrPickMap): void {
   if (!catId) return;
   const key = `${ATTR_PICKS_KEY}:${scope}`;
@@ -149,7 +175,7 @@ export function readAttrPicksHistoryAt(scope: string, catId: number): number {
   return Number(legacy?.catId ?? 0) === catId ? Number(legacy?.at ?? 0) : 0;
 }
 
-/** 读出全部草稿的估填结果（草稿 id → 预填）。 */
+/** 读出全部成品的估填结果（成品 id → 预填）。 */
 export function readDraftAttrPrefills(scope: string): Record<string, DraftAttrPrefill> {
   const all = readJson<Record<string, DraftAttrPrefill>>(
     `${DRAFT_ATTR_PREFILL_KEY}:${scope}`,
@@ -159,9 +185,9 @@ export function readDraftAttrPrefills(scope: string): Record<string, DraftAttrPr
 }
 
 /**
- * 写入一批草稿的估填结果，并裁剪总量。
+ * 写入一批成品的估填结果，并裁剪总量。
  *
- * 按条写而不是整份覆盖：草稿库分页加载，只写本页看到的那几条，
+ * 按条写而不是整份覆盖：成品库分页加载，只写本页看到的那几条，
  * 不能把别的页算好的结果冲掉。
  */
 export function saveDraftAttrPrefills(
@@ -176,4 +202,55 @@ export function saveDraftAttrPrefills(
     all[id] = prefill;
   }
   writeJson(key, Object.fromEntries(Object.entries(all).slice(-DRAFT_ATTR_PREFILL_MAX)));
+}
+
+/** 删掉某条成品的估填结果（类目属性变了要重估时用）。 */
+export function deleteDraftAttrPrefill(scope: string, draftId: string): void {
+  if (!draftId) return;
+  const key = `${DRAFT_ATTR_PREFILL_KEY}:${scope}`;
+  const all = readJson<Record<string, DraftAttrPrefill>>(key, {});
+  if (!(draftId in all)) return;
+  delete all[draftId];
+  writeJson(key, all);
+}
+
+/**
+ * 失败教训黑名单：被 Temu 判「不是有效值」的 (属性名, 值)。
+ *
+ * 「属性[颜色]…关键词属性 默认 不是有效值」这种被拒过一次的组合，
+ * 估填/自动填永远不该再给 —— 否则同一个坑反复踩。
+ */
+export const ATTR_VALUE_BLACKLIST_KEY = "temu_publish_attr_value_blacklist_v1";
+/** 每个属性名留多少个坏值：够挡住常见坑，又不把存储撑大 */
+const ATTR_BAD_VALUES_MAX = 20;
+
+export function rememberBadAttrValue(scope: string, attrName: string, value: string): void {
+  const name = String(attrName ?? "").trim();
+  const bad = String(value ?? "").trim();
+  if (!name || !bad) return;
+  const key = `${ATTR_VALUE_BLACKLIST_KEY}:${scope}`;
+  const all = readJson<Record<string, string[]>>(key, {});
+  const values = all[name] ?? [];
+  if (values.includes(bad)) return;
+  values.push(bad);
+  all[name] = values.slice(-ATTR_BAD_VALUES_MAX);
+  writeJson(key, all);
+}
+
+/** 读黑名单：属性名 → 坏值列表。 */
+export function readAttrValueBlacklist(scope: string): Record<string, string[]> {
+  const all = readJson<Record<string, string[]>>(
+    `${ATTR_VALUE_BLACKLIST_KEY}:${scope}`,
+    {},
+  );
+  return all && typeof all === "object" ? all : {};
+}
+
+/** 建一个 (属性名, 值) → 是否拉黑 的判定（估填/自动填共用）。 */
+export function badAttrValuePredicate(
+  scope: string,
+): (name: string, value: string) => boolean {
+  const blacklist = readAttrValueBlacklist(scope);
+  return (name, value) =>
+    (blacklist[String(name ?? "").trim()] ?? []).includes(String(value ?? "").trim());
 }

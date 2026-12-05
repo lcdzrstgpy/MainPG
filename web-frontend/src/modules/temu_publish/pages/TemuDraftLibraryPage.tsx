@@ -4,23 +4,31 @@ import { createPortal } from "react-dom";
 import { httpBlob } from "../../../transport/http/client";
 import { temuPublishApi } from "../api/temuPublishApi";
 import { TemuDraftBulkBar, type BulkField } from "../components/TemuDraftBulkBar";
+import { BackupDialog } from "../components/BackupDialog";
 import { localStore, parsePublishError } from "../data/localStore";
 import type { DraftCategoryMemo, ProductTemplate, VariantTemplate } from "../data/localStore";
 import { BatchManualConfig } from "../components/BatchManualConfig";
 import { TemuBatchEditPage, type BatchEditField } from "../components/TemuBatchEditPage";
 import { TemuBatchImagePage } from "../components/TemuBatchImagePage";
 import { DEFAULT_SHIPMENT_DAYS } from "../components/ShipmentDaysPicker";
-import { categorySearchTexts } from "../utils/categoryMatch";
+import {
+  categoryQueryPlan,
+  decideCategoryPath,
+  type CategoryQueryResult,
+} from "../utils/categoryMatch";
 import { categoryPathFromDto, categoryName } from "../utils/categoryPath";
-import { buildDraftForPublish } from "../data/batchPublish";
+import { buildDraftForPublish, isTransientPublishError } from "../data/batchPublish";
 import { DRAFT_IMAGES_KEY, resolveEntryImages } from "../data/draftImages";
 import { DRAFT_SKU_FIELDS_KEY, type SkuFieldStore } from "../data/skuPricing";
 import { precheckBatchItem, precheckFixTarget } from "../data/batchPrecheck";
 import { autoFillSourceTexts } from "../data/attrAutofill";
 import { estimateAttributePicks } from "../data/attrEstimate";
 import {
+  badAttrValuePredicate,
+  deleteDraftAttrPrefill,
   readAttrPicksHistory,
   readAttrPicksHistoryAt,
+  readAttrPicksHistoryLatest,
   readDraftAttrPrefills,
   saveDraftAttrPrefills,
   storageScope,
@@ -37,7 +45,7 @@ import type {
   TemuPublishPrefill,
   TemuWarehouseGroup,
 } from "../types";
-import { TEMU_LIBRARY_FOCUS_KEY } from "../types";
+import { TEMU_LIBRARY_FOCUS_KEY, TEMU_LIBRARY_RETRY_EVENT, TEMU_LIBRARY_RETRY_KEY } from "../types";
 import "../styles/temuPublish.css";
 
 type Filter = "all" | "ai" | "pod";
@@ -59,12 +67,12 @@ const DRAFT_REMARKS_KEY = "temu_draft_remarks_v1";
  */
 const PAGE_SIZE = 30;
 /**
- * 入草稿库时自动按标题匹配 Temu 类目：一次最多补这么多条、并发这么多路。
+ * 入成品库时自动按标题匹配 Temu 类目：一次最多补这么多条、并发这么多路。
  * 限流是为了别在打开页面时同时打几十个 category.match（网关有每分钟限流）。
  */
 const AUTO_LIMIT = 24;
 /**
- * 入草稿库时就给每条草稿把产品属性估一遍。
+ * 入成品库时就给每条成品把产品属性估一遍。
  *
  * 一次最多处理这么多条：同一类目只打一次 attrs（后端还有 1 小时缓存），
  * 限流只是防止一次开页面把网关打满；剩下的下次进页面继续。
@@ -75,6 +83,17 @@ const AUTO_CONCURRENCY = 3;
 const SEARCH_DEBOUNCE_MS = 300;
 
 /** 本机存储按登录账号分 key：换账号不能看到上一个人的编辑/备注/隐藏/分类。 */
+/** 批量剩余时间预估：按已完成条目的平均耗时估算（完成后才显示） */
+function batchEtaText(state: { done?: number; total?: number; startedAt?: number }): string {
+  const { done = 0, total = 0, startedAt = 0 } = state;
+  if (!done || !total || !startedAt) return "";
+  const elapsedSeconds = (Date.now() - startedAt) / 1000;
+  const remainSeconds = Math.round((elapsedSeconds / done) * (total - done));
+  if (remainSeconds < 30) return "，预计剩余不足 1 分钟";
+  if (remainSeconds < 3600) return `，预计剩余约 ${Math.max(1, Math.round(remainSeconds / 60))} 分钟`;
+  return `，预计剩余约 ${Math.floor(remainSeconds / 3600)} 小时 ${Math.round((remainSeconds % 3600) / 60)} 分钟`;
+}
+
 function scoped(key: string): string {
   return `${key}:${localStore.storageScope()}`;
 }
@@ -108,7 +127,7 @@ function loadDraftEdits(): Record<string, TemuDraftEdit> {
   }
 }
 
-/** 「按变种改」的结果：草稿 id → 变种 key → 改过的字段（只存改过的） */
+/** 「按变种改」的结果：成品 id → 变种 key → 改过的字段（只存改过的） */
 function loadDraftSkuFields(): SkuFieldStore {
   try {
     const raw = window.localStorage.getItem(scoped(DRAFT_SKU_FIELDS_KEY));
@@ -143,7 +162,7 @@ const EDIT_FIELDS: Array<{ key: keyof TemuDraftEdit; label: string; placeholder?
 ];
 
 /**
- * 这条草稿还缺什么才能直接发（发布 payload 里缺了会被 Temu 拒的字段）。
+ * 这条成品还缺什么才能直接发（提交内容里缺失会被平台驳回的字段）。
  *
  * 依据 docs/temu-goods-add-成功样例.json 的必填结构 + 实测清单：
  * 类目 / 申报价 / 货号 / 重量 / 三边尺寸 是硬性前置，库存 0 允许（商品建出来是不可售）。
@@ -153,7 +172,7 @@ function draftMissingFields(
   categoryMemo: Record<string, DraftCategoryMemo>,
 ): string[] {
   const missing: string[] = [];
-  // 只认「发布页真选过」的 Temu 类目：草稿自带的 category_name 是自由文本，
+  // 只认「发布页真选过」的 Temu 类目：成品自带的 category_name 是自由文本，
   // 不是类目 id，发布时照样得选，所以不能算齐
   if (!categoryMemo[entry.id]?.label) missing.push("类目");
   const price = Number(entry.declared_price);
@@ -300,13 +319,13 @@ function DraftThumb({
 }
 
 /**
- * 草稿里的金额都是「元」（POD 导出表、AI 结果口径一致），发布页用「分」。
+ * 成品里的金额都是「元」（POD 导出表、AI 结果口径一致），发布页用「分」。
  * 带入时统一 ×100，避免把 ¥150 当成 1.5 元发出去。
  */
 /**
  * 价格文本：四舍五入到「分」（两位小数）后去掉多余的零。
  *
- * 草稿里的价可能带多位小数（导出表按成本算出来的），直接带进发布页会在提交时
+ * 成品里的价可能带多位小数（导出表按成本算出来的），直接带进发布页会在提交时
  * 被「最多两位小数」拦下；这里先规整到分，用户看到的数和最终提交的一分不差。
  */
 function moneyText(value: number | string | null | undefined): string {
@@ -335,7 +354,7 @@ function dimensionText(entry: TemuDraftEntry): string {
   return parts.every((item) => item === "-") ? "—" : `${parts.join(" × ")} cm`;
 }
 
-/** 变种规格：颜色 / 尺码（名称取草稿里的变种属性名）。 */
+/** 变种规格：颜色 / 尺码（名称取成品里的变种属性名）。 */
 function specText(entry: TemuDraftEntry): string {
   const pairs = [
     entry.spec_name_1 && entry.spec_value_1 ? `${entry.spec_name_1}：${entry.spec_value_1}` : "",
@@ -344,7 +363,7 @@ function specText(entry: TemuDraftEntry): string {
   return pairs.length ? pairs.join(" · ") : "—";
 }
 
-/** 站点下面的第二行：优先显示上次选过的 Temu 类目，其次草稿自带类目，都没有才提示去发布页选。 */
+/** 站点下面的第二行：优先显示上次选过的 Temu 类目，其次成品自带类目，都没有才提示去发布页选。 */
 function siteCategoryLabel(
   entry: TemuDraftEntry,
   memo: Record<string, DraftCategoryMemo>,
@@ -357,7 +376,7 @@ function siteCategoryLabel(
 /**
  * 类目这一格的三态：
  * - picked：发布页真选过 Temu 叶子类目，能直接发
- * - draft：只有草稿自带的分类（POD 模板里手填的文字、AI 采集的路径），
+ * - draft：只有成品自带的分类（POD 模板里手填的文字、AI 采集的路径），
  *   它**不是** Temu 类目 ID，发布前还得去发布页选一次
  * - none：两样都没有，必须选
  */
@@ -379,7 +398,7 @@ function leafCatIdOf(path?: TemuCategory[]): number {
  *
  * 为什么不用组件 state：跑批途中切到别的模块，本页会被卸载（WorkspaceShell 是条件渲染），
  * 而旧批次还在后台一条条提交。切回来 state 归零 → 用户以为没在跑 → 再开一批 →
- * 同一批草稿被提交两次（接口非幂等，店铺里就多出重复商品）。
+ * 同一批成品被提交两次（接口非幂等，店铺里就多出重复商品）。
  * 存 localStorage 连刷新都能识别；2 分钟没心跳视为已死（刷新会真的杀掉 JS 循环）。
  */
 const BATCH_RUN_KEY = "temu_publish_batch_running_at";
@@ -387,21 +406,21 @@ const BATCH_STOP_KEY = "temu_publish_batch_stop";
 const BATCH_HEARTBEAT_TIMEOUT = 120_000;
 
 /**
- * 一批活：同一个产品模板（= 同一个 Temu 末级类目）下的若干条草稿。
+ * 一批活：同一个产品模板（= 同一个 Temu 末级类目）下的若干条成品。
  *
- * 为什么必须分组：勾选的一批草稿经常横跨好几个类目（一个店铺一天几十款，
+ * 为什么必须分组：勾选的一批成品经常横跨好几个类目（一个店铺一天几十款，
  * 托特包/化妆包/桌布混在一起勾）。拿第一条标题匹配出来的类目套给整批，
  * 属性对不上的会失败，属性对得上的就被**发成错类目**——后者比失败更难收拾。
  */
 type BatchGroup = {
   /**
-   * 这个类目的产品模板。`null` = 还没存过，等「按草稿自动拼一份」（见 buildAutoTemplate）。
+   * 这个类目的产品模板。`null` = 还没存过，等「按成品自动拼一份」（见 buildAutoTemplate）。
    * 自动拼也拼不出（必填属性估不全）才整组跳过。
    */
   template: ProductTemplate | null;
   /** 这一组的 Temu 类目路径（自动拼模板要用它拉属性表） */
   categoryPath: TemuCategory[];
-  /** 这类草稿的 Temu 类目路径文案（末级类目一致才在一组） */
+  /** 这类成品的 Temu 类目路径文案（末级类目一致才在一组） */
   categoryName: string;
   entries: TemuDraftEntry[];
 };
@@ -489,9 +508,9 @@ function entryPrefill(
   entry: TemuDraftEntry,
   memo?: Record<string, DraftCategoryMemo>,
   attrPrefills?: Record<string, DraftAttrPrefill>,
-  /** 「批量编辑产品图片」改过的图；不传就用草稿自带的轮播图 */
+  /** 「批量编辑产品图片」改过的图；不传就用成品自带的轮播图 */
   imageOverrides?: Record<string, string[]>,
-  /** 「按变种改」的覆盖：草稿 id → 变种 key → 改过的字段 */
+  /** 「按变种改」的覆盖：成品 id → 变种 key → 改过的字段 */
   skuPriceOverrides?: SkuFieldStore,
 ): TemuPublishPrefill {
   const weightG = numericText(entry.weight_g);
@@ -509,9 +528,9 @@ function entryPrefill(
     heightCm: height,
     sourceLabel: entry.source === "ai" ? "AI 处理" : "POD",
     sourceKind: entry.source,
-    // 草稿和发布页现在都用「元」，原样带过去；换算成「分」是提交前的事
+    // 成品和发布页现在都用「元」，原样带过去；换算成「分」是提交前的事
     supplierPrice: moneyText(entry.declared_price),
-    // 变种覆盖：只带这条草稿自己的；取值统一走 resolveSkuField
+    // 变种覆盖：只带这条成品自己的；取值统一走 resolveSkuField
     skuFields: skuPriceOverrides?.[entry.id],
     suggestedPrice: moneyText(entry.suggested_price),
     // 库存原样带入（0 也是有效值：先建品后补库存）；只有真的没值才留空
@@ -530,7 +549,7 @@ function entryPrefill(
     // 带上 id 和上次选过的类目：发布页选完会回写，下次带入直接选中
     draftId: entry.id,
     categoryPath: memo?.[entry.id]?.path,
-    // 入草稿库时按类目估好的属性：带进去直接铺上，发布页只补剩下没估到的
+    // 入成品库时按类目估好的属性：带进去直接铺上，发布页只补剩下没估到的
     attrPicks: attrPrefills?.[entry.id]?.picks,
     attrPicksCatId: attrPrefills?.[entry.id]?.catId,
     attrGuessedPids: attrPrefills?.[entry.id]?.guessedPids,
@@ -540,6 +559,36 @@ function entryPrefill(
   };
 }
 
+/**
+ * 端到端自动分类：查询计划（属性锚定词优先）→ 逐个打 category.match → 多查询互验裁决。
+ *
+ * 单个查询失败不影响其它查询（网关抖动常见）；裁决没有结论（多个标题查询冲突且
+ * 没有锚定）就返回 null —— 宁缺勿错，绝不拿猜的类目硬发。
+ */
+async function matchEntryCategoryPath(entry: {
+  title?: string;
+  subtitle?: string;
+  source_attributes?: Array<{ name: string; value: string }>;
+}): Promise<TemuCategory[] | null> {
+  const plan = categoryQueryPlan({
+    title: entry.title || entry.subtitle || "",
+    sourceAttributes: entry.source_attributes,
+  });
+  const results: CategoryQueryResult[] = [];
+  for (const { text, kind } of plan) {
+    try {
+      const response = await temuPublishApi.matchCategory(text, 100);
+      const paths = (response?.categoryPathDTOS ?? [])
+        .map((dto) => categoryPathFromDto(dto))
+        .filter((path) => path.length > 0);
+      results.push({ kind, paths });
+    } catch {
+      // 单个查询失败不影响其它查询
+    }
+  }
+  return decideCategoryPath(results);
+}
+
 export function TemuDraftLibraryPage({
   onUseDraft,
   onCreateProduct,
@@ -547,13 +596,28 @@ export function TemuDraftLibraryPage({
 }: {
   onUseDraft: (prefill: TemuPublishPrefill) => void;
   onCreateProduct?: () => void;
-  /** 跳「发布历史」：发过的商品在草稿库里已经看不到了，得有个地方能回看 */
+  /** 跳「发布历史」：发过的商品在成品库里已经看不到了，得有个地方能回看 */
   onOpenHistory?: () => void;
 }) {
   const [data, setData] = useState<TemuDraftLibrary | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
-  /** 只看「发布失败过」的草稿（按本机失败台账的标题匹配） */
+  /** 只看「发布失败过」的成品（按本机失败台账的标题匹配） */
   const [onlyFailed, setOnlyFailed] = useState(false);
+  /**
+   * 失败台账（后端 temu_publish_submissions）：以它为准 —— 本机清缓存/换机器都还在。
+   * 本机台账（localStore.failures）只兜底老记录。切回页面时刷新。
+   */
+  const [failedLedger, setFailedLedger] = useState<{ ids: string[]; titles: string[] }>({
+    ids: [],
+    titles: [],
+  });
+  /** 只看「待人工」的成品：类目没配上、或必填属性估不出来的 */
+  const [onlyManual, setOnlyManual] = useState(false);
+  /**
+   * 待人工向导：把「待人工 N」从筛选变成逐条补完的流。
+   * ids 在开始时冻结（补的过程中列表会变），补好一条（不再待人工）自动跳下一条。
+   */
+  const [wizard, setWizard] = useState<{ ids: string[]; index: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -566,7 +630,7 @@ export function TemuDraftLibraryPage({
    * save 时统一 String()，数组进去会被拍成 "[object Object]"。
    */
   const [imageEdits, setImageEdits] = useState<Record<string, string[]>>(loadDraftImages);
-  /** 变种级 SKU 覆盖：草稿 id → 变种 key → 改过的字段（价/库存/尺寸/重量/货号） */
+  /** 变种级 SKU 覆盖：成品 id → 变种 key → 改过的字段（价/库存/尺寸/重量/货号） */
   const [skuFields, setSkuFields] = useState<SkuFieldStore>(loadDraftSkuFields);
   const [categories, setCategories] = useState<string[]>(() =>
     loadMap<string[]>(scoped(DRAFT_CATS_KEY), []),
@@ -594,6 +658,8 @@ export function TemuDraftLibraryPage({
   /** 输入框里的即时值；防抖 300ms 后才写进 query 触发请求 */
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
+/** 数据备份弹窗（导出 / 导入） */
+  const [backupOpen, setBackupOpen] = useState(false);
   const [productTemplates, setProductTemplates] = useState<ProductTemplate[]>(() =>
     localStore.productTemplates(),
   );
@@ -603,17 +669,24 @@ export function TemuDraftLibraryPage({
   const [picker, setPicker] = useState<"product" | "variant" | null>(null);
   // 点「用于发布」先弹基础信息确认，确认后才带进发布页
   const [confirmEntry, setConfirmEntry] = useState<TemuDraftEntry | null>(null);
-  // 草稿 → 上次在发布页选过的 Temu 类目：进页面/切回来都重读，刚选完的能立刻显示
+  // 成品 → 上次在发布页选过的 Temu 类目：进页面/切回来都重读，刚选完的能立刻显示
   const [categoryMemo, setCategoryMemo] = useState<Record<string, DraftCategoryMemo>>(() =>
     localStore.draftCategories(),
   );
-  /** 草稿 → 入草稿库时按叶子类目估出来的产品属性（点「用于发布」直接带进发布页） */
+  /** 成品 → 入成品库时按叶子类目估出来的产品属性（点「用于发布」直接带进发布页） */
   const [attrPrefills, setAttrPrefills] = useState<Record<string, DraftAttrPrefill>>(() =>
     readDraftAttrPrefills(storageScope()),
   );
   const [productTpl, setProductTpl] = useState("");
   const [variantTpl, setVariantTpl] = useState("");
-  const [batchState, setBatchState] = useState<{ running: boolean; text: string }>({
+  const [batchState, setBatchState] = useState<{
+    running: boolean;
+    text: string;
+    /** 进度可视化：已完成数/总数/开始时间（用于百分比与剩余时间） */
+    done?: number;
+    total?: number;
+    startedAt?: number;
+  }>({
     running: false,
     text: "",
   });
@@ -677,7 +750,7 @@ export function TemuDraftLibraryPage({
   /**
    * 发布确认单。
    *
-   * 用户没手选模板时：按每条草稿自己的类目分组 → 每组配一个模板 → 弹这张单子，
+   * 用户没手选模板时：按每条成品自己的类目分组 → 每组配一个模板 → 弹这张单子，
    * **必须手点「确认发布」才真的提交**。以前是 3 秒倒计时自动开跑，
    * 手一抖点错就真上架了（接口非幂等，发出去收不回来），所以改成显式确认。
    */
@@ -696,8 +769,16 @@ export function TemuDraftLibraryPage({
       skipBroken: boolean;
       /** 被排除的条目说明（没模板 / 没类目），没有就空串 */
       note: string;
-      /** 用了「按草稿临时拼的模板」时的说明（属性是估的，要让人知道） */
+      /** 用了「按成品临时拼的模板」时的说明（属性是估的，要让人知道） */
       autoNote: string;
+      /** 纯猜属性明细（发布前透明化）：只含有猜值的条目 */
+      guessedAttrs: {
+        id: string;
+        title: string;
+        items: Array<{ name: string; value: string }>;
+      }[];
+      /** 必填但估不出来的属性名（发之前必须人工补） */
+      manualAttrNames: string[];
       /** 会发到哪家店：认错店是这行最贵的错误，必须写在确认单上 */
       shopName: string;
     }
@@ -791,14 +872,41 @@ export function TemuDraftLibraryPage({
     return () => window.clearTimeout(timer);
   }, [queryInput, query]);
 
+  /** 拉后端失败台账（每页 200，最多 5 页 = 1000 条失败，远超实际）；失败就靠本机兜底。 */
+  const syncFailedLedger = async () => {
+    try {
+      const ids = new Set<string>();
+      const titles = new Set<string>();
+      for (let page = 1; page <= 5; page += 1) {
+        const data = await temuPublishApi.publishHistory({ status: "failed", page, pageSize: 200 });
+        const rows = Array.isArray(data?.items) ? data.items : [];
+        for (const row of rows) {
+          if (row.draft_id) ids.add(row.draft_id);
+          if (row.title?.trim()) titles.add(row.title.trim());
+        }
+        if (rows.length < 200) break;
+      }
+      setFailedLedger({ ids: [...ids], titles: [...titles] });
+    } catch {
+      // 后端不可用：本机台账兜底照常
+    }
+  };
+
   useEffect(() => {
-    const sync = () => setCategoryMemo(localStore.draftCategories());
+    const sync = () => {
+      setCategoryMemo(localStore.draftCategories());
+      // 估填/必填项也要跟着刷：发布页补完属性切回来，「待人工」计数和向导要立刻反映
+      setAttrPrefills(readDraftAttrPrefills(storageScope()));
+      void syncFailedLedger();
+    };
+    sync();
     window.addEventListener("focus", sync);
     document.addEventListener("visibilitychange", sync);
     return () => {
       window.removeEventListener("focus", sync);
       document.removeEventListener("visibilitychange", sync);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 本页数据：来源筛选与分页都已在后端完成，这里只合并「本机编辑」并剔除本机隐藏
@@ -810,23 +918,68 @@ export function TemuDraftLibraryPage({
   );
 
   /**
-   * 发布失败过的标题（本机台账）。
+   * 发布失败过的成品：后端台账为准（换机器都还在），本机台账兜底老记录。
+   * id + 标题双匹配：老失败记录没 draft_id 就按标题对。
    *
-   * 发成功的草稿会自动移出成品库，所以这里没有「已发布」筛选的意义；
-   * 反过来「失败过」是真实存在的状态 —— 这类草稿要么改完重发、要么删掉，
-   * 不该和人堆在一起靠翻找。标题匹配够用（失败记录存的就是标题）。
+   * 发成功的成品会自动移出成品库，所以这里没有「已发布」筛选的意义；
+   * 反过来「失败过」是真实存在的状态 —— 这类成品要么改完重发、要么删掉，
+   * 不该和人堆在一起靠翻找。
    */
-  // 不用 memo 缓存：发布页新增失败记录后切回来要立刻看到标记（读 LS 很便宜）
-  const failedTitles = new Set(
-    localStore.failures().map((item) => item.draftTitle.trim()).filter(Boolean),
-  );
-  const failedCount = entries.filter((entry) => failedTitles.has(entry.title.trim())).length;
-  const visibleEntries = onlyFailed
-    ? entries.filter((entry) => failedTitles.has(entry.title.trim()))
-    : entries;
+  const failedIdSet = new Set(failedLedger.ids);
+  const failedTitleSet = new Set([
+    ...failedLedger.titles,
+    ...localStore.failures().map((item) => item.draftTitle.trim()).filter(Boolean),
+  ]);
+  const isFailedEntry = (entry: TemuDraftEntry) =>
+    failedIdSet.has(entry.id) || failedTitleSet.has((entry.title || "").trim());
+  const failedCount = entries.filter((entry) => isFailedEntry(entry)).length;
+  /**
+   * 「待人工」清单：类目没配上的（自动匹配也没结论）或必填属性估不出来的
+   * （估填只能标 manual，填不了）。这两类发之前必须人动手，集中亮出来。
+   */
+  const manualIds = new Set<string>();
+  for (const entry of entries) {
+    const hasCategory = Boolean(categoryMemo[entry.id]?.path?.length);
+    const manualNames = attrPrefills[entry.id]?.manualNames ?? [];
+    if (!hasCategory || manualNames.length) manualIds.add(entry.id);
+  }
+  const visibleEntries = entries.filter((entry) => {
+    if (onlyFailed && !isFailedEntry(entry)) return false;
+    if (onlyManual && !manualIds.has(entry.id)) return false;
+    return true;
+  });
+
+  /** 排序：默认（后端顺序，最新在前）/ 标题 / 更新时间。只排本页已加载的条目 */
+  const [sortKey, setSortKey] = useState<"default" | "title" | "updated">("default");
+  const sortedEntries = useMemo(() => {
+    if (sortKey === "default") return visibleEntries;
+    const copy = [...visibleEntries];
+    if (sortKey === "title") {
+      copy.sort((a, b) => (a.title || "").localeCompare(b.title || "", "zh"));
+    } else {
+      copy.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    }
+    return copy;
+  }, [visibleEntries, sortKey]);
+
+  /** 向导前进（到队尾就收工） */
+  const advanceWizard = () =>
+    setWizard((current) => {
+      if (!current) return null;
+      const next = current.index + 1;
+      return next < current.ids.length ? { ...current, index: next } : null;
+    });
+
+  // 当前这条补好了（不再待人工）→ 自动跳下一条：补完属性切回库页，进度自己往前走
+  useEffect(() => {
+    if (!wizard) return;
+    const currentId = wizard.ids[wizard.index];
+    if (currentId && !manualIds.has(currentId)) advanceWizard();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizard, manualIds]);
 
   /**
-   * 发布历史点「去修这条」过来：找到那条草稿自动打开（=整表预填进发布页）。
+   * 发布历史点「去修这条」过来：找到那条成品自动打开（=整表预填进发布页）。
    * 只尝试一次：条目可能不在当前页，找不到就清标记，避免以后每次进库都触发。
    */
   const focusHandledRef = useRef(false);
@@ -845,13 +998,148 @@ export function TemuDraftLibraryPage({
     } catch {
       // 清不掉也无所谓：标记只消费一次
     }
-    const target = entries.find((entry) => entry.id === focusId);
-    if (target) onUseDraft(entryPrefill(target, categoryMemo, attrPrefills, imageEdits, skuFields));
+    // reselect: 前缀 = 发布历史「重选属性」：旧模板估的属性只会害人，先清掉再打开
+    const reselect = focusId.startsWith("reselect:");
+    const wanted = reselect ? focusId.slice("reselect:".length) : focusId;
+    // 没有来源成品 id 的老失败记录按标题找（失败台账记的就是标题）
+    const target = wanted.startsWith("title:")
+      ? entries.find(
+          (entry) => (entry.title || "").trim() === wanted.slice("title:".length).trim(),
+        )
+      : entries.find((entry) => entry.id === wanted);
+    if (!target) return;
+    const attrMap = reselect
+      ? Object.fromEntries(Object.entries(attrPrefills).filter(([id]) => id !== target.id))
+      : attrPrefills;
+    if (reselect) {
+      deleteDraftAttrPrefill(storageScope(), target.id);
+      setAttrPrefills(attrMap);
+    }
+    onUseDraft(entryPrefill(target, categoryMemo, attrMap, imageEdits, skuFields));
   }, [entries, categoryMemo, attrPrefills, onUseDraft]);
+
   /**
-   * 入草稿库时**按标题自动分好 Temu 类目**，省掉「先选一次类目」这一步。
+   * 发布历史「批量重试」带过来的清单：清旧估填 + 自动勾选，用户直接点「批量发布」。
    *
-   * 只处理「还没有类目记忆」的草稿，一次最多 AUTO_LIMIT 条、并发 3：
+   * 为什么要清估填：失败大头是「类目属性模板变了」，旧估填按旧模板给的值留着
+   * 只会再败一遍 —— 清掉后估填 effect 会按新模板重估（同「重选属性」的语义）。
+   * 按 id 匹配，老记录没有 draft_id 就按标题对。只消费一次。
+   */
+  const retryHandledRef = useRef(false);
+  /** 库页签已挂载时 entries 不变、effect 不重跑：事件通道叫醒它（同预填的双通道） */
+  const [retryTick, setRetryTick] = useState(0);
+  useEffect(() => {
+    const wake = () => setRetryTick((value) => value + 1);
+    window.addEventListener(TEMU_LIBRARY_RETRY_EVENT, wake);
+    return () => window.removeEventListener(TEMU_LIBRARY_RETRY_EVENT, wake);
+  }, []);
+  useEffect(() => {
+    if (retryHandledRef.current || !entries.length) return;
+    let raw = "";
+    try {
+      raw = window.sessionStorage.getItem(TEMU_LIBRARY_RETRY_KEY) || "";
+    } catch {
+      raw = "";
+    }
+    if (!raw) return;
+    retryHandledRef.current = true;
+    try {
+      window.sessionStorage.removeItem(TEMU_LIBRARY_RETRY_KEY);
+    } catch {
+      // 清不掉也无所谓：标记只消费一次
+    }
+    let ids: string[] = [];
+    let titles: string[] = [];
+    try {
+      const parsed = JSON.parse(raw) as { ids?: string[]; titles?: string[] };
+      ids = Array.isArray(parsed.ids) ? parsed.ids : [];
+      titles = Array.isArray(parsed.titles) ? parsed.titles : [];
+    } catch {
+      return;
+    }
+    const titleSet = new Set(titles.map((title) => title.trim()));
+    const matches = (entry: TemuDraftEntry) =>
+      ids.includes(entry.id) || titleSet.has((entry.title || "").trim());
+    const found = new Map<string, TemuDraftEntry>();
+    for (const entry of entries) {
+      if (matches(entry)) found.set(entry.id, entry);
+    }
+    const scope = storageScope();
+    const finalize = () => {
+      const targets = [...found.values()];
+      if (!targets.length) return;
+      // 清旧估填：存档和内存都清，估填 effect 才会按新模板重估
+      for (const target of targets) deleteDraftAttrPrefill(scope, target.id);
+      setAttrPrefills((current) => {
+        const next = { ...current };
+        for (const target of targets) delete next[target.id];
+        return next;
+      });
+      // 目标不一定在当前页（库按时间倒序分页）：把不在的并进可见列表，
+      // 否则勾选会静默落空。翻页时 deepEntries 会照常清掉，不影响既有语义。
+      setDeepEntries((prev) => {
+        const visibleIds = new Set((data?.entries ?? []).map((entry) => entry.id));
+        const merged = new Map(prev.map((entry) => [entry.id, entry]));
+        for (const target of targets) {
+          if (!visibleIds.has(target.id)) merged.set(target.id, target);
+        }
+        return [...merged.values()];
+      });
+      setSelected(new Set(targets.map((target) => target.id)));
+    };
+    // 当前页没找齐就逐页扫（标题/老 id 的目标常不在第一页）
+    const seenTitles = new Set([...found.values()].map((entry) => (entry.title || "").trim()));
+    const missing =
+      ids.some((id) => !found.has(id)) || [...titleSet].some((title) => !seenTitles.has(title));
+    if (!missing) {
+      finalize();
+      return;
+    }
+    void (async () => {
+      // ① 先扫普通聚合页（便宜）：能覆盖在聚合口径内的目标
+      for (let next = 1; next <= 10; next += 1) {
+        let result: Awaited<ReturnType<typeof temuPublishApi.draftLibrary>>;
+        try {
+          result = await temuPublishApi.draftLibrary({
+            page: next,
+            pageSize: 100,
+            source: "",
+            q: "",
+            itemOffset: 0,
+          });
+        } catch {
+          break;
+        }
+        for (const entry of result.entries ?? []) {
+          if (matches(entry)) found.set(entry.id, entry);
+        }
+        if (next >= (result.pages ?? 1)) break;
+      }
+      // ② 普通聚合每任务只出前 20 条，配额外的目标要走搜索（q 会把任务项扫全）
+      for (const title of titleSet) {
+        if ([...found.values()].some((entry) => (entry.title || "").trim() === title)) continue;
+        try {
+          const result = await temuPublishApi.draftLibrary({
+            page: 1,
+            pageSize: 20,
+            source: "",
+            q: title.slice(0, 60),
+            itemOffset: 0,
+          });
+          for (const entry of result.entries ?? []) {
+            if (matches(entry)) found.set(entry.id, entry);
+          }
+        } catch {
+          // 单条搜不到不影响其它
+        }
+      }
+      finalize();
+    })();
+  }, [entries, retryTick]);
+  /**
+   * 入成品库时**按标题自动分好 Temu 类目**，省掉「先选一次类目」这一步。
+   *
+   * 只处理「还没有类目记忆」的成品，一次最多 AUTO_LIMIT 条、并发 3：
    * - 结果写成 memo 但带 `auto: true`，UI 上标「自动」，人工选过的不会被覆盖
    * - 匹配失败/没有叶子路径就跳过，下次进页面再试（不记空值，否则永远不重试）
    * - 只是为了少点一次，**不代替确认**：类目错了发出去要下架重发，界面必须看得出来
@@ -872,18 +1160,14 @@ export function TemuDraftLibraryPage({
         for (;;) {
           const entry = queue.shift();
           if (!entry || !alive) return;
-          const text = categorySearchTexts(entry.title || entry.subtitle)[0];
-          if (!text) continue;
           try {
-            const result = await temuPublishApi.matchCategory(text, 100);
-            const leafPath = (result.categoryPathDTOS ?? [])
-              .map((dto) => categoryPathFromDto(dto))
-              .find((path) => path.length > 0 && path[path.length - 1].isLeaf);
+            // 属性锚定词优先 + 多查询互验 + 只收可见叶子（categoryMatch.matchEntryCategoryPath）
+            const leafPath = await matchEntryCategoryPath(entry);
             if (!leafPath) continue;
             localStore.rememberDraftCategory(entry.id, leafPath, { auto: true });
             if (alive) setCategoryMemo(localStore.draftCategories());
           } catch {
-            // 单条匹配失败不影响其它草稿；下次进页面会再试
+            // 单条匹配失败不影响其它成品；下次进页面会再试
           }
         }
       };
@@ -900,12 +1184,12 @@ export function TemuDraftLibraryPage({
   }, [entries]);
 
   /**
-   * 入草稿库时把产品属性**估一遍**，点「用于发布」就不用再手点 8 个下拉。
+   * 入成品库时把产品属性**估一遍**，点「用于发布」就不用再手点 8 个下拉。
    *
    * 估的口径见 `data/attrEstimate.ts`：同类目上次填的 > 标题点名 > 第一个可用选项。
    * 猜出来的值都会标 `guessed`，发布页会提示「按类目估的，请核对」。
    *
-   * 限流：attrs 按 catId 缓存在内存里（同类目 N 条草稿只打一次网关），
+   * 限流：attrs 按 catId 缓存在内存里（同类目 N 条成品只打一次网关），
    * 一次最多 ATTR_ESTIMATE_LIMIT 条，剩下的下次进页面继续。
    */
   const attrEstimateCacheRef = useRef(new Map<number, TemuAttributes>());
@@ -917,7 +1201,7 @@ export function TemuDraftLibraryPage({
    *
    * 必须有这一下：自动分类是异步分批补类目的，估填启动时 memo 里可能只有一部分；
    * 若那一轮还在跑，新的 memo 进来会被 `attrEstimatingRef` 挡掉，之后再也没有
-   * 触发点 —— 剩下的草稿就永远估不上。
+   * 触发点 —— 剩下的成品就永远估不上。
    */
   const [estimateTick, setEstimateTick] = useState(0);
   useEffect(() => {
@@ -933,7 +1217,7 @@ export function TemuDraftLibraryPage({
         const saved = attrPrefills[entry.id];
         if (!saved || Number(saved.catId) !== leaf) return true;
         // 同类目历史变新了（用户在发布页把属性改对了）→ 重估，
-        // 否则其他草稿还留着上一次猜出来的值，用户会以为「改一次都跟着变」
+        // 否则其他成品还留着上一次猜出来的值，用户会以为「改一次都跟着变」
         return Number(saved.historyAt ?? 0) !== readAttrPicksHistoryAt(scope, leaf);
       })
       .slice(0, ATTR_ESTIMATE_LIMIT);
@@ -967,7 +1251,24 @@ export function TemuDraftLibraryPage({
               categoryNames: [entry.category_name ?? ""],
             }),
             history: readAttrPicksHistory(scope, leaf),
+            // 换类目遇到同一个属性（品牌/材质），上次怎么填的照样是证据
+            historyByPid: readAttrPicksHistoryLatest(scope),
+            // 采集属性（材质=PU…）+ 变种规格值：真实事实，比标题字符串硬得多
+            sourceAttrs: entry.source_attributes ?? [],
+            specTexts: [
+              ...(entry.spec_values_1 ?? []),
+              ...(entry.spec_values_2 ?? []),
+              ...(entry.variants ?? []).flatMap((variant) => [
+                variant.color ?? "",
+                variant.size ?? "",
+              ]),
+            ],
+            // 失败教训：被 Temu 拒过的 (属性, 值) 不再给
+            badValue: badAttrValuePredicate(scope),
           });
+          const guessedItems = result.items
+            .filter((item) => item.source === "guess" || item.source === "number-guess")
+            .map((item) => ({ name: item.name, value: item.value }));
           next[entry.id] = {
             catId: leaf,
             picks: result.picks,
@@ -976,6 +1277,10 @@ export function TemuDraftLibraryPage({
             guessedPids: result.items
               .filter((item) => item.source === "guess" || item.source === "number-guess")
               .map((item) => item.pid),
+            // 发布前透明化：猜了什么名字什么值，确认单里亮出来
+            guessedItems,
+            // 必填但估不出来：进「待人工」清单
+            manualNames: result.manual,
             // 记下这次用的是哪一版历史：历史变新了就说明该重估
             historyAt: readAttrPicksHistoryAt(scope, leaf),
           };
@@ -991,7 +1296,7 @@ export function TemuDraftLibraryPage({
     })().finally(() => {
       if (!alive) return;
       attrEstimatingRef.current = false;
-      // 再跑一轮：这期间可能又有草稿被自动分类补上了类目。
+      // 再跑一轮：这期间可能又有成品被自动分类补上了类目。
       // 没有 pending 时下一轮会直接 return，不会自激。
       setEstimateTick((value) => value + 1);
     });
@@ -1019,7 +1324,7 @@ export function TemuDraftLibraryPage({
   }, [preview, confirmEntry, batchOpen]);
 
   /**
-   * 勾选的草稿如果都被匹配到同一个叶子类目，现场配置就直接预填它：
+   * 勾选的成品如果都被匹配到同一个叶子类目，现场配置就直接预填它：
    * 用户只需填属性 + 选运费仓库，不用再搜一次类目。
    */
   const batchCommonCategory = useMemo(() => {
@@ -1046,11 +1351,11 @@ export function TemuDraftLibraryPage({
     if (missing) {
       return `有 ${missing} 条还没匹配到 Temu 类目，整批没法共用一套属性：先单独「用于发布」把它们选好类目，或分批发。`;
     }
-    return "勾选的草稿不在同一个叶子类目（属性按类目定，不同类目不能共用）：关掉弹窗直接点「批量发布」会按类目自动分批跑；要手动配就下面选一个类目、整批按它发。";
+    return "所选成品不属于同一叶子类目（属性按类目定义，不同类目不可共用）：关闭弹窗直接点「批量发布」将按类目自动分批执行；如需手动配置，请在下方选择类目并整批应用。";
   }, [selected, categoryMemo, batchCommonCategory]);
 
   /**
-   * 整批同一个叶子类目时，用第一条草稿估好的属性当批量配置的初值。
+   * 整批同一个叶子类目时，用第一条成品估好的属性当批量配置的初值。
    * 类目不一致就不传：不同类目的 pid 完全不同，混着填只会塞错值。
    */
   const batchCommonPicks = useMemo(() => {
@@ -1064,14 +1369,14 @@ export function TemuDraftLibraryPage({
 
   const selectedIds = () => Array.from(selected);
 
-  /** 「用于发布」二次确认：确认后才把这条草稿带进发布页。 */
+  /** 「用于发布」二次确认：确认后才把这条成品带进发布页。 */
   const confirmUseDraft = () => {
     if (!confirmEntry) return;
     onUseDraft(entryPrefill(confirmEntry, categoryMemo, attrPrefills, imageEdits, skuFields));
     setConfirmEntry(null);
   };
 
-  /** 勾选的草稿（批量发布/批量编辑都按这个口径，和表格里看到的行一致）。 */
+  /** 勾选的成品（批量发布/批量编辑都按这个口径，和表格里看到的行一致）。 */
   const batchTargets = useMemo(
     () => entries.filter((entry) => selected.has(entry.id)),
     [entries, selected],
@@ -1089,7 +1394,7 @@ export function TemuDraftLibraryPage({
       window.clearInterval(timer);
       setBatchState({
         running: false,
-        text: "上一次批量发布已结束（在别的页签 / 切页前跑完的）",
+        text: "上一次批量发布已结束（在其它页签或切换页面前完成）",
       });
       void load();
     }, 2000);
@@ -1145,9 +1450,9 @@ export function TemuDraftLibraryPage({
     : batchTargets;
 
   /**
-   * 给还没记过类目的草稿补一次「标题 → Temu 类目」，写成 memo（`auto: true`）。
+   * 给还没记过类目的成品补一次「标题 → Temu 类目」，写成 memo（`auto: true`）。
    *
-   * memo 是草稿库里显示的那一列类目，分组直接读它——所见即所发。
+   * memo 是成品库里显示的那一列类目，分组直接读它——所见即所发。
    * 只补缺的：已经匹配过的不再打网关；单条失败就按「没类目」排除，
    * 不让一条 API 抖动把整批拖成弹窗（用户还能单独手动发）。
    */
@@ -1160,13 +1465,9 @@ export function TemuDraftLibraryPage({
       for (;;) {
         const entry = pending.shift();
         if (!entry) return;
-        const text = categorySearchTexts(entry.title || entry.subtitle || "")[0];
-        if (!text) continue;
         try {
-          const response = await temuPublishApi.matchCategory(text, 100);
-          const path = (response?.categoryPathDTOS ?? [])
-            .map((dto) => categoryPathFromDto(dto))
-            .find((item) => item.length > 0 && item[item.length - 1].isLeaf);
+          // 属性锚定词优先 + 多查询互验 + 只收可见叶子：宁缺勿错（结论不明就不认领）
+          const path = await matchEntryCategoryPath(entry);
           if (path?.length) localStore.rememberDraftCategory(entry.id, path, { auto: true });
         } catch {
           // 匹配接口抖动：这条按「没类目」排除，绝不拿猜的类目硬发
@@ -1178,7 +1479,7 @@ export function TemuDraftLibraryPage({
   };
 
   /**
-   * 把勾选的草稿按**自己匹配到的末级类目**分组，每组找一个末级 catId 对得上的产品模板。
+   * 把勾选的成品按**自己匹配到的末级类目**分组，每组找一个末级 catId 对得上的产品模板。
    *
    * 严格按 catId 相等，不按名字碰：中间层同名类目很多（好几个「桌布」），
    * 按名字配会把货发到隔壁类目去。
@@ -1215,7 +1516,7 @@ export function TemuDraftLibraryPage({
           const templateLeaf = templatePath[templatePath.length - 1];
           return templateLeaf && String(templateLeaf.catId) === leafCatId;
         }) ?? null;
-      // 没有模板也先留着这一组：稍后用草稿自己的属性估填 + 店铺默认运费/仓库拼一份
+      // 没有模板也先留着这一组：稍后用成品自己的属性估填 + 店铺默认运费/仓库拼一份
       groups.push({
         template,
         categoryPath: bucket.path,
@@ -1267,9 +1568,9 @@ export function TemuDraftLibraryPage({
   };
 
   /**
-   * 没存过模板的类目，按**草稿自己的东西**临时拼一份模板，让「点一下就全上架」在
+   * 没存过模板的类目，按**成品自己的东西**临时拼一份模板，让「点一下就全上架」在
    * 第一次用、或者新类目上也能成立：
-   *   类目 = 草稿自动匹配出来的路径 / 属性 = 入草稿库时估的那套 / 运费+仓库 = 店铺默认。
+   *   类目 = 成品自动匹配出来的路径 / 属性 = 入成品库时估的那套 / 运费+仓库 = 店铺默认。
    *
    * 拼不出来的唯一情况是「必填属性没估全」——那就返回 null，交给弹窗让人配，
    * 绝不带着缺属性的模板硬发（每条都会等网关报错，白跑一趟）。
@@ -1344,7 +1645,7 @@ export function TemuDraftLibraryPage({
     // 切页前发起的那批可能还在跑（本实例的 state 不知道）：点按钮就拦，别等填完模板才说
     if (batchRunningElsewhere()) {
       setError(
-        "上一批还在提交（可能是在别的页签 / 切页前发起的）：等它跑完、或点进度条上的「停止」再发 —— 并行提交会把同一批草稿重复上架",
+        "上一批仍在提交中（可能由其它页签或切换页面前发起）：请等待其完成，或点击进度条上的「停止」后再提交——并行提交会导致同一批成品重复上架",
       );
       return;
     }
@@ -1361,11 +1662,11 @@ export function TemuDraftLibraryPage({
     setAutoMatching(true);
     setBatchState({ running: false, text: "正在按标题匹配类目…" });
     try {
-      // 每条草稿按自己的标题补类目（已有 memo 的不再打网关）
+      // 每条成品按自己的标题补类目（已有 memo 的不再打网关）
       await ensureDraftCategories(batchTargets);
       const plan = planBatchGroups(batchTargets);
       const notes: string[] = [];
-      // 没存过模板的类目：拿草稿自己的类目 + 入草稿库时估好的属性 + 店铺默认运费/仓库
+      // 没存过模板的类目：拿成品自己的类目 + 入成品库时估好的属性 + 店铺默认运费/仓库
       // 临时拼一份。这样第一次用、或者遇到新类目也能一键跑，不用每类目先手工建模板。
       let autoEntries = 0;
       let autoFailedEntries = 0;
@@ -1393,7 +1694,7 @@ export function TemuDraftLibraryPage({
           running: false,
           text: plan.groups.length
             ? "这批的类目还没匹配到可用的属性，请手动配或先在发布页存一份模板"
-            : "勾选的草稿都没匹配到 Temu 类目，请手动选",
+            : "勾选的成品都没匹配到 Temu 类目，请手动选",
         });
         setBatchOpen(true);
         return;
@@ -1431,6 +1732,27 @@ export function TemuDraftLibraryPage({
         setBatchOpen(true);
         return;
       }
+      // 纯猜属性（发布前透明化）+ 必填估不出来的（待人工）：
+      // 全自动估填下用户得知道哪些值是编的，发之前扫一眼
+      const guessedAttrs: {
+        id: string;
+        title: string;
+        items: Array<{ name: string; value: string }>;
+      }[] = [];
+      const manualNames = new Set<string>();
+      for (const group of ready) {
+        for (const entry of group.entries) {
+          const prefill = attrPrefills[entry.id];
+          for (const name of prefill?.manualNames ?? []) manualNames.add(name);
+          if (prefill?.guessedItems?.length) {
+            guessedAttrs.push({
+              id: entry.id,
+              title: entry.title || entry.sku || "（无标题）",
+              items: prefill.guessedItems,
+            });
+          }
+        }
+      }
       // 认错店是这行最贵的错误：确认单上必须写清发到哪家
       if (!shopNameRef.current) {
         const status = await temuPublishApi.settings().catch(() => null);
@@ -1447,8 +1769,10 @@ export function TemuDraftLibraryPage({
         note: notes.join("，"),
         // 有类目是「临时拼的模板」时必须说明：属性是估的，不是人核过的
         autoNote: autoEntries
-          ? `${autoEntries} 条没存模板，已按草稿的类目/属性自动填（属性是估的）`
+          ? `${autoEntries} 条没存模板，已按成品的类目/属性自动填（属性是估的）`
           : "",
+        guessedAttrs,
+        manualAttrNames: [...manualNames],
         shopName: shopNameRef.current,
       });
     } finally {
@@ -1457,7 +1781,7 @@ export function TemuDraftLibraryPage({
   };
 
   /**
-   * 批量发布：勾选的草稿逐条套「产品模板 + 变种模板」→ 组装 → 提交，失败的进失败列表。
+   * 批量发布：勾选的成品逐条套「产品模板 + 变种模板」→ 组装 → 提交，失败的进失败列表。
    *
    * 两种入口：
    * - 弹窗里手选模板 / 现场配置 → 整批共用一套（用户明确选过，尊重选择）；
@@ -1469,7 +1793,7 @@ export function TemuDraftLibraryPage({
     if (batchState.running) return;
     if (batchRunningElsewhere()) {
       setError(
-        "上一批还在提交（可能是在别的页签 / 切页前发起的）：等它跑完、或点进度条上的「停止」再发 —— 并行提交会把同一批草稿重复上架",
+        "上一批仍在提交中（可能由其它页签或切换页面前发起）：请等待其完成，或点击进度条上的「停止」后再提交——并行提交会导致同一批成品重复上架",
       );
       return;
     }
@@ -1531,7 +1855,7 @@ export function TemuDraftLibraryPage({
     if (!tasks.length) {
       setError(
         selectedCount
-          ? `勾选的 ${selectedCount} 条都有阻塞问题（见上面的预检），先按原因改掉或关掉「跳过发不出去的」`
+          ? `勾选的 ${selectedCount} 条都有阻塞问题（见上面的预检），请先按原因修正，或关闭「跳过未通过预检的条目」`
           : "先勾选要发布的产品",
       );
       return;
@@ -1541,7 +1865,8 @@ export function TemuDraftLibraryPage({
     batchAbortRef.current = false;
     writeBatchStore(BATCH_STOP_KEY, "");
     writeBatchStore(BATCH_RUN_KEY, String(Date.now()));
-    setBatchState({ running: true, text: `0/${tasks.length}` });
+    const batchStartedAt = Date.now();
+    setBatchState({ running: true, text: `0/${tasks.length}`, done: 0, total: tasks.length, startedAt: batchStartedAt });
     setBatchSkipped([]);
     let ok = 0;
     let fail = 0;
@@ -1565,21 +1890,46 @@ export function TemuDraftLibraryPage({
         }
         // 心跳：别的页签 / 切页回来的实例靠它判断「这批还活着」
         writeBatchStore(BATCH_RUN_KEY, String(Date.now()));
-        // 标题可能压根没有（草稿只存了 subtitle）：直接 .slice 会把整批炸在循环外
+        // 标题可能压根没有（成品只存了 subtitle）：直接 .slice 会把整批炸在循环外
         const label = (entry.title || entry.sku || "（无标题）").slice(0, 16);
         // 多批时要把「第几批」显示出来：混类目批次一条条换模板，不然数字跳得很莫名
         const groupText = groups.length > 1 ? ` · 第 ${task.groupIndex + 1}/${groups.length} 批` : "";
         setBatchState({
           running: true,
           text: `${index + 1}/${tasks.length}${groupText} · ${label}`,
+          done: index,
+          total: tasks.length,
+          startedAt: batchStartedAt,
         });
         try {
-          const draft = await buildDraftForPublish(
-            entryPrefill(entry, categoryMemo, attrPrefills, imageEdits, skuFields),
-            itemTemplate,
-            variant,
-          );
-          const result = await temuPublishApi.publish(draft);
+          // 「组装 + 提交」整体算一次尝试：组装里有图片上传（每张都过网关），
+          // 它和提交一样会被网络抖动打中，所以重试必须包住整段，不能只包 publish。
+          // 图片有 imageCache（按 源图+形状 缓存），重试不会重复上传。
+          const runOnce = async () => {
+            const draft = await buildDraftForPublish(
+              entryPrefill(entry, categoryMemo, attrPrefills, imageEdits, skuFields),
+              itemTemplate,
+              variant,
+            );
+            return temuPublishApi.publish(draft);
+          };
+          let result: Awaited<ReturnType<typeof temuPublishApi.publish>>;
+          try {
+            result = await runOnce();
+          } catch (first) {
+            // 网络抖动 / 网关超时 / 限流：同一条重试一次大概率就过。
+            // 业务拒绝和「停止」不重试；万一首次其实已上架，台账的「重复提交」会挡下来。
+            if (!isTransientPublishError(first) || batchAbortRef.current || batchStopRequested()) {
+              throw first;
+            }
+            setBatchState((current) => ({
+              ...current,
+              text: `${index + 1}/${tasks.length}${groupText} · ${label} · 网络抖动，2 秒后重试一次`,
+            }));
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            if (batchAbortRef.current || batchStopRequested()) throw first;
+            result = await runOnce();
+          }
           const goodsId = pickGoodsId(result.result);
           if (goodsId) publishedIds.push(goodsId);
           if (result.warnings?.length) {
@@ -1588,7 +1938,7 @@ export function TemuDraftLibraryPage({
               if (warnSamples.length < 2 && !warnSamples.includes(text)) warnSamples.push(text);
             }
           }
-          // 批量发布用的是这一条所属模板的类目：记到这条草稿上，列表里就能看到类目路径
+          // 批量发布用的是这一条所属模板的类目：记到这条成品上，列表里就能看到类目路径
           localStore.rememberDraftCategory(entry.id, itemTemplate.categoryPath);
           handledIds.push(entry.id);
           ok += 1;
@@ -1624,7 +1974,7 @@ export function TemuDraftLibraryPage({
         }
       }
     } catch (cause) {
-      // 循环本身炸了（localStorage 写满、草稿字段缺失…）：必须把 running 放掉。
+      // 循环本身炸了（localStorage 写满、成品字段缺失…）：必须把 running 放掉。
       // 否则界面永远停在「批量发布中」，「批量发布」按钮和弹窗一起锁死，只能刷新页面。
       crashed = errorMessage(cause) || "未知错误";
     } finally {
@@ -1655,7 +2005,7 @@ export function TemuDraftLibraryPage({
         const done = new Set(handledIds);
         setSelected((current) => new Set([...current].filter((id) => !done.has(id))));
       } else if (ok > 0) {
-        // 整批跑完：成功的已从草稿库发出去了，清空勾选避免误点又提交一遍
+        // 整批跑完：成功的已从成品库发出去了，清空勾选避免误点又提交一遍
         setSelected(new Set());
       }
       setProductTemplates(localStore.productTemplates());
@@ -1800,12 +2150,12 @@ export function TemuDraftLibraryPage({
         </div>
 
         {/* 分类筛选做成统计卡：一眼看到各类有多少条，点一下就筛 */}
-        <div className="temu-library-stats" role="tablist" aria-label="草稿来源筛选">
+        <div className="temu-library-stats" role="tablist" aria-label="成品来源筛选">
           {(
             [
               // counts 也要兜：接口回 `{}`（网关吞错 / 老版本没有这个字段）时
               // data 存在但 data.counts 是 undefined，`data?.counts.total` 照样抛，
-              // 整个草稿库白屏。
+              // 整个成品库白屏。
               ["all", "全部", data?.counts?.total ?? 0, ""],
               ["ai", "AI 处理", data?.counts?.ai ?? 0, "ai"],
               ["pod", "POD", data?.counts?.pod ?? 0, "pod"],
@@ -1835,7 +2185,7 @@ export function TemuDraftLibraryPage({
           type="button"
           className={`temu-library-failed-toggle${onlyFailed ? " is-active" : ""}`}
           aria-pressed={onlyFailed}
-          title="按本机失败记录筛选：只显示发布失败过的草稿"
+          title="按本机失败记录筛选：只显示发布失败过的成品"
           onClick={() => {
             setOnlyFailed((current) => !current);
             setSelected(new Set());
@@ -1844,7 +2194,44 @@ export function TemuDraftLibraryPage({
           失败过 {failedCount}
         </button>
 
+        <button
+          type="button"
+          className={`temu-library-failed-toggle${onlyManual ? " is-active" : ""}`}
+          aria-pressed={onlyManual}
+          title="待人工处理：类目没配上、或必填属性估不出来的 —— 发之前必须人动手"
+          onClick={() => {
+            setOnlyManual((current) => !current);
+            setSelected(new Set());
+          }}
+        >
+          待人工 {manualIds.size}
+        </button>
+
+        {onlyManual && manualIds.size > 0 && !wizard ? (
+          <button
+            type="button"
+            className="temu-btn temu-btn-sm temu-btn-primary"
+            title="逐条过一遍要人工处理的成品：补完一条自动跳下一条，补完直达批量发布"
+            onClick={() =>
+              setWizard({
+                ids: entries.filter((entry) => manualIds.has(entry.id)).map((entry) => entry.id),
+                index: 0,
+              })
+            }
+          >
+            逐条补完（{manualIds.size}）
+          </button>
+        ) : null}
+
         <div className="temu-library-head-actions">
+          <button
+            type="button"
+            className="temu-btn"
+            title="产品模板、属性估填、失败台账等本机数据：导出带走或从备份恢复"
+            onClick={() => setBackupOpen(true)}
+          >
+            导出 / 导入备份
+          </button>
           {onOpenHistory ? (
             <button type="button" className="temu-btn" onClick={onOpenHistory}>
               发布历史
@@ -1858,6 +2245,86 @@ export function TemuDraftLibraryPage({
           </button>
         </div>
       </header>
+
+      {backupOpen ? (
+        <BackupDialog
+          onClose={() => setBackupOpen(false)}
+          onImported={() => {
+            setProductTemplates(localStore.productTemplates());
+            setVariantTemplates(localStore.variantTemplates());
+            void load(true);
+          }}
+        />
+      ) : null}
+
+      {wizard
+        ? (() => {
+            const entry = entries.find((item) => item.id === wizard.ids[wizard.index]);
+            const position = Math.min(wizard.index + 1, wizard.ids.length);
+            const manualNames = entry ? (attrPrefills[entry.id]?.manualNames ?? []) : [];
+            const reasons = entry
+              ? [
+                  categoryMemo[entry.id]?.path?.length ? "" : "缺类目",
+                  manualNames.length ? `属性待填：${manualNames.join("、")}` : "",
+                ].filter(Boolean)
+              : [];
+            return (
+              <div className="temu-manual-wizard">
+                <strong>
+                  待人工向导 {position}/{wizard.ids.length}
+                </strong>
+                {entry ? (
+                  <>
+                    <span className="temu-manual-wizard-title" title={entry.title}>
+                      {entry.title || "（无标题）"}
+                    </span>
+                    <span className="temu-muted">{reasons.join(" · ") || "已补完，自动跳下一条"}</span>
+                    <div className="temu-manual-wizard-actions">
+                      <button
+                        type="button"
+                        className="temu-btn temu-btn-sm temu-btn-primary"
+                        title="打开这条成品的整表预填：换类目、补必填属性，补完切回来自动跳下一条"
+                        onClick={() =>
+                          onUseDraft(
+                            entryPrefill(entry, categoryMemo, attrPrefills, imageEdits, skuFields),
+                          )
+                        }
+                      >
+                        去补这条
+                      </button>
+                      <button type="button" className="temu-btn temu-btn-sm" onClick={advanceWizard}>
+                        跳过
+                      </button>
+                      <button
+                        type="button"
+                        className="temu-btn temu-btn-sm"
+                        onClick={() => setWizard(null)}
+                      >
+                        退出向导
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="temu-muted">这条已不在当前列表（被删或刷新掉了）</span>
+                    <div className="temu-manual-wizard-actions">
+                      <button type="button" className="temu-btn temu-btn-sm" onClick={advanceWizard}>
+                        跳过
+                      </button>
+                      <button
+                        type="button"
+                        className="temu-btn temu-btn-sm"
+                        onClick={() => setWizard(null)}
+                      >
+                        退出向导
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()
+        : null}
 
       {error && (
         <div className="temu-alert" role="alert">
@@ -1896,13 +2363,23 @@ export function TemuDraftLibraryPage({
             onPickTemplate={setPicker}
             onClearSelection={() => setSelected(new Set())}
           />
+          <select
+            className="temu-input temu-draft-sort"
+            value={sortKey}
+            aria-label="排序方式"
+            onChange={(event) => setSortKey(event.target.value as typeof sortKey)}
+          >
+            <option value="default">排序：默认</option>
+            <option value="title">排序：标题 A→Z</option>
+            <option value="updated">排序：最近更新</option>
+          </select>
           <label className="temu-draft-search">
             <input
               className="temu-input"
               value={queryInput}
               onChange={(event) => setQueryInput(event.target.value)}
               placeholder="搜标题 / 货号 / 类目"
-              aria-label="搜索草稿"
+              aria-label="搜索成品"
             />
             {queryInput ? (
               <button
@@ -1922,9 +2399,20 @@ export function TemuDraftLibraryPage({
 
 
           {(batchState.running || batchState.text) && (
+            <div className="temu-batch-progress-wrap">
             <p className="temu-batch-progress">
               {batchState.running ? "批量发布中：" : ""}
               {batchState.text}
+              {batchState.running && batchState.total ? (
+                (() => {
+                  const percent = Math.round(((batchState.done ?? 0) / batchState.total) * 100);
+                  return (
+                    <span className="temu-batch-progress-summary">
+                      （{percent}%{batchEtaText(batchState)}）
+                    </span>
+                  );
+                })()
+              ) : null}
               {batchState.running ? (
                 <button
                   type="button"
@@ -1934,7 +2422,7 @@ export function TemuDraftLibraryPage({
                     batchAbortRef.current = true;
                     writeBatchStore(BATCH_STOP_KEY, "1");
                     setBatchState((current) => ({
-                      running: current.running,
+                      ...current,
                       text: `${current.text} · 正在停止（当前这条发完就停）`,
                     }));
                   }}
@@ -1943,10 +2431,26 @@ export function TemuDraftLibraryPage({
                 </button>
               ) : null}
             </p>
+            {batchState.running && batchState.total ? (
+              <div
+                className="temu-batch-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={batchState.total}
+                aria-valuenow={batchState.done ?? 0}
+              >
+                <span
+                  style={{
+                    width: `${Math.round(((batchState.done ?? 0) / batchState.total) * 100)}%`,
+                  }}
+                />
+              </div>
+            ) : null}
+            </div>
           )}
 
           {/*
-            发布确认单：按每条草稿自己的类目分组、每组配一个模板，**手点「确认发布」才跑**。
+            发布确认单：按每条成品自己的类目分组、每组配一个模板，**手点「确认发布」才跑**。
             接口非幂等，以前的 3 秒倒计时手一抖就真上架了，这里改成显式确认。
           */}
           {publishConfirm &&
@@ -2019,7 +2523,7 @@ export function TemuDraftLibraryPage({
                                 setPublishConfirm(null);
                                 openFix(items);
                               }}
-                              title="只列发不出去的条目去改，缺的列会高亮"
+                              title="仅列出未通过预检的条目以便修正，缺失项将高亮显示"
                             >
                               去补
                             </button>
@@ -2028,18 +2532,74 @@ export function TemuDraftLibraryPage({
                       ) : (
                         <p className="temu-confirm-warn">
                           其中 {publishConfirm.total - publishConfirm.runnable}{" "}
-                          条没过预检也会提交，大概率失败进「发布历史」
+                          条未通过预检也将提交，预计会失败并记入「发布历史」
                         </p>
                       )
                     ) : null}
                     {publishConfirm.autoNote ? (
                       <p className="temu-confirm-warn">{publishConfirm.autoNote}</p>
                     ) : null}
+                    {/*
+                      全自动估填的透明化：哪些属性是编的，发之前亮出来。
+                      不拦截（全自动语义），但「去核对」一键能把那条打开发布页核对。
+                    */}
+                    {publishConfirm.guessedAttrs.length > 0 ? (
+                      <details className="temu-batch-confirm-guess">
+                        <summary>
+                          属性为自动推测，共{" "}
+                          {publishConfirm.guessedAttrs.reduce(
+                            (sum, item) => sum + item.items.length,
+                            0,
+                          )}{" "}
+                          项（{publishConfirm.guessedAttrs.length} 条）——提交前请核对
+                        </summary>
+                        <ul>
+                          {publishConfirm.guessedAttrs.map((row) => (
+                            <li key={row.id}>
+                              <span className="temu-batch-confirm-guess-title">{row.title}</span>
+                              <span className="temu-muted">
+                                {row.items.map((item) => `${item.name}=${item.value}`).join("、")}
+                              </span>
+                              <button
+                                type="button"
+                                className="temu-link"
+                                title="打开发布页核对这条的属性，改完再回来发"
+                                onClick={() => {
+                                  const target = entries.find((entry) => entry.id === row.id);
+                                  setPublishConfirm(null);
+                                  if (target) {
+                                    onUseDraft(
+                                      entryPrefill(
+                                        target,
+                                        categoryMemo,
+                                        attrPrefills,
+                                        imageEdits,
+                                        skuFields,
+                                      ),
+                                    );
+                                  }
+                                }}
+                              >
+                                去核对
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                    {publishConfirm.manualAttrNames.length > 0 ? (
+                      <p className="temu-confirm-warn">
+                        有必填属性估不出来（
+                        {publishConfirm.manualAttrNames.slice(0, 3).join("、")}
+                        {publishConfirm.manualAttrNames.length > 3 ? "…" : ""}
+                        ），发会被拒 —— 先「去核对」补上
+                      </p>
+                    ) : null}
                     {publishConfirm.note ? (
                       <p className="temu-muted">已跳过：{publishConfirm.note}</p>
                     ) : null}
                     <p className="temu-muted">
-                      逐条提交，中途某条失败只跳过它、原因进「发布历史」；同一条草稿 24 小时内重复提交会被拦一次。
+                      逐条提交，中途某条失败只跳过它、原因进「发布历史」；同一条成品 24 小时内重复提交会被拦一次。
                     </p>
                   </div>
 
@@ -2139,7 +2699,7 @@ export function TemuDraftLibraryPage({
           )}
 
         {entries.length === 0 ? (
-          // 首次进入（还没拿到过任何数据）先铺骨架：原来只有一行「正在读取草稿…」，
+          // 首次进入（还没拿到过任何数据）先铺骨架：原来只有一行「正在读取成品…」，
           // 聚合要跑 8 个任务的预览（约 1 秒），这行小字看着像没反应，
           // 而且 data 为 null 时 loading 初值还是 false，会先闪一下「暂无可用成品」。
           !data ? (
@@ -2171,11 +2731,11 @@ export function TemuDraftLibraryPage({
               <thead>
                 <tr>
                   <th className="col-check">
-                    <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} aria-label="全选草稿" />
+                    <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} aria-label="全选成品" />
                   </th>
                   <th className="col-image">图片</th>
                   <th className="col-title">产品</th>
-                  <th className="col-cat" title="Temu 类目：发布前必须选到叶子类目，否则发不出去">
+                  <th className="col-cat" title="Temu 类目：发布前须选择至叶子类目，否则无法提交">
                     Temu 类目
                   </th>
                   <th className="col-sku">货号</th>
@@ -2188,35 +2748,35 @@ export function TemuDraftLibraryPage({
                   <th className="col-stock" title="库存 0 也能建品，只是不可售">
                     库存
                   </th>
-                  <th className="col-spec" title="发布 payload 里的长/宽/高（cm）与重量（g），缺了会被拒">
+                  <th className="col-spec" title="长 / 宽 / 高（cm）与重量（g）；缺失将导致平台驳回">
                     尺寸 · 重量
                   </th>
                   <th
                     className="col-ready"
-                    title="草稿自身字段齐不齐；产品属性跟【能不能发】无关，一律要在发布页填"
+                    title="成品自身信息是否完整；产品属性与能否发布无关，需在发布页填写"
                   >
-                    草稿字段
+                    成品字段
                   </th>
                   <th className="col-time">更新</th>
                   <th className="col-actions">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleEntries.map((entry) => (
+                {sortedEntries.map((entry) => (
                   <tr key={entry.id} className={selected.has(entry.id) ? "is-selected" : ""}>
                     <td className="col-check">
                       <input
                         type="checkbox"
                         checked={selected.has(entry.id)}
                         onChange={() => toggleSelect(entry.id)}
-                        aria-label={`选择 ${entry.title || "草稿"}`}
+                        aria-label={`选择 ${entry.title || "成品"}`}
                       />
                     </td>
                     <td className="col-image">
                       <span className="temu-draft-thumb-wrap">
                         <DraftThumb
                           path={entry.main_image || entry.images[0]}
-                          alt={entry.title || "草稿图"}
+                          alt={entry.title || "成品图"}
                           onPreview={(src, alt) => setPreview({ src, alt })}
                         />
                         {/* 角标「+N」= 除了这张缩略图还有 N 张（轮播 + 详情合集）。
@@ -2238,8 +2798,8 @@ export function TemuDraftLibraryPage({
                       <span className={`temu-draft-source ${entry.source}`}>
                         {entry.source === "ai" ? "AI 处理" : "POD"}
                       </span>
-                      {failedTitles.has(entry.title.trim()) ? (
-                        <span className="temu-draft-failed" title="这条草稿发布失败过：点「编辑」进去改完再发">
+                      {isFailedEntry(entry) ? (
+                        <span className="temu-draft-failed" title="这条成品发布失败过：点「编辑」进去改完再发">
                           失败过
                         </span>
                       ) : null}
@@ -2273,9 +2833,9 @@ export function TemuDraftLibraryPage({
                                 state === "picked"
                                   ? label
                                   : state === "auto"
-                                    ? `按标题自动匹配的类目：${label}（只是大概方向，发布前建议确认）`
+                                    ? `按标题自动匹配的类目：${label}（仅供参考，提交前请确认）`
                                     : state === "draft"
-                                      ? `草稿自带的分类：${label}（不是 Temu 类目，发布时还要选一次）`
+                                      ? `成品自带的分类：${label}（不是 Temu 类目，发布时还要选一次）`
                                       : "还没选 Temu 类目，发布前必须选到叶子类目"
                               }
                             >
@@ -2284,7 +2844,7 @@ export function TemuDraftLibraryPage({
                                 : state === "auto"
                                   ? label
                                   : state === "draft"
-                                    ? `草稿分类：${label}`
+                                    ? `成品分类：${label}`
                                     : label}
                             </small>
                             <em className="temu-draft-site">美国站</em>
@@ -2330,8 +2890,8 @@ export function TemuDraftLibraryPage({
                         const guessedInPrefill =
                           estimated && prefill ? Number(prefill.guessed ?? 0) : 0;
                         const pendingHint = !leafForEntry
-                          ? "还没有 Temu 类目：点「用于发布」选一次，之后会自动按类目估属性"
-                          : "属性正在按类目估（同类目只请求一次），稍等一下或刷新";
+                          ? "尚未设置 Temu 类目：点击「用于发布」选择一次，之后将按类目自动填充属性"
+                          : "属性正在按类目估算（同类目仅请求一次），请稍候或刷新";
                         if (!missing.length) {
                           return (
                             <span
@@ -2342,8 +2902,8 @@ export function TemuDraftLibraryPage({
                                     (guessedInPrefill
                                       ? `，其中 ${guessedInPrefill} 项是凭类目猜的（没有依据，取了第一个可用选项）`
                                       : "") +
-                                    "；带入发布页时会直接填好，发布前请核对"
-                                  : `草稿字段齐了，不用回上游补数据。${pendingHint}`
+                                    "；带入发布页后将自动填充，提交前请核对"
+                                  : `成品字段齐了，不用回上游补数据。${pendingHint}`
                               }
                             >
                               <span className="temu-ready is-ok">字段齐</span>
@@ -2373,7 +2933,7 @@ export function TemuDraftLibraryPage({
                       <button
                         type="button"
                         className="temu-btn"
-                        title="带这条草稿进发布页，改完所有信息后再提交"
+                        title="将该成品带入发布页，完善信息后提交"
                         onClick={() => onUseDraft(entryPrefill(entry, categoryMemo, attrPrefills, imageEdits, skuFields))}
                       >
                         编辑
@@ -2570,7 +3130,7 @@ export function TemuDraftLibraryPage({
                 )}
                 {batchCommonPicks && (
                   <p className="temu-confirm-warn">
-                    下面的产品属性取自本批第一条草稿的自动估值，<strong>整批共用</strong> ——
+                    下面的产品属性取自本批第一条成品的自动估值，<strong>整批共用</strong> ——
                     发布前请核对，尤其是标着「估」的项。
                   </p>
                 )}
@@ -2614,7 +3174,7 @@ export function TemuDraftLibraryPage({
                           checked={skipBroken}
                           onChange={(event) => setSkipBroken(event.target.checked)}
                         />
-                        跳过发不出去的 {blockedPrecheck.length} 条
+                        跳过未通过预检的 {blockedPrecheck.length} 条
                       </label>
                     ) : null}
                   </div>
@@ -2674,7 +3234,7 @@ export function TemuDraftLibraryPage({
                 ) : (
                   <p className="temu-edit-note">
                     接口非幂等：重复提交会在店铺里多出商品；中途某条失败只跳过它，原因进「发布历史」。
-                    同一条草稿 24 小时内重复提交会被拦一次，需要你二次确认。
+                    同一条成品 24 小时内重复提交会被拦一次，需要你二次确认。
                   </p>
                 )}
               </div>
@@ -2828,7 +3388,7 @@ export function TemuDraftLibraryPage({
                 <span className="temu-confirm-thumb">
                   <DraftThumb
                     path={confirmEntry.main_image || confirmEntry.images[0]}
-                    alt={confirmEntry.title || "草稿图"}
+                    alt={confirmEntry.title || "成品图"}
                     onPreview={(src, alt) => setPreview({ src, alt })}
                   />
                 </span>
@@ -2918,12 +3478,12 @@ export function TemuDraftLibraryPage({
               className="temu-edit-dialog"
               role="dialog"
               aria-modal="true"
-              aria-label="编辑草稿"
+              aria-label="编辑成品"
               onClick={(event) => event.stopPropagation()}
             >
               <header className="temu-edit-head">
                 <div>
-                  <strong>编辑草稿</strong>
+                  <strong>编辑成品</strong>
                   <span>{editing.source === "ai" ? "AI 处理" : "POD"}</span>
                 </div>
                 <button type="button" onClick={() => setEditing(null)} aria-label="关闭">

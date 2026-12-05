@@ -763,21 +763,28 @@ def test_batch_image_prompt_injected_into_detail_chain(monkeypatch) -> None:
     monkeypatch.setattr(service_module, "_media_types", lambda: (object, RuntimeError, ValueError))
     monkeypatch.setattr(service_module, "ocr_gate_enabled", lambda: False)
     monkeypatch.setattr(svc, "_media_processor", lambda: processor)
+    monkeypatch.setattr(svc, "_local_source_bytes", lambda value: b"x" * 4096)
+    monkeypatch.setattr(svc, "_detail_photo_ok", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        service_module,
+        "DoubaoArkClient",
+        lambda *args, **kwargs: SimpleNamespace(
+            complete=lambda *args, **kwargs: "A mug on a kitchen counter."
+        ),
+    )
     monkeypatch.setattr(
         svc,
         "_persist_media_for_preview",
         lambda _parts, _task_id, _draft_id, _workspace_id: ["https://example.com/detail.png"],
     )
 
-    svc._generate_detail_images(
+    svc._generate_detail_photo(
         1,
         2,
-        _raw(),
-        "Insulated Travel Mug Stainless Steel 500 ml",
-        "Kitchen & Dining",
         ["https://example.com/original-1688.jpg"],
-        "en",
-        "US",
+        title="Insulated Travel Mug Stainless Steel 500 ml",
+        description="Keeps drinks hot.",
+        category="Kitchen & Dining",
         batch_image_prompt=GUIDELINE,
     )
 
@@ -904,6 +911,9 @@ def test_local_ark_override_switches_provider_and_prompt_profile(
     """WH_PP_IMAGE_* 本地覆盖：AI 处理出图切到方舟 Seedream，并用精简提示词档位。"""
 
     monkeypatch.delenv("WH_IMAGE_AI_MODEL", raising=False)
+    # 机器级环境变量（如开发机上的中转配置）不得泄漏进本测试的判定。
+    monkeypatch.delenv("WH_PP_IMAGE_BASE_URL", raising=False)
+    monkeypatch.delenv("WH_PP_IMAGE_API_KEY", raising=False)
     monkeypatch.setenv("WH_PP_IMAGE_PROVIDER", "ark")
     monkeypatch.setenv("WH_PP_IMAGE_MODEL", "doubao-seedream-5-0-flash-260915")
 
