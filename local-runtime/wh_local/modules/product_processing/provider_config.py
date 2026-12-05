@@ -148,39 +148,42 @@ def parse_image_chain(plan: Mapping[str, Any] | None) -> list[dict[str, str]]:
 
 
 def image_chain_supplied(plan: Mapping[str, Any] | None) -> bool:
-    """服务端策略里是否带出了可用的**豆包**出图链路。
+    """服务端策略里是否带出了可用的出图链路（含 base_url + api_key + model）。
 
-    只有方舟（ark）链路算数：无印链路已被停用，即使服务端下发也不会被采用，
-    此时仍需客户端拿到 ark 短期密钥才能出图。
+    2026-12-05：不再只认方舟。精选处理改用服务端下发的专属中转 key
+    （provider=gptcoming），链路地址不是方舟域名，旧的「只留 ark」过滤会把它
+    整条丢掉，导致下发形同虚设。
     """
-    return bool(_ark_chain_entries(parse_image_chain(plan)))
-
-
-def _ark_chain_entries(chain: list[dict[str, str]]) -> list[dict[str, str]]:
-    """只保留方舟链路的条目（豆包 Seedream 唯一入口）。"""
-    return [
-        entry
-        for entry in chain
-        if ARK_IMAGE_HOST in str(entry.get("base_url") or "").lower()
-    ]
+    return bool(parse_image_chain(plan))
 
 
 def _image_chain_from_plan() -> list[dict[str, str]]:
-    """当前任务上下文的出图链路（服务端下发，仅接受豆包/方舟）。
+    """当前任务上下文的出图链路（服务端下发，任意合规上游）。
 
     契约（服务端批次冻结响应 ``freeze.image_plan``）::
 
         {"mode": "primary|relay|auto",
          "providers": [{"role", "base_url", "api_key", "model", "reference_model"}, ...]}
 
-    历史上「链路开关与切换权完全在服务器」，客户端会照单执行；2026-10-21 起出图统一
-    收敛到豆包 Seedream，因此这里**只保留方舟链路**：服务端即使仍下发无印（wuyin），
-    也会被过滤掉，随后由 ``_chain_for_model`` 回落到方舟直连（用批次下发的 ark 短期密钥）。
-
-    未下发（旧服务端）、字段不全或只有无印链路时返回空列表。
+    链路开关与切换权在服务器：服务端下发什么就用什么（含精选专属中转 key）。
+    未下发（旧服务端）或字段不全时返回空列表，由调用方回落到内置链路。
     """
-    chain = parse_image_chain(granted_image_plan())
-    return _ark_chain_entries(chain)
+    return parse_image_chain(granted_image_plan())
+
+
+def marketing_image_models() -> tuple[str, str]:
+    """精选处理用的（主档模型, 兜底档模型）。
+
+    服务端下发的链路带自己的模型名（精选专属 key 通常配 ``gpt-image-2.6-sunburst``），
+    优先级高于环境变量里的 WH_PP_IMAGE_MODEL_PRO / DEFAULT——否则换了 key 但模型
+    还是本地写死的那个，等于没换。未下发时沿用环境变量/内置豆包。
+    """
+    chain = _image_chain_from_plan()
+    if chain:
+        model = str(chain[0].get("model") or "").strip()
+        if model:
+            return model, model
+    return MARKETING_IMAGE_MODEL_PRO, MARKETING_IMAGE_MODEL_FALLBACK
 
 
 def resolve_ai_provider() -> dict[str, Any]:
@@ -212,15 +215,17 @@ def resolve_ai_provider() -> dict[str, Any]:
     direct_ark_key = str(granted.get("ark") or "").strip()
     direct_mode = True
 
-    # 出图链路：本地覆盖 > 服务端下发策略 > 按当前模型推导的默认链路。
+    # 出图链路：服务端下发策略 > 本地覆盖 > 按当前模型推导的默认链路。
+    # 2026-12-05 反转优先级：精选处理的专属 key 由服务端下发，本地 WH_PP_IMAGE_*
+    # 只作本地联调兜底，否则环境变量会一直盖住服务端下发的 key/model。
     image_chain = _image_chain_from_plan()
     primary_chain = (
-        local_chain
-        or (image_chain[0] if image_chain else None)
+        (image_chain[0] if image_chain else None)
+        or local_chain
         or _chain_for_model(selected_model)
         or _chain_for_model(DEFAULT_IMAGE_MODEL)
     )
-    backup_chain = None if local_chain else (image_chain[1] if len(image_chain) > 1 else None)
+    backup_chain = image_chain[1] if len(image_chain) > 1 else None
     chain_provider = str((primary_chain or {}).get("provider") or "").strip()
     if not chain_provider:
         chain_base = str((primary_chain or {}).get("base_url") or "").lower()
