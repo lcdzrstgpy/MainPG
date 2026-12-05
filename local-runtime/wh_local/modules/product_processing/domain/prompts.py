@@ -342,6 +342,174 @@ Color and background direction: {visual_style} / {background_plan}
 Return only the image."""
 
 
+# 单图（roles-multi：4 次独立调用、每次 n=1）的逐张差异化矩阵。
+# 背景：四宫格链路靠「逐格参数矩阵」把 4 格拉成 4 张不同照片；roles-multi 是 4 次
+# 独立单图请求，原来的单图契约里只有一句短角色，4 张构图高度雷同。这里把四宫格
+# ①~④ 那套机位/光位/光比/色温/景别/背景/道具/构图矩阵，拆成「单图版」逐张规划，
+# 按基础模板（A=影棚 ""/B=人景 _b/C=平铺 _c/D=环境 _d）× 4 槽位注入对应的单图请求。
+# 每块只描述「这一张怎么拍」，产品保真/几何/禁文字等硬规则仍由单图运行时契约兜底。
+_SINGLE_PLAN_SLOT1 = (
+    "[SINGLE-IMAGE PLAN - this is image 1 of 4: MARKETPLACE HERO]\n"
+    "- Camera & eye height: eye-level, straight-on 0 degrees, lens at the product's mid-height; dead centre, symmetric.\n"
+    "- Shot scale: medium; the complete product fills about 78%-85% of the frame with even, uncluttered margins.\n"
+    "- Key light: large front-side 45-degree softbox plus a top/back rim; LIGHT RATIO 3:1; COLOUR TEMP 5500K neutral.\n"
+    "- Background: follow the colour and background direction; default is a pure seamless hero sweep with no room, no horizon.\n"
+    "- Props: minimal neutral only (at most one riser); no clutter. Grounded contact shadow, crisp and clean, no text."
+)
+_SINGLE_PLAN_SLOT4 = (
+    "[SINGLE-IMAGE PLAN - this is image 4 of 4: ORTHOGRAPHIC DIMENSION BACKGROUND]\n"
+    "- Camera: TRUE orthographic (front, side or top view), zero perspective, never a 45-degree three-quarter view; show the real proportions so dimensions could be measured.\n"
+    "- Composition: the complete product centred with 12%-18% clear empty margin on all four sides.\n"
+    "- Key light: large even overhead softbox; LIGHT RATIO 1.5:1; COLOUR TEMP 5200K; clean rim, crisp contact shadow.\n"
+    "- Background: a calm, plain, uncluttered surface. Props: at least four source-compatible props placed OUTSIDE the clear margin, never crossing it, never stacking on the product.\n"
+    "- NEVER render dimension lines, numbers, units, arrows, rulers, scales or labels."
+)
+
+SINGLE_IMAGE_PANEL_PLANS: dict[str, tuple[str, str, str, str]] = {
+    # A - 影棚无缝主图（默认）：②45°三视角、③微距细节
+    "": (
+        _SINGLE_PLAN_SLOT1,
+        "[SINGLE-IMAGE PLAN - this is image 2 of 4: 45-DEGREE THREE-QUARTER ANGLE]\n"
+        "- Camera: elevated 35-45 degrees, seeing the front, one side and the top edge; OFF the centre axis.\n"
+        "- Composition: product on the golden-section point (centre around x=62% of width), off-centre with breathing room; shot scale mid-close, product 55%-68%.\n"
+        "- Key light: back-side rim light giving a directional shadow and a crisp edge highlight; LIGHT RATIO 5:1; COLOUR TEMP warm 4000-4500K.\n"
+        "- Background: a real textural surface (wood or textile), clearly different from image 1's white. Props: at least four source-compatible props set slightly behind and subordinate.\n"
+        "- Depth: the product fully sharp, props gently soft; this angle must reveal thickness, layer count and structure.",
+        "[SINGLE-IMAGE PLAN - this is image 3 of 4: MACRO / BENEFIT-PROOF DETAIL]\n"
+        "- Camera: macro, near the detail's own height, about 100mm-equivalent telephoto compression.\n"
+        "- Composition: extreme close-up filling 80%-100%, diagonal composition; capture the single strongest physical selling point actually working, and it must still include the complete sellable product or a small inset of it (a pure macro crop alone is forbidden).\n"
+        "- Key light: close top / side-top softbox with one controlled specular; LIGHT RATIO 6:1; COLOUR TEMP cool 6000K.\n"
+        "- Background: a darker crafted surface. Props: at least four props for depth but never obscuring the detail.\n"
+        "- Enlarge real craft: texture, stitching, coating, glaze, edge polish, wall thickness.",
+        _SINGLE_PLAN_SLOT4,
+    ),
+    # B - 人景叙事：②真实生活台面三视角、③使用中的真实瞬间
+    "_b": (
+        _SINGLE_PLAN_SLOT1,
+        "[SINGLE-IMAGE PLAN - this is image 2 of 4: 45-DEGREE THREE-QUARTER IN A REAL SPACE]\n"
+        "- Camera: elevated 35-45 degrees, off-centre, showing front + one side + top edge; medium three-quarter editorial framing.\n"
+        "- Composition: product on a golden-section point (x around 38% or 62%), 52%-65% of frame, with a readable three-layer background (foreground detail, product surface, backdrop) and real room depth.\n"
+        "- Key light: soft directional window light (side/back); LIGHT RATIO 5:1; COLOUR TEMP warm 4000-4500K.\n"
+        "- Background: a believable lived-in surface with room depth behind. Props: at least four source-compatible lifestyle props; no people, no hands, no thin detailed props.\n"
+        "- Depth: product fully sharp, background gently soft; keep it looking like a real home, not a studio.",
+        "[SINGLE-IMAGE PLAN - this is image 3 of 4: REAL IN-USE MOMENT / DETAIL]\n"
+        "- Camera: switch again - a closer, near-height framing of the real use moment, about 100mm-equivalent compression.\n"
+        "- Composition: tight but readable; capture the strongest selling point actually in use and point at where it is visible; keep the complete product visible (inset allowed).\n"
+        "- Key light: story-driven side window light with the highlight landing on the material's key area; LIGHT RATIO 6:1; COLOUR TEMP slight cool 6000K.\n"
+        "- Background: the real place of use. Props: at least four scene props for depth; hands-free - no people, hands or fingers.\n"
+        "- Anti-catalogue: commit to one distinctive styling signature (uncommon surface, signature prop, specific colour story).",
+        _SINGLE_PLAN_SLOT4,
+    ),
+    # C - 静物平铺俯拍：②③ 都是 90° 俯视，靠景别/光位/台面拉开
+    "_c": (
+        _SINGLE_PLAN_SLOT1,
+        "[SINGLE-IMAGE PLAN - this is image 2 of 4: 90-DEGREE OVERHEAD KNOLLING]\n"
+        "- Camera: a TRUE 90-degree top-down (orthographic, perpendicular to the surface), no side faces, no perspective, no wall, no horizon.\n"
+        "- Composition: product on a golden-section point (x around 62% or 38%, never dead centre), 55%-68% of frame; the set and props laid out in aligned rows and columns with even gaps and a consistent rotation angle.\n"
+        "- Key light: large even overhead source so shadows are short and soft; LIGHT RATIO 2:1; COLOUR TEMP 5500K.\n"
+        "- Background/surface: felt, light oak or pale linen (the flat surface IS the background). Props: at least four source-compatible flat-lay objects, orderly, never stacked.\n"
+        "- Everything on one focal plane, crisp.",
+        "[SINGLE-IMAGE PLAN - this is image 3 of 4: OVERHEAD CLOSE-UP]\n"
+        "- Camera: still a TRUE 90-degree top-down, closer in.\n"
+        "- Composition: extreme close-up filling the frame, showing material or contents / how one part is built or packs; diagonal composition.\n"
+        "- Key light: side-top light to cast a directional shadow that reveals texture; LIGHT RATIO 6:1; COLOUR TEMP cool 6000K.\n"
+        "- Background/surface: a different flat surface from image 2. Props: at least four props, evenly spaced, never crowding the product.\n"
+        "- Hands-free; keep the complete product or a clear inset of it in frame.",
+        _SINGLE_PLAN_SLOT4,
+    ),
+    # D - 环境远景：②客厅远景、③另一空间/时段远景
+    "_d": (
+        _SINGLE_PLAN_SLOT1,
+        "[SINGLE-IMAGE PLAN - this is image 2 of 4: WIDE ESTABLISHING ROOM SCENE]\n"
+        "- Camera: wide angle, far back, eye-level slightly low; real room perspective lines.\n"
+        "- Composition: product on a golden-section line (x around 38% or 62%), small but readable at 18%-38% of the frame; three clear depth layers (foreground, product, far background).\n"
+        "- Key light: natural window side-back light with a soft long shadow; LIGHT RATIO 4:1; COLOUR TEMP warm 4000-4500K.\n"
+        "- Background/setting: a whole lived-in room (living room, bedroom, dining nook). Props: at least four believable furniture/decor elements so it reads as a genuine home; product is just one object in it.\n"
+        "- Background NOT fully blurred - keep the room legible.",
+        "[SINGLE-IMAGE PLAN - this is image 3 of 4: ANOTHER SPACE / TIME OF DAY]\n"
+        "- Camera: switch space and time - another room, balcony, patio or kitchen island; camera again different (slightly high or low), product still small and sharp at 18%-38%.\n"
+        "- Composition: product on a golden-section intersection, diagonal composition; capture the strongest selling point readable at this distance.\n"
+        "- Key light: natural light of the new time (dusk warmth or overcast softness); LIGHT RATIO 2:1; COLOUR TEMP cool 6000K.\n"
+        "- Background/setting: at least four real environment elements building a credible scene. Hands-free - no people, hands or fingers.\n"
+        "- Distinct from image 2 in room, furniture, tone, camera and light direction.",
+        _SINGLE_PLAN_SLOT4,
+    ),
+}
+
+
+# 「自动识别（默认）」预设下的四件套单图规划：4 张独立请求，各拍一种角色，
+# 不再像过去那样 4 张都是展示图。四件套 = ①白底主图 ②真实使用场景 ③细节图 ④场景氛围图。
+# 使用场景按品类分两种文案：可穿戴（衣/帽/鞋/袜/手套/围巾/腰带…）由真人穿戴，
+# 其余物件只出手演示用法；两者都带「人/手指不得畸变」的硬规则。
+_AUTO_PLAN_PRIORITY = (
+    "[PLAN PRIORITY] The SINGLE-IMAGE PLAN below defines exactly what THIS image must show. "
+    "Where it conflicts with ANY wording above - the studio/style direction, a seamless or real backdrop, "
+    "the MAIN IMAGE BACKGROUND OVERRIDE, centred composition, prop count, hands-free or 'no lifestyle scene' - "
+    "THIS PLAN WINS. If this image is the white hero, render a true #FFFFFF seamless background even when an "
+    "earlier block asked the main panel to use a real backdrop; if this image is the in-use scene, a person or "
+    "hand may appear even when an earlier block said hands-free."
+)
+
+AUTO_SINGLE_PLAN_SLOT1 = (
+    "[SINGLE-IMAGE PLAN - image 1 of 4: PURE-WHITE MARKETPLACE HERO]\n"
+    "- Subject only: the complete sellable product by itself, whole and uncropped.\n"
+    "- Background: a PURE seamless white sweep (true #FFFFFF), no room, no wall, no horizon, no floor line, no props.\n"
+    "- Camera: eye-level, straight-on front view at 0 degrees, dead centre, symmetric.\n"
+    "- Shot scale: the product fills about 78%-85% of the frame, crisp silhouette, even clean margins.\n"
+    "- Key light: large front softbox at 45 degrees plus a top rim; LIGHT RATIO 3:1; COLOUR TEMP 5500K neutral; soft even contact shadow only.\n"
+    "- HARD: absolutely no person, hand, finger, arm or prop may appear in this image.\n"
+    "- This image must be the clean white-background hero - never a lifestyle scene."
+)
+
+AUTO_SINGLE_PLAN_SLOT2_WEAR = (
+    "[SINGLE-IMAGE PLAN - image 2 of 4: REAL IN-USE SCENE - WORN BY AN ADULT MODEL]\n"
+    "- Subject: ONE adult model ACTUALLY WEARING or using this exact product (same garment, same colour, same print, same cut, same details as the reference). This is NOT a flat product shot - the item is on a real person and visibly in use.\n"
+    "- Model appearance (hard): a NON-ASIAN adult model - a light-skinned, Black, Hispanic, Middle-Eastern or South-Asian person with natural skin texture - with clearly non-East-Asian facial features.\n"
+    "- Framing: natural waist-up or three-quarter body shot, face fully inside the frame, pleasant everyday expression and styling; the garment is the hero and must stay fully readable and unaltered.\n"
+    "- Anatomical correctness (hard): real human proportions, one head, two arms, correct neck and shoulders, no extra or fused limbs, no double face, no melted skin; if a correct face/body cannot be rendered, fall back to a clean head-and-torso crop rather than a deformed figure.\n"
+    "- Camera & light: 35-50mm natural lens, eye-level, off-centre; soft directional daylight; LIGHT RATIO 3:1; COLOUR TEMP 5000K; a believable real-room background with three depth layers.\n"
+    "- Scale: model and garment fill about 55%-75% of the frame; fabric texture and product details stay crisp.\n"
+    "- Zero added text, logo, watermark, badge or label."
+)
+
+AUTO_SINGLE_PLAN_SLOT2_HAND = (
+    "[SINGLE-IMAGE PLAN - image 2 of 4: REAL IN-USE SCENE - HAND DEMONSTRATION]\n"
+    "- Subject: ONE real adult hand (or two hands) actively performing the natural use of this exact product at its real place of use - holding, gripping, clipping, inserting, pouring, wiping, opening or adjusting it - so the way it is used is instantly clear.\n"
+    "- No face, no head, no full body: only the hand, wrist and forearm (at most a hint of a sleeve) may enter the frame.\n"
+    "- Anatomical correctness (hard): exactly five fingers on the hand, three visible joints per finger, thumb on the correct side, nails on the back side, a continuous palm-wrist-forearm, correct size and proportion, no extra, fused or missing digits, no twisted wrist, no melted or duplicated skin.\n"
+    "- The hand must genuinely TOUCH and USE the product without covering, pressing or reshaping it; the complete product stays sharp and readable.\n"
+    "- Camera & light: 35-50mm, near the hand's height, off-centre; soft directional daylight; LIGHT RATIO 4:1; COLOUR TEMP 5000K; a real room background at true object scale.\n"
+    "- If a correct hand cannot be rendered, show the product alone in the real scene instead of a distorted hand."
+)
+
+AUTO_SINGLE_PLAN_SLOT3 = (
+    "[SINGLE-IMAGE PLAN - image 3 of 4: MATERIAL / CRAFT DETAIL]\n"
+    "- Camera: macro, about 100mm-equivalent telephoto compression, controlled depth of field, diagonal composition.\n"
+    "- Subject: enlarge the single strongest real selling point of THIS product that is actually visible - texture, weave, stitching, seam, hardware, glaze, polished edge, wall thickness, layer count or how a part is built.\n"
+    "- Completeness: the frame must still contain the complete sellable product, or a small clear inset of it, so the detail is recognisable as this exact SKU (a pure abstract macro crop alone is forbidden).\n"
+    "- Key light: hard raking side light to reveal grain, weave and edge polish; LIGHT RATIO 6:1; COLOUR TEMP 6000K; crisp micro-shadow.\n"
+    "- Background: a calm dark or crafted surface, no clutter, no other SKU.\n"
+    "- No hands, no people, no faces."
+)
+
+AUTO_SINGLE_PLAN_SLOT4 = (
+    "[SINGLE-IMAGE PLAN - image 4 of 4: SCENE ATMOSPHERE]\n"
+    "- Concept: a wide environmental atmosphere shot - this product living in ONE real, believable space at a natural place of use or its most credible real setting.\n"
+    "- Camera: wide angle, set well back, eye-level with real room perspective lines.\n"
+    "- Composition: the product is small but readable at about 18%-38% of the frame, placed on a golden-section line; build three clear depth layers (foreground detail, product plane, legible far background).\n"
+    "- Key light: natural window light raking into the room; LIGHT RATIO 3:1; COLOUR TEMP warm 4500K; a soft long directional shadow with a grounded contact shadow.\n"
+    "- Dressing: 3-5 believable furniture and decor elements honest to the product so the space reads as a genuine home; background NOT fully blurred - keep the room legible.\n"
+    "- No people, no hands, no faces (atmosphere only)."
+)
+
+# 「人/手指不得畸变」的硬规则：只在允许人物的那一张追加，禁止凑数式多手多指。
+SINGLE_HUMAN_ANATOMY_RULE = """HUMAN & ANATOMY REALISM (hard rule; this image is the only one in the set allowed to show a person or hand):
+- Exactly one adult person or one pair of hands. Never a crowd, never extra limbs, never a second face.
+- Hands: exactly five fingers per hand, each finger with three joints, thumb on the correct side, nails on the back of the fingers, a continuous palm-wrist-forearm, correct size and proportion; no extra, fused, missing or duplicated digits, no twisted wrist, no melted skin.
+- Body: real human proportions and a natural posture; no deformed face, no double face, no rubber or doll-like skin.
+- The person/hand must genuinely interact with the product (wear it, hold it, use it) and must never cover, crop, stretch or reshape the product.
+- If a correct person or hand cannot be rendered, show the product alone in the same real scene instead of shipping a distorted person or hand."""
+
 TITLE_PROMPT = """You are a TEMU US-station operator with 10 years of experience. Based on the product image I provide, generate ONE English title suitable for Temu US listings.
 
 CORE MISSION (fixed):

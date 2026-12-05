@@ -143,13 +143,21 @@ from .domain.prompts import (
     ARK_GRID_IMAGE_PROMPT_B,
     ARK_GRID_IMAGE_PROMPT_C,
     ARK_GRID_IMAGE_PROMPT_D,
+    AUTO_SINGLE_PLAN_SLOT1,
+    AUTO_SINGLE_PLAN_SLOT2_HAND,
+    AUTO_SINGLE_PLAN_SLOT2_WEAR,
+    AUTO_SINGLE_PLAN_SLOT3,
+    AUTO_SINGLE_PLAN_SLOT4,
     GRID_FINAL_GATE,
     GRID_PROMPT_PRIORITY,
     GRID_RUNTIME_CONTRACT,
     GRID_TEMPLATE_GATES,
+    SINGLE_HUMAN_ANATOMY_RULE,
+    SINGLE_IMAGE_PANEL_PLANS,
     SINGLE_IMAGE_RUNTIME_CONTRACT,
     TWO_IMAGE_RUNTIME_CONTRACT,
     format_prompt,
+    _AUTO_PLAN_PRIORITY,
 )
 from .domain.precision_prompts import (
     PRECISION_STANDARD,
@@ -1680,6 +1688,39 @@ def _grid_panel_roles(preset_id: str = "") -> tuple[str, str, str, str]:
     return _PRESET_GRID_PANEL_ROLES.get(
         str(preset_id or "").strip().lower(), _DEFAULT_GRID_PANEL_ROLES
     )
+
+
+def _single_image_panel_plan(template_suffix: str, slot: int) -> str:
+    """roles-multi 单图逐张规划：把四宫格的逐格参数矩阵拆成每张单图的拍摄指令。
+
+    依据基础模板后缀（""=影棚 / _b=人景 / _c=平铺 / _d=环境）取对应矩阵，
+    再按槽位 1~4 返回该张的机位/光位/光比/色温/景别/背景/道具/构图规划。
+    """
+
+    plans = SINGLE_IMAGE_PANEL_PLANS.get(
+        str(template_suffix or ""), SINGLE_IMAGE_PANEL_PLANS[""]
+    )
+    if 1 <= int(slot) <= len(plans):
+        return plans[int(slot) - 1]
+    return ""
+
+
+def _auto_four_piece_plan(slot: int, *, wearable: bool) -> str:
+    """「自动识别（默认）」预设下的四件套逐张规划。
+
+    四件套 = ①白底主图 ②真实使用场景 ③细节图 ④场景氛围图。
+    第 2 张按品类分两种：可穿戴（衣/帽/鞋/袜/手套/围巾/腰带…）由非亚洲肤色真人穿戴，
+    其余物件只出手演示用法；无论哪种都追加「人/手指不得畸变」硬规则。其余 3 张保持无人。
+    """
+
+    slot = int(slot)
+    if slot == 1:
+        return AUTO_SINGLE_PLAN_SLOT1
+    if slot == 2:
+        return AUTO_SINGLE_PLAN_SLOT2_WEAR if wearable else AUTO_SINGLE_PLAN_SLOT2_HAND
+    if slot == 3:
+        return AUTO_SINGLE_PLAN_SLOT3
+    return AUTO_SINGLE_PLAN_SLOT4
 
 
 _HANDS_FREE_RULE_PREFIX = "- HANDS-FREE (hard rule):"
@@ -11661,6 +11702,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     _template_suffix, ARK_GRID_IMAGE_PROMPT
                 )
             allows_people = str(image_preset or "").strip().lower() == "lifestyle_use"
+            # 「自动识别（默认）」预设：只有没选具体模板（空 / auto）时，单图 roles-multi
+            # 走四件套（白底主图/真实使用场景/细节图/场景氛围图）；一旦选了具体模板就严格跟随
+            # 该模板的 4 格定义。第 2 张「真实使用场景」按品类决定出真人穿戴还是只出手演示。
+            _preset_key = str(image_preset or "").strip().lower()
+            auto_four_piece = _preset_key in {"", "auto"}
+            auto_wearable = (
+                detect_category_id(category, optimized_title) == "apparel_accessories"
+            )
             # 用户手选的系统底板（bg_*）：主图必须按它出，用户上传底板（user:）走后置合成。
             system_backdrop_selected = bool(str(background_template or "").strip()) and not str(
                 background_template
@@ -11683,8 +11732,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if vision_subject:
                 context["product_visual_identity"] = vision_subject
             prompt = format_prompt(contracted, title=optimized_title, **context)
-            if allows_people:
+            if allows_people or auto_four_piece:
                 # 模板自带“禁止人物”的整句必须删掉，否则会和「真实使用」的要求互相抵消。
+                # 四件套的第 2 张也要出现人/手，同样需要先清掉这些禁用整句。
                 prompt = _relax_hands_free(prompt)
             reference = select_image_reference(raw, title=optimized_title, category=category)
             prompt = append_content_reference(prompt, reference, kind="image")
@@ -11761,7 +11811,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     title=optimized_title,
                     **context,
                 )
-                if allows_people:
+                if allows_people or auto_four_piece:
                     standalone_prompt = _relax_hands_free(standalone_prompt)
                 standalone_prompt = _apply_background_rules(
                     standalone_prompt,
@@ -11771,7 +11821,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     category_text=category, title=optimized_title,
                 )
 
-            def single_prompt(role: str) -> str:
+            def single_prompt(slot: int, role: str) -> str:
                 if precision_mode:
                     return build_precision_single_prompt(
                         facts=precision_facts,
@@ -11780,12 +11830,28 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         flat_product=precision_flat,
                         detail_units=precision_part_count,
                     )
+                contract = format_prompt(SINGLE_IMAGE_RUNTIME_CONTRACT, panel_role=role)
+                if auto_four_piece:
+                    # 「自动识别（默认）」预设：四件套（①白底主图 ②真实使用场景 ③细节图 ④场景氛围图）
+                    # 逐张规划，第 2 张按品类出真人穿戴 / 出单手演示，并追加人/手防畸变硬规则。
+                    plan_block = _auto_four_piece_plan(slot, wearable=auto_wearable)
+                    if plan_block:
+                        contract = f"{contract}\n\n{_AUTO_PLAN_PRIORITY}\n\n{plan_block}"
+                    if int(slot) == 2:
+                        contract = f"{contract}\n\n{SINGLE_HUMAN_ANATOMY_RULE}"
+                else:
+                    # 参照四宫格逐格参数矩阵拆出的单图逐张规划：给每张独立的机位/光位/
+                    # 光比/色温/景别/背景/道具/构图，避免 4 张独立请求出成同一构图。
+                    plan_block = _single_image_panel_plan(_template_suffix, slot)
+                    if plan_block:
+                        contract = f"{contract}\n\n{plan_block}"
                 base = append_subject_analysis(
-                    f"{standalone_prompt.rstrip()}\n\n"
-                    f"{format_prompt(SINGLE_IMAGE_RUNTIME_CONTRACT, panel_role=role)}",
+                    f"{standalone_prompt.rstrip()}\n\n{contract}",
                     vision_identity,
                 )
-                if scene_main:
+                # 四件套的第 1 张是纯白底主图，不能加「按场景里地板缝/路沿做比例参照」这类
+                # 场景真实感规则，否则会把白底主图拉成场景图。
+                if scene_main and not (auto_four_piece and int(slot) == 1):
                     base = f"{base}\n\n{SCENE_REALISM_RULE}"
                 base = f"{base}\n\n{PET_PRODUCT_RULE}" if pet_product else base
                 if mahjong_active and _mahjong_local_paste_enabled():
@@ -12033,7 +12099,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             self._raise_if_task_stopped(task_id, workspace_id)
                             replacement = processor.generate(
                                 stage=f"grid_image_{slot}",
-                                prompt=single_prompt(role),
+                                prompt=single_prompt(slot, role),
                                 reference_values=reference_urls,
                                 image_size="2048x2048",
                             )
@@ -12131,7 +12197,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 self._note_ai_failure(ai_notes, note_key, _ai_error_reason(exc))
                 else:
                     def generate_standalone(slot: int, role: str) -> tuple[Any, Any]:
-                        media = generate_one(single_prompt(role))
+                        media = generate_one(single_prompt(slot, role))
                         return media, processor.normalize_standalone_image(
                             media, stage=f"grid_image_{slot}", enhance=options_from_env()
                         )
@@ -12163,7 +12229,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if failed_slots:
                     slot_recovery_used = True
                     def regenerate_slot(slot: int, role: str) -> tuple[Any, Any]:
-                        media = generate_one(single_prompt(role))
+                        media = generate_one(single_prompt(slot, role))
                         return media, processor.normalize_standalone_image(
                             media, stage=f"grid_image_{slot}", enhance=options_from_env()
                         )
