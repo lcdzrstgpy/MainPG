@@ -2479,6 +2479,13 @@
   line-height: 1.5;
 }
 
+/* 预检折叠行：不展开也要看到「质检未通过」提醒，避免带病图直接导出。 */
+.precheck-card-toggle .precheck-qc-row-flag {
+  grid-column: 2 / -1;
+  justify-self: start;
+  margin-top: 2px;
+}
+
 .precheck-source-group.is-collapsed {
   gap: 0;
 }

@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-from .server_ai_proxy import granted_image_plan, granted_keys_snapshot
+from .server_ai_proxy import granted_image_plan, granted_keys_snapshot, local_file_key
 
 AI_PROVIDER = "aicoming"
 # 默认中转站：用户通过 https://station-88.aicoming.top/ 购买 key（运营转售模式）。
@@ -374,6 +374,22 @@ def local_image_chain() -> dict[str, str] | None:
         "model": model,
         "reference_model": model,
     }
+
+
+def marketing_image_api_key() -> str:
+    """精选处理专属生图 key：只覆盖营销图出图的 api_key。
+
+    取值：``WH_PP_MARKETING_IMAGE_API_KEY`` > ``ai_keys.local.json`` 的
+    ``marketing_image_api_key`` 字段；为空表示不启用专属 key，营销图继续走
+    原有链路（批次下发/内置兜底）。
+
+    范围红线：只允许营销图（``_marketing_media_processor``）读取这个 key，
+    文本、视觉、POD、组合套装一律不受影响——它们仍走 ``resolve_ai_provider``。
+    """
+    from_env = str(os.environ.get("WH_PP_MARKETING_IMAGE_API_KEY", "")).strip()
+    if from_env:
+        return from_env
+    return local_file_key("marketing_image_api_key")
 
 
 def _chain_for_model(model: str) -> dict[str, str] | None:

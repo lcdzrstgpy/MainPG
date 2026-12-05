@@ -85,7 +85,8 @@ PLANS: dict[str, BlockPlan] = {
     "feature_strip": BlockPlan("feature_strip", hero=True, details=4, label="功能横条"),
     "callout_ring": BlockPlan("callout_ring", hero=True, details=0, label="编号标注"),
     # A+ 信息图：图 A 卖点+利益点+2×2 场景卡；图 B 细节清单+编号引线+尺寸。
-    "infographic_hero": BlockPlan("infographic_hero", hero=True, details=4, label="信息图·卖点场景"),
+    # 细节卡 3 张（2026-12-04 用户口径：细节图只生成 3 次，卡片区按实际张数自适应）。
+    "infographic_hero": BlockPlan("infographic_hero", hero=True, details=3, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=0, label="使用场景图"),
     # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
@@ -106,6 +107,65 @@ def plan_for(template: str) -> BlockPlan:
     return PLANS.get(str(template or ""), PLANS["headline_hero"])
 
 
+
+def render_hero_block(
+    plan: BlockPlan,
+    *,
+    copy: MarketingCopy | None,
+    refs: list[str],
+    render: Callable[[str, list[str], int], bytes],
+    category_id: str = "",
+    category_seed: int = 0,
+    subject: str = "",
+    instructions: str = "",
+    skeleton: str = "",
+    set_count: int = 1,
+    pose: str = "",
+    style_template: str = "auto",
+    hero_override: bytes | None = None,
+    skip_hero: bool = False,
+    ai_notes: list[str] | None = None,
+) -> bytes:
+    """渲染（或直接返回）hero 块。并行预渲染与串行路径共用这一份逻辑。
+
+    ``skip_hero``：预渲染已尝试但失败时置真——不再重复生图（那是白花钱）。
+    ``ai_notes``：异常留痕用。静默 except 会让代码错误伪装成「模型没出图」
+    （2026-12-05：NameError 被吞，连烧 3 轮几十张图才发现）。
+    """
+    if not plan.hero:
+        return b""
+    # 预渲染已有图就直接复用（分支必须放在生图之前）：2026-12-04 之前的重构把
+    # 这段漏了，导致预渲染出的 hero 在循环里又被重画一遍——每个商品白烧 4 张图。
+    if hero_override:
+        return hero_override
+    if skip_hero:
+        return b""
+    prompt_skeleton = "" if plan.template.startswith("infographic_") else skeleton
+    try:
+        return render(
+            build_prompt(
+                plan.template,
+                category_id,
+                category_seed,
+                subject=subject,
+                instructions=instructions,
+                skeleton=prompt_skeleton,
+                set_count=set_count,
+                pose=pose,
+                style_template=style_template,
+            ),
+            refs,
+            max(1, int(plan.candidates)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        if ai_notes is not None:
+            ai_notes.append(
+                f"marketing:hero-error:{plan.template}:"
+                f"{type(exc).__name__}:{str(exc)[:80]}"
+            )
+        return b""
+
+
 def render_blocks(
     *,
     plan: BlockPlan,
@@ -124,6 +184,8 @@ def render_blocks(
     hero_override: bytes | None = None,
     detail_images: list[tuple[bytes, str]] | None = None,
     style_template: str = "auto",
+    skip_hero: bool = False,
+    ai_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """按计划生成块：hero + 细节。``render(prompt, refs)`` 由调用方注入（含 Pro 回落）。
 
@@ -152,35 +214,23 @@ def render_blocks(
         # 内容模块种子（商品标题 crc32）：同一商品稳定、不同商品不同。
         "variant_seed": int(category_seed or 0),
     }
-    if hero_override:
-        # 多件套：直接用原始干净图合成的 hero，保证每一件都在，不交给 AI 重绘。
-        blocks["hero"] = hero_override
-    elif plan.hero:
-        try:
-            # 信息图有自己的构图（产品在右上 / 居中留白），不能被 S1-S4 的
-            # 预留区描述顶掉，否则商品位置和版式对不上。
-            prompt_skeleton = (
-                ""
-                if plan.template.startswith("infographic_")
-                else skeleton
-            )
-            blocks["hero"] = render(
-                build_prompt(
-                    plan.template,
-                    category_id,
-                    category_seed,
-                    subject=subject,
-                    instructions=instructions,
-                    skeleton=prompt_skeleton,
-                    set_count=set_count,
-                    pose=pose,
-                    style_template=style_template,
-                ),
-                refs,
-                max(1, int(plan.candidates)),
-            )
-        except Exception:  # noqa: BLE001
-            blocks["hero"] = b""
+    blocks["hero"] = render_hero_block(
+        plan,
+        copy=copy,
+        refs=refs,
+        render=render,
+        category_id=category_id,
+        category_seed=category_seed,
+        subject=subject,
+        instructions=instructions,
+        skeleton=skeleton,
+        set_count=set_count,
+        pose=pose,
+        style_template=style_template,
+        hero_override=hero_override,
+        skip_hero=skip_hero,
+        ai_notes=ai_notes,
+    )
     if plan.details:
         if detail_images:
             # 真实原图局部：标签由视觉按图给出，图和字天然一致，不再从 AI 主图裁。
@@ -239,45 +289,66 @@ def render_blocks(
             if spec.crop
         ]
         cropped_count = 0
-        fallback_specs: list[DetailSpec] = []
-        for index, spec in enumerate(specs[: plan.details]):
+        # 2026-12-05 回滚：细节微距不再追加品类材质长句——它把提示词顶长了一倍，
+        # 实测稀释了「照着这张真实裁切画」的主约束。材质信息只由品类包在 hero
+        # 提示词里体现一次。
+        material_text = ""
+        overflow_specs = fallback_detail_specs(
+            labels, limit=plan.details, bbox=_product_bbox_ratios(blocks["hero"])
+        )
+
+        def _one_detail(pair: tuple[int, DetailSpec]) -> tuple[int, bytes, str, bool] | None:
+            index, spec = pair
             cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
             if mode == "crop" and cropped:
                 if detail_crop_usable(cropped):
-                    blocks["details"].append(
-                        (lift_detail_exposure(cropped), spec.display_label)
-                    )
-                    cropped_count += 1
-                    continue
-                # 裁到纯背景/太暗：换成商品包围盒里的兜底区域，避免出现空黑卡。
-                if not fallback_specs:
-                    fallback_specs = fallback_detail_specs(
-                        labels,
-                        limit=plan.details,
-                        bbox=_product_bbox_ratios(blocks["hero"]),
-                    )
-                alt = fallback_specs[index].crop if index < len(fallback_specs) else None
+                    return index, lift_detail_exposure(cropped), spec.display_label, True
+                alt = overflow_specs[index].crop if index < len(overflow_specs) else None
                 alt_bytes = crop_reference_bytes(blocks["hero"], alt) if alt else b""
                 if alt_bytes and detail_crop_usable(alt_bytes):
-                    blocks["details"].append(
-                        (lift_detail_exposure(alt_bytes), spec.display_label)
-                    )
-                    cropped_count += 1
-                continue
-            prompt = build_detail_prompt_from_spec(spec)
+                    return index, lift_detail_exposure(alt_bytes), spec.display_label, True
+                return None
+            prompt = build_detail_prompt_from_spec(spec, material=material_text)
             block_refs = refs
             if cropped:
-                # 裁剪图放第一位：让模型优先照着真实结构画，而不是照着整机猜。
                 block_refs = [png_data_url(cropped), *refs]
             try:
                 content = render(prompt, block_refs, 1)
             except Exception:  # noqa: BLE001
-                continue
-            if content:
-                blocks["details"].append(
-                    (lift_detail_exposure(content), spec.display_label)
-                )
-        if fallback_used and cropped_count:
+                return None
+            if not content:
+                return None
+            return index, lift_detail_exposure(content), spec.display_label, False
+
+        target_specs = list(enumerate(specs[: plan.details]))
+        detail_results: list[tuple[int, bytes, str, bool]] = []
+        if target_specs:
+            # 细节块并行（2–3 路）：每个块是独立的一次生图，顺序在收集后按 index 还原。
+            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+            with ThreadPoolExecutor(
+                max_workers=max(1, min(3, len(target_specs))),
+                thread_name_prefix="detail-block",
+            ) as pool:
+                for item in pool.map(_one_detail, target_specs):
+                    if item:
+                        detail_results.append(item)
+        detail_results.sort(key=lambda item: item[0])
+        if mode == "generate" and not detail_results:
+            # 生成全失败才回退真实裁切：卡片宁可糊一点，也不能缺位。
+            for index, spec in enumerate(specs[: plan.details]):
+                cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
+                if cropped and detail_crop_usable(cropped):
+                    detail_results.append(
+                        (index, lift_detail_exposure(cropped), spec.display_label, True)
+                    )
+        blocks["details"] = [(content, label) for _, content, label, _ in detail_results]
+        cropped_count = sum(1 for _, _, _, cropped_flag in detail_results if cropped_flag)
+        if mode == "generate":
+            blocks["detail_source"] = "generated" if detail_results and cropped_count == 0 else (
+                "generated+fallback" if detail_results else "spec"
+            )
+        elif fallback_used and cropped_count:
             blocks["detail_source"] = "fallback-crop"
         else:
             blocks["detail_source"] = "crop" if cropped_count else "spec"

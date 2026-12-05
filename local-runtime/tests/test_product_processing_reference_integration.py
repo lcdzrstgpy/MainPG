@@ -130,7 +130,8 @@ def test_service_has_exactly_four_narrow_content_reference_integration_points() 
     expected = {
         "_generate_doubao_text": "select_title_reference",
         "_generate_grid_images": "select_image_reference",
-        "_detail_photo_media": "select_image_reference",
+        # 普通详情图与人物使用图共用这一份提示词装配，参考库只在这里接一次。
+        "_detail_media_from_prompt": "select_image_reference",
         "_generate_premium_images": "select_image_reference",
     }
 
@@ -164,13 +165,13 @@ def test_service_has_exactly_four_narrow_content_reference_integration_points() 
         "select_image_reference": [
             "_generate_grid_images",
             "_generate_premium_images",
-            "_detail_photo_media",
+            "_detail_media_from_prompt",
         ],
         "append_content_reference": [
             "_generate_doubao_text",
             "_generate_grid_images",
             "_generate_premium_images",
-            "_detail_photo_media",
+            "_detail_media_from_prompt",
         ],
     }
 

@@ -152,26 +152,27 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
 # 精选处理全局人物口径（用户确认，2026-12-02）：「可以出现人，尽量不要露脸；
 # 正面图可以用口罩/墨镜/围巾/帽檐等生活物品把脸挡住」。白底主图（平台主图、
 # 抠图用途）与套装模式仍走 _MEDIA_RULES_PRODUCT_ONLY 禁人物。
-_TAG_STRIP_RULE = (
-    "Remove all attached retail accessories: hang tags, price tags, barcode stickers, care labels, "
-    "size tags, security pins, plastic clips, packaging and poly bags — show the bare product. "
-)
+from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT, REMOVE_RETAIL  # noqa: PLC0415
+
+_TAG_STRIP_RULE = f"{KEEP_ON_PRODUCT}. {REMOVE_RETAIL}. "
 
 MEDIA_RULES = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
-    "redesign or merge parts. No text, no logos, no extra objects. "
+    "redesign or merge parts. No ADDED text, no invented logos, no extra objects: the only text "
+    "allowed is what is physically printed, embossed or engraved on the real product in the "
+    "reference, reproduced exactly where it sits. "
     + _TAG_STRIP_RULE
     + "Remove stickers and "
-    "flame graphics from the reference. A person may wear or use the product - white "
-    "or Black American adult only, never Asian or East Asian; no visible face: frame "
-    "below the chin or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
-    "no full body. Photorealistic."
+    "flame graphics from the reference. A person may wear or use the product; never show a "
+    "visible face — frame below the chin or cover it with a mask, sunglasses, a scarf or a hat "
+    "brim; no full body. Photorealistic."
 )
 
 # 纯商品口径：白底主图与套装模式专用（见上方注释）。
 _MEDIA_RULES_PRODUCT_ONLY = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
-    "redesign or merge parts. No text, no logos, no hands, no extra objects. "
+    "redesign or merge parts. No ADDED text, no invented logos, no hands, no extra objects: the only "
+    "text allowed is what is physically printed on the real product in the reference. "
     + _TAG_STRIP_RULE
     + "Remove "
     "stickers and flame graphics from the reference. No people, no models, no mannequins "
@@ -208,6 +209,74 @@ _PROMO_RIM: dict[str, str] = {
     "pet_supplies": "soft neutral rim light",
     "adult_games": "low warm rim light",
 }
+
+
+# 材质物理段：按品类选一句（借鉴 AI 处理四宫格合同的 MATERIALS & PHYSICS 层）。
+# 目的：让模型按真实材料的物理表现渲染，而不是套一层「AI 塑料感」。
+_MATERIAL_RULES: dict[str, str] = {
+    "hand_tools": (
+        "steel must read as steel: anisotropic streaks on brushed faces, a sharp shaped "
+        "environmental highlight on polished bevels, a dark-to-bright gradient across each chamfer; "
+        "rubber grips show mould seams and a matte micro-texture"
+    ),
+    "auto_accessories": (
+        "moulded plastic shows a fine matte grain with a crisp parting line; chrome has a mirror "
+        "reflection with a shaped highlight; rubber seals read soft with micro-texture"
+    ),
+    "garden_tools": (
+        "powder-coated metal keeps a fine orange-peel texture; bare steel shows wear-free bright "
+        "edges; wood handles keep grain and pore scale"
+    ),
+    "apparel_accessories": (
+        "fabric shows weave and fibre direction with natural drape and fold shadows; leather shows "
+        "fine grain and pores with edge paint; metal hardware reads at real thickness with a shaped "
+        "highlight"
+    ),
+    "sports_outdoor": (
+        "technical fabric shows weave and stretch; rubber outsoles show moulded tread depth; "
+        "anodised metal stays grainy rather than mirror-flat"
+    ),
+    "home_kitchen": (
+        "wood keeps grain and pore scale with a satin finish; steel keeps tube thickness with a "
+        "sharp highlight; glass shows refraction, an edge highlight and a caustic pool"
+    ),
+    "beauty_tools": (
+        "glass and plastic read at true transparency and true wall thickness; labels stay matte with "
+        "crisp edges; pumps show a clean moulded seam"
+    ),
+    "passive_tech": (
+        "plastic is fine-matte with a crisp parting line; screens are deep black glass with a soft "
+        "reflection and no content; metal is anodised with a subtle grain"
+    ),
+    "office_stationery": (
+        "paper shows fibre and a soft edge; plastic is matte with a clean seam; metal clips keep a "
+        "shaped highlight"
+    ),
+    "pet_supplies": (
+        "silicone and rubber read matte with soft highlights; fabric shows a durable weave; moulded "
+        "plastic keeps clean seams"
+    ),
+    "adult_games": (
+        "moulded parts show a fine grain and clean seams; printed surfaces stay matte; metal fittings "
+        "keep a shaped highlight"
+    ),
+}
+
+_MATERIAL_RULES_DEFAULT = (
+    "every material must read as the real material at real thickness — shaped highlights on metal, "
+    "refraction on glass, visible fibre on fabric, soft sheen on rubber"
+)
+
+# 三段共用的收尾物理约束：接地 AO 阴影 + 禁扁平灰。
+_PHYSICS_TAIL = (
+    "Ground the product with an ambient-occlusion contact shadow; flat uniform grey metal and waxy "
+    "plastic are forbidden."
+)
+
+
+def _material_rule(category_id: str) -> str:
+    key = str(category_id or "").strip().lower()
+    return f"{_MATERIAL_RULES.get(key, _MATERIAL_RULES_DEFAULT)}. {_PHYSICS_TAIL}"
 
 
 def _promo_rim(category_id: str) -> str:
@@ -330,7 +399,7 @@ Then pick the single best candidate. Judge by:
 2. detail correctness — small features exactly as the reference: holes stay round
    (a round hole is NEVER a slot, notch or split), hole and part counts match,
    small-feature shapes and proportions are right
-3. cleanliness — no extra objects, no text, no weird artifacts, and NO hang tag / price tag /
+3. cleanliness — no extra objects, no added text, no weird artifacts, and NO hang tag / price tag /
    barcode sticker / care label anywhere (a visible retail tag is a hard fail)
 4. composition — product complete in frame with margin, good light
 5. layout fit — @@HINT@@
@@ -345,7 +414,7 @@ _PEOPLE_RULE = (
     "people rule — a person wearing or using the product is acceptable, including a "
     "frontal view with the face fully covered by a mask, sunglasses, a scarf or a hat "
     "brim; a visible face or a full body is a failure. Any person who appears must be "
-    "a white or Black American adult - an Asian or East Asian person is a failure"
+    "a person with no visible face — any ethnicity is acceptable, never show facial features"
 )
 
 # 多件套件数判据（@@SET@@ 占位行的替换文本；@@N@@ = 件数）。
@@ -394,6 +463,8 @@ Check all of them:
    parts, changed part shapes or counts (holes stay round), or wrong colours.
    Ignore brand text, logos, engraved model numbers and printed markings: AI re-shooting is NOT expected
    to reproduce them, and their absence, blur or altered spelling is NOT a failure.
+   Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.
+   Hanging retail attachments (hang tag, price tag, barcode sticker) must be absent.
 2. text safety — no text or graphic covers the product; labels do not overflow the canvas
 3. legibility — headline and labels are readable at listing size
 4. layout — the image matches the @@SKELETON@@ layout and keeps the product complete.
@@ -493,6 +564,17 @@ def parse_qc_response(text: str) -> tuple[bool, list[str]]:
     ][:4]
     return passed, issues
 
+
+# 末尾终检（只保留 5/6/7 三条）：模型对提示词末尾权重最高，可判定条目比叙述规则有效。
+_FINAL_GATE = (
+    "FINAL CHECK before returning the image — if any item fails, redo it: "
+    "5) the whole product is inside the frame with at least 8% empty background on every side, "
+    "never cropped or touching an edge; "
+    "6) materials read real — shaped highlights on metal, refraction and edge highlight on glass, "
+    "visible fibre on fabric, no flat grey metal, no waxy plastic; "
+    "7) lighting is physical — one key direction, a grounded contact shadow under the product, "
+    "no HDR halo, no crushed blacks, no over-sharpening."
+)
 
 def build_prompt(
     template: str,
@@ -599,6 +681,12 @@ def build_prompt(
         from .marketing_poses import pose_rule  # noqa: PLC0415
 
         pose_text = pose_rule(str(pose), set_count=count)
+    from .premium_prompts import build_category_pack  # noqa: PLC0415
+
+    category_pack = build_category_pack(category_id)
+    # 2026-12-05 回滚：材质长句与 FINAL GATE 只重复已有约束，把提示词从 ~2400
+    # 顶到 3170，反而让模型丢主约束（任务 146 把黑帽画成粉色）。这里只保留
+    # 品类包这一条正向信息（这个商品有哪些部件/什么材质）。
     return " ".join(
         part
         for part in (
@@ -611,6 +699,7 @@ def build_prompt(
             fragment,
             instruction_rule,
             media_rules,
+            category_pack,
         )
         if part
     )
@@ -831,6 +920,42 @@ def build_callout_messages(hero_data_url: str) -> list[dict[str, Any]]:
             "content": [
                 {"type": "image_url", "image_url": {"url": hero_data_url}},
                 {"type": "text", "text": _CALLOUT_USER},
+            ],
+        },
+    ]
+
+
+# ── 细节块部位识别（通用，不限定品类）─────────────────────────────
+# 编号标注那套提示词写死了工具件（jaws/ratchet…），拿它给帽子会标出根本不存在的
+# 部位。细节微距要的是「这张图里真实可见的几个部位」，所以单独一套通用提示词：
+# 只要求模型说清楚商品自己的部位名（帽檐/织带/拉链…），坐标落在部位中心。
+_DETAIL_PARTS_SYSTEM = (
+    "You identify real, clearly visible parts of a product in a photo so they can be "
+    "photographed as close-ups. Never invent features that are not visible."
+)
+_DETAIL_PARTS_USER = """Look at this product photo and pick 3 to 5 real, visually distinct
+parts of THIS product that a close-up shot could show.
+
+Use short English labels (1-3 words) that name actual visible parts of this exact product,
+for example brim / crown / seam for a hat, zipper / lining / strap for a bag,
+handle / jaw / pivot for a tool. Never reuse a label.
+
+Coordinates are normalized 0-1000 with origin at the top-left of the image and must sit
+on the CENTRE of that part in the photo.
+
+Return ONLY JSON: {"parts": [{"label": "<1-3 word English label>", "x": <0-1000>, "y": <0-1000>}]}
+"""
+
+
+def build_detail_parts_messages(hero_data_url: str) -> list[dict[str, Any]]:
+    """通用部位识别：为细节微距块找 3–5 个真实部位（分品类都能用）。"""
+    return [
+        {"role": "system", "content": _DETAIL_PARTS_SYSTEM},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": hero_data_url}},
+                {"type": "text", "text": _DETAIL_PARTS_USER},
             ],
         },
     ]

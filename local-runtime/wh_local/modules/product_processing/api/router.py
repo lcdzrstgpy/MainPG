@@ -21,7 +21,7 @@ from ....customer.contracts import (
 from ....customer.local_session import LocalSessionService
 from ....customer.remote_client import CustomerAuthClient
 from ....session import Actor, actor_from_authorization
-from ..batch_billing import MARKETING_LINK_POINTS
+from ..batch_billing import MARKETING_BILLING_FEATURE, MARKETING_LINK_POINTS
 from ..cache_sweep import ProductProcessingCacheSweep
 from ..dimension_canvas_service import DimensionCanvasService
 from ..doubao_ark import DoubaoArkClient, DoubaoArkError
@@ -381,7 +381,7 @@ def create_product_processing_router(
             _remote_token(request, customer_sessions),
             source_ref="product_processing:marketing:generate",
             draft_id=body.draft_id,
-            scope=["four_grid"],
+            scope=[MARKETING_BILLING_FEATURE],
             workspace_id=_workspace(workspace_id),
             account_id=actor.id,
             run=lambda: service.generate_marketing_image_api(

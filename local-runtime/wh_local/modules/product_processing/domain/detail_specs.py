@@ -36,8 +36,7 @@ DEFAULT_FORBIDDEN: tuple[str, ...] = (
     "merged or fused geometry",
     "melted or bent metal",
     "duplicated jaws or handles",
-    "text",
-    "logos",
+    "added text or invented logos",
     "watermark",
     "hands",
 )
@@ -231,8 +230,11 @@ def specs_from_callout_parts(
     return specs
 
 
-def build_detail_prompt_from_spec(spec: DetailSpec) -> str:
-    """把结构化描述拼成一条短提示词（保持简短，长合同会分散模型注意力）。"""
+def build_detail_prompt_from_spec(spec: DetailSpec, *, material: str = "") -> str:
+    """把结构化描述拼成一条短提示词（保持简短，长合同会分散模型注意力）。
+
+    ``material``：品类材质物理句（微距最吃材质表现），由调用方按品类传入。
+    """
     chunks = [
         f"Extreme macro photograph of {spec.part} on the exact product from the reference image.",
     ]
@@ -247,6 +249,13 @@ def build_detail_prompt_from_spec(spec: DetailSpec) -> str:
     forbidden = tuple(str(item) for item in spec.forbidden if str(item or "").strip())
     if forbidden:
         chunks.append("Do not show: " + ", ".join(forbidden) + ".")
+    # 与主图同口径：产品本体上的印刷/刻字必须保留，只有新增文字才禁止。
+    from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT  # noqa: PLC0415
+
+    chunks.append(f"{KEEP_ON_PRODUCT}. {NO_ADDED_TEXT}.")
+    material_text = str(material or "").strip()
+    if material_text:
+        chunks.append(material_text.rstrip(".") + ".")
     chunks.append("Photographic realism, consistent with the reference product.")
     return " ".join(chunks)
 
@@ -272,7 +281,7 @@ def build_detail_styled_prompt(
         chunks.append(f"Use the same scene, surface and lighting mood as: {scene}.")
     people = (
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult (Caucasian or African American), never Asian or East Asian and "
+        "adult with no visible face and "
         "never copied from the reference photos; no visible face: "
         "frame below the chin or fully cover the face with a mask, sunglasses or a hat "
         "brim; no full body."
@@ -312,7 +321,7 @@ Rules:
 - Describe one coherent single scene (setting, action, 0-2 simple props) - never a
   collage, grid or split panels.
 - A person may wear or use the product, but they must be a white or Black American
-  adult (never Asian or East Asian) and never have a visible face.
+  adult with no visible face (any ethnicity); never show facial features.
 - Never mention text, words, labels, captions, logos or watermarks in the scene.
 Return ONLY the scene instruction text."""
     return [
@@ -346,10 +355,56 @@ def build_detail_photo_prompt(scene: str) -> str:
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings. The product stays the clear focal point, fully visible and well lit. "
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult (Caucasian or African American), never Asian or East Asian and "
+        "adult with no visible face and "
         "never copied from the reference photos; no visible face: frame below the chin "
         "or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
         "no full body. "
+        "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
+        "captions, labels, badges, watermarks or logos. Photorealistic, natural "
+        "believable lighting."
+    )
+
+
+def build_person_usage_prompt(
+    usage_scene: Mapping[str, Any] | None,
+    *,
+    fallback_scene: str = "",
+) -> str:
+    """人物使用图生图提示词：局部人物真实使用/佩戴 + 不露脸 + 零附加文字。
+
+    与普通详情图的区别是「必须有人物正在使用」：场景优先用视觉识别出的
+    ``usage_scene``（place / action / on_person），缺失时退回通用或描述场景。
+    详情图第二张使用，仍然遵守全局「可出人、不露脸」口径。
+    """
+    scene = usage_scene if isinstance(usage_scene, Mapping) else {}
+    place = str(scene.get("place") or "").strip()[:200]
+    action = str(scene.get("action") or "").strip()[:200]
+    on_person = str(scene.get("on_person") or "").strip()[:200]
+    chunks: list[str] = []
+    if place:
+        chunks.append(f"Setting: {place}.")
+    if action:
+        chunks.append(f"Action: {action}.")
+    if on_person:
+        chunks.append(f"On person: {on_person}.")
+    if not chunks:
+        fallback = str(fallback_scene or "").strip()[:300]
+        chunks.append(
+            f"Scene: {fallback}"
+            if fallback
+            else "Scene: the product's natural everyday setting where it is really used."
+        )
+    return (
+        "Square photorealistic lifestyle product photo of the exact product in the "
+        "reference images actually being used by a person. "
+        f"{' '.join(chunks)} "
+        "A partial adult person (hands, torso, back or head turned away) is clearly "
+        "wearing, holding or operating the product; the product must stay complete, "
+        "sharp, unobstructed and the clear focal point. Never show a visible face: "
+        "frame below the chin or fully cover the face with a mask, sunglasses, a "
+        "scarf or a hat brim; no full body. "
+        "Reproduce the product exactly: same shape, parts, colours, materials and "
+        "markings as the reference images. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
         "captions, labels, badges, watermarks or logos. Photorealistic, natural "
         "believable lighting."
@@ -375,8 +430,8 @@ def build_detail_photo_qc_messages(
                 "are a failure; markings physically on the real product are fine.\n"
                 "3. no visible face - a person may appear, but a visible face (not covered "
                 "by a mask, sunglasses, a scarf or a hat brim) is a failure.\n"
-                "4. people ethnicity - any person must be a white or Black American adult; "
-                "an Asian or East Asian person is a failure.\n\n"
+                "4. people - a person may appear but must never show a visible face; "
+                "ethnicity is not a criterion for failure.\n\n"
                 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
             ),
         },

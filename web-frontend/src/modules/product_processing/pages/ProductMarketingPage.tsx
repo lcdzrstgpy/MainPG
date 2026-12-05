@@ -634,7 +634,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         <dl className="pm-hero-stats">
           <div><dt>待精选</dt><dd>{drafts.length}</dd></div>
           <div><dt>已选</dt><dd>{totalSelected}</dd></div>
-          <div><dt>预计产出</dt><dd>{totalImages} 张</dd></div>
+          <div><dt>预计产出（约）</dt><dd>{totalImages} 张</dd></div>
         </dl>
       </section>
 

@@ -2381,6 +2381,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         const coreFields = effectiveCoreFields(item);
         const manifest = isExpanded ? effectiveManifest(item) : edit.imageManifest ?? item.image_manifest;
         const assets = isExpanded ? effectiveAssets(item) : item.assets;
+        // 折叠行也要能一眼看到质检未过的图，不能要求用户逐个展开才发现。
+        const qcFailedCount = (assets ?? []).filter(
+          (asset) => asset.text_review_status === 'qc_failed',
+        ).length;
         const sourceUrl = String(item.source_url ?? '').trim();
         const safeSourceUrl = /^https?:\/\//i.test(sourceUrl) ? sourceUrl : '';
         const listingAdvice = listingAdviceByDraftId[draftId];
@@ -2455,6 +2459,14 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                       : item.dimension_image.source === 'generated'
                         ? ' · 生成图'
                         : ''}
+                  </span>
+                )}
+                {qcFailedCount > 0 && (
+                  <span
+                    className="precheck-qc-failed-flag precheck-qc-row-flag"
+                    title="AI 质检未通过，请展开后人工复核：可删除或替换不合格的详情图/轮播图"
+                  >
+                    质检未通过 {qcFailedCount} 张，需人工复核
                   </span>
                 )}
               </button>

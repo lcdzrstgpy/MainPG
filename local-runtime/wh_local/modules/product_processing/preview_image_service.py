@@ -456,6 +456,17 @@ class PreviewImageService:
         asset = self.repository.get_asset(asset_id, workspace_id)
         return str(asset.get("media_asset_id") or "") if asset else ""
 
+    def review_status_for_preview_url(self, value: str, workspace_id: str) -> str:
+        """取预览 URL 对应资产的质检标记（qc_failed = 质检未过但保留的候选）。
+
+        详情图只有质检通过才能进轮播；失败候选留在详情图清单里人工复核。
+        """
+        asset_id = self._preview_asset_id(value)
+        if not asset_id:
+            return ""
+        asset = self.repository.get_asset(asset_id, workspace_id)
+        return str((asset or {}).get("text_review_status") or "")
+
     def _unified_media_asset_id(
         self,
         workspace_id: str,
@@ -1538,13 +1549,30 @@ class PreviewImageService:
             semantic_asset_ids=manifest.semantic_asset_ids,
         )
 
-        public_assets = [
-            self.public_asset(
+        # V2 预检资产由无字节 proxy 行拼装，proxy 本身不保存质检标记；详情图
+        # 「质检未通过但保留候选」的红字状态写在原生成资产行上，这里按 media id
+        # 合并回来，否则预检页永远看不到「质检未通过」提醒。
+        review_by_media: dict[str, tuple[str, str]] = {}
+        for asset in existing_assets:
+            media_id = str(asset.get("media_asset_id") or "")
+            status = str(asset.get("text_review_status") or "")
+            if not media_id or not status or media_id in review_by_media:
+                continue
+            review_by_media[media_id] = (
+                status,
+                str(asset.get("text_review_reason") or ""),
+            )
+        public_assets: list[dict[str, Any]] = []
+        for entry in entries:
+            asset_view = self.public_asset(
                 entry["proxy"],
                 media_asset=media_by_id.get(str(entry["media_id"])),
             )
-            for entry in entries
-        ]
+            review = review_by_media.get(str(entry["media_id"]))
+            if review:
+                asset_view["text_review_status"] = review[0]
+                asset_view["text_review_reason"] = review[1]
+            public_assets.append(asset_view)
         preview_by_id = {asset["id"]: asset["preview_url"] for asset in public_assets}
         readiness = self._preview_export_readiness(result, manifest, public_assets)
         return {

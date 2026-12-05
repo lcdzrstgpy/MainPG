@@ -231,6 +231,64 @@ def test_v2_projection_exposes_original_main_gallery_sku_and_detail_without_copy
     assert raw["source_url"] == ""
 
 
+def test_v2_projection_keeps_qc_failed_review_flag(tmp_path: Path) -> None:
+    """V2 投影必须透出详情图「质检未通过」状态。
+
+    详情图两次质检都不过时两张候选都会保留，原生成资产行上写着
+    ``text_review_status=qc_failed``。但 V2 预检资产是从无字节 proxy 行拼装的，
+    proxy 不复制这两个字段，导致预检页没有红色提醒。这里锁住投影层的合并逻辑。
+    """
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    media = GeneratedMedia(
+        stage="detail_image",
+        content=_jpeg("blue"),
+        content_type="image/jpeg",
+        suffix=".jpg",
+        provider="ai-photo",
+        model="test-model",
+        reference_count=1,
+        review_status="qc_failed",
+        review_reason="AI 质检未通过，请人工复核",
+    )
+    asset = service.preview_images.register_generated(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=media,
+    )
+    projected = service.preview_images.project_item_images(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        result={
+            "detail_image_paths": [asset["preview_url"]],
+            "image_manifest_v2": {"detail_asset_ids": [asset["media_asset_id"]]},
+        },
+        saved={},
+        workspace_id="ws",
+        media_contract_version=2,
+    )
+    detail = next(
+        item
+        for item in projected["assets"]
+        if item["media_asset_id"] == asset["media_asset_id"]
+    )
+    assert detail["text_review_status"] == "qc_failed"
+    assert detail["text_review_reason"] == "AI 质检未通过，请人工复核"
+    # 轮播准入要靠这个查询按 URL 取回质检状态：qc_failed 不得进轮播。
+    assert (
+        service.preview_images.review_status_for_preview_url(
+            asset["preview_url"], "ws"
+        )
+        == "qc_failed"
+    )
+    assert (
+        service.preview_images.review_status_for_preview_url(
+            "https://example.com/not-a-preview.jpg", "ws"
+        )
+        == ""
+    )
+
+
 def test_v2_projection_pending_source_has_no_preview_url(tmp_path: Path) -> None:
     service, task_id, _draft_id = _seeded_v2_product(tmp_path, materialize=False)
     preview = service.task_preview(task_id, workspace_id="ws")

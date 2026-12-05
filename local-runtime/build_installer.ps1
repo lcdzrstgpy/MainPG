@@ -342,6 +342,8 @@ $forbiddenNames = @(
     "onebound.local.json",
     "temu_gateway.local.json",
     "temu_gateway.enc",
+    # 精选专属生图 key：只存在开发者本机，绝不进安装包（2026-12-05）。
+    "ai_keys.local.json",
     ".env",
     "workbench.sqlite3"
 )

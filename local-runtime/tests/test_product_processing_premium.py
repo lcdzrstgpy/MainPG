@@ -112,10 +112,13 @@ def test_compose_rejects_unknown_template() -> None:
 def test_prompt_is_short_and_reference_driven() -> None:
     """v2：短提示词——只写构图/光，产品靠参考图（不再堆长合同）。"""
     prompt = build_prompt("headline_hero")
-    assert len(prompt) < 1600
+    assert len(prompt) < 2800
     assert "reference images" in prompt
     assert "empty seamless backdrop" in prompt
     assert "HARD RULES" not in prompt
+    # 末尾终检（只有 5/6/7 三条）
+    assert prompt.rstrip().endswith("no over-sharpening.")
+    assert "8% empty background" in prompt
 
 
 def test_display_prompts_empty_the_product_but_scene_prompts_keep_contents() -> None:
@@ -141,8 +144,10 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
     for template in ("headline_hero", "infographic_details", "feature_cards"):
         prompt = build_prompt(template)
         assert "A person may wear or use the product" in prompt, template
-        assert "no visible face" in prompt, template
-        assert "fully cover the face" in prompt and "mask" in prompt, template
+        assert "visible face" in prompt, template
+        assert "cover it with a mask" in prompt, template
+        # 合规：不得再出现任何种族限定
+        assert "Asian" not in prompt and "American adult" not in prompt, template
         assert "No people, no models" not in prompt, template
     # 白底主图与套装仍禁人物
     assert "No people, no models" in build_prompt("white_main")
@@ -226,10 +231,11 @@ def test_marketing_replaces_plain_four_grid() -> None:
 
 
 def test_marketing_auto_generates_detail_photo_and_copies_it_into_carousel() -> None:
-    """精选流程每次自动生成详情图，同一张图同时进轮播与详情（用户口径「两张一样」）。
+    """精选流程每次自动生成详情图；只有质检通过的详情图才能同步进轮播。
 
     预检页已删掉「更新详情图」按钮，所以详情图必须在任务处理时自动产出；
-    且用户要求它同时出现在轮播里。用源码守卫钉住这两条行为，防止回退。
+    用户口径（2026-12-05）：详情图成功了才能进轮播，qc_failed 的失败候选
+    只留在详情图清单里人工复核，不能带病进轮播。用源码守卫钉住这两条行为。
     """
     from pathlib import Path as _Path
 
@@ -238,11 +244,20 @@ def test_marketing_auto_generates_detail_photo_and_copies_it_into_carousel() -> 
     source = _Path(service_module.__file__).read_text(encoding="utf-8")
 
     assert "detail_images:auto-failed:" in source, "精选分支必须自动发起详情图生成"
-    assert "grid_image_paths = [*grid_image_paths, *auto_detail_paths]" in source, (
-        "自动生成的详情图必须同时追加进轮播"
+    assert "grid_image_paths = [*grid_image_paths, *carousel_details]" in source, (
+        "自动生成的详情图必须按质检结果筛选后追加进轮播"
     )
-    assert 'detail_images_via_ai = auto_detail_via_ai' in source, (
-        "AI 生成详情图时仍要如实记 detail_images:ai"
+    assert "review_status_for_preview_url(" in source, (
+        "筛选依据必须来自详情图资产的质检状态，而不是无条件追加"
+    )
+    assert "_generate_person_usage_photo(" in source, (
+        "单件精选必须自动生成详情图第二张：人物使用图"
+    )
+    assert "detail_images_via_ai = auto_detail_via_ai or person_via_ai" in source, (
+        "普通详情图或人物使用图任一走 AI，都要如实记 detail_images:ai"
+    )
+    assert "+ (0 if is_set_mode else 2)  # 自动详情图（普通 + 人物使用）" in source, (
+        "生图配额必须为普通详情图与人物使用图各预留 1 个名额"
     )
 
 
@@ -820,8 +835,8 @@ def test_accessory_pieces_dropped_unless_listed_in_title() -> None:
     )[0] == 2
 
 
-def test_qc_prompt_ignores_brand_text() -> None:
-    """AI 不应被要求复刻品牌刻字；QC 不能因此误杀好图。"""
+def test_qc_prompt_requires_product_print_but_rejects_added_text() -> None:
+    """与主提示词同口径：本体印刷必须复刻（缺失算失败），新增文字才算缺陷。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (
         verify_composed_messages,
     )
@@ -830,8 +845,10 @@ def test_qc_prompt_ignores_brand_text() -> None:
         ["data:image/jpeg;base64,AAAA"], "data:image/jpeg;base64,BBBB", "S1"
     )
     text = messages[1]["content"][-1]["text"]
-    assert "brand text" in text.lower()
-    assert "NOT a failure" in text
+    assert "MUST be present" in text
+    assert "is a failure" in text
+    assert "Added text" in text
+    assert "hanging retail" in text.lower()
 
 
 def test_qc_tolerates_minor_deformation_of_flexible_parts() -> None:
@@ -1510,6 +1527,36 @@ def test_detail_photo_prompt_and_scene_contract() -> None:
     assert "no added text" in qc and "no visible face" in qc
 
 
+def test_person_usage_prompt_contract_and_budget_cap() -> None:
+    """人物使用图:强制人物真实使用 + 不露脸 + 零附加文字;预算 0.015×20。"""
+    from wh_local.modules.product_processing.domain.detail_specs import (
+        build_person_usage_prompt,
+    )
+    from wh_local.modules.product_processing.domain.image_budget import (
+        IMAGE_UNIT_YUAN,
+        MARKETING_IMAGE_BUDGET,
+    )
+
+    assert IMAGE_UNIT_YUAN == 0.015
+    assert MARKETING_IMAGE_BUDGET == 20
+
+    prompt = build_person_usage_prompt(
+        {
+            "place": "a workshop bench",
+            "action": "cutting a steel wire rope",
+            "on_person": "both gloved hands",
+        }
+    )
+    assert "a workshop bench" in prompt
+    assert "cutting a steel wire rope" in prompt
+    assert "being used by a person" in prompt
+    assert "visible face" in prompt
+    assert "Absolutely no added text" in prompt
+    # 没有 usage_scene 时也要有可画的通用使用场景，不能退化成纯商品图。
+    fallback = build_person_usage_prompt({})
+    assert "being used by a person" in fallback
+
+
 def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
     """AI 重绘同风格特写：合格就用；换色/重绘失败就回退原图裁切。"""
     from wh_local.modules.product_processing import service as service_module
@@ -1880,8 +1927,9 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     assert copy_calls[0][2] == "把手必须是两只"
     # 只有 2 个版式；白底主图由本地抠图派生，不再多一次生图
     assert len(forwarded) == 2
-    # 最高档保留 2 张 hero 候选择优
-    assert all(item["plan"].candidates == 2 for item in forwarded)
+    # 2026-12-04 口径：hero 一律 1 张（1×4），不再固定 2 张候选；质量兜底改成
+    # 「质检不过再补画 1 张」。
+    assert all(item["plan"].candidates == 1 for item in forwarded)
     assert all(item["subject"] == "two-piece pliers" for item in forwarded)
     assert all(item["instructions"] == "the handle must have two pieces" for item in forwarded)
     # 每个版式拿到自己的差异化文案（标题互不相同，不再复读同一份）
@@ -3480,3 +3528,26 @@ def test_viewpoint_rotation_for_volumetric_products() -> None:
     # 平面商品的 3/4 转角姿势不能被同名视点键劫持成 CAMERA VIEWPOINT
     assert "orientation" in pose_rule("three_quarter").lower()
 
+
+
+def test_category_packs_cover_five_categories() -> None:
+    """5 个主力品类有增量包（零件/材质/禁忌/证据）；其余不拼，保持现状。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import build_prompt
+    from wh_local.modules.product_processing.domain.premium_prompts import (
+        CATEGORY_PACKS,
+        build_category_pack,
+    )
+
+    assert set(CATEGORY_PACKS) == {
+        "hand_tools", "apparel_accessories", "home_kitchen", "passive_tech", "beauty_tools"
+    }
+    tool = build_prompt("headline_hero", "hand_tools")
+    assert "PARTS TO KEEP" in tool and "AVOID" in tool and "PROOF" in tool
+    assert "extra handle" in tool
+    # 有包时不重复拼通用材质句
+    assert "flat uniform grey metal" not in tool
+    # 未命中品类：无包，但有通用材质兜底
+    pet = build_prompt("headline_hero", "pet_supplies")
+    assert "PARTS TO KEEP" not in pet
+    assert "ambient-occlusion" in pet
+    assert build_category_pack("general") == ""

@@ -48,6 +48,9 @@ Requirements:
 - subline: ONE supporting sentence of 8 to 16 words that states a concrete benefit or material fact. No period at the end.
 - bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, factual, no punctuation (e.g. "Hardened Steel", "Comfort Grip", "Safety Lock", "Rust Proof"). Used on feature-chip layouts.
 {benefit_rule}
+- Every claim must be verifiable from the product facts given above (parts, materials, construction).
+  NEVER invent functions, components, certifications, protections or use-cases the product does not
+  visibly have — a false feature claim is worse than a plain headline.
 - All must be plain ASCII English. No emojis, no quotes, no hashtags.
 
 Output ONLY a JSON object: {{"headline": "...", "subline": "...", "bullets": ["...", "..."], "benefits": [{{"title": "...", "detail": "..."}}]}}"""
@@ -449,9 +452,9 @@ CATEGORY_FRAGMENTS: dict[str, tuple[str, ...]] = {
     ),
     "apparel_accessories": (
         "Soft fabric still life: natural linen backdrop and a warm plaster wall, gentle window "
-        "light with quiet shadows. Avoid mannequins, bodies and hangers.",
+        "light with quiet shadows. Avoid mannequins and hangers; a person may appear but never with a visible face.",
         "Light oak bench in a bright entryway, plain warm wall, soft daylight and a shallow "
-        "depth of field. Avoid mannequins, bodies and hangers.",
+        "depth of field. Avoid mannequins and hangers; a person may appear but never with a visible face.",
     ),
     "pet_supplies": (
         "Low, pet-height floor scene: wool rug or entryway tile, soft window light, sturdy "
@@ -480,9 +483,9 @@ CATEGORY_FRAGMENTS: dict[str, tuple[str, ...]] = {
     "hand_tools": (
         "Dark industrial workshop: black steel workbench and a blurred tool cabinet behind, "
         "warm orange practical light raking across brushed metal, deep shadows, cinematic "
-        "contrast, machined-metal realism. Avoid hands, other tools and sawdust.",
+        "contrast, machined-metal realism. Avoid other tools and sawdust; a person may appear but never with a visible face.",
         "Moody garage bench: dark rubber mat and brushed steel surface, orange rim light from "
-        "the side, shallow depth of field, clean and dust-free. Avoid hands, other tools and "
+        "the side, shallow depth of field, clean and dust-free. Avoid other tools and "
         "sawdust.",
     ),
     "passive_tech": (
@@ -573,3 +576,61 @@ def parse_category_response(text: str) -> tuple[str, str]:
     return category_id, confidence if confidence in {"high", "medium", "low"} else ""
 
 
+# ── 品类提示词包（增量层：零件清单 / 材质 / 禁忌 / 卖点证据）────────────────
+# 与 CATEGORY_FRAGMENTS（场景/台面/光）互补：片段写「在哪拍」，这里写「拍什么、
+# 什么必须对、什么最容易错」。分类结果复用 category_classifier / 视觉分类，
+# 未命中品类的商品整段跳过，不影响现有行为。
+CATEGORY_PACKS: dict[str, dict[str, str]] = {
+    "hand_tools": {
+        "parts": "two handles, the jaws or blades, teeth and serrations, pivot, rivets, spring and lock button — every item present exactly once",
+        "materials": "steel shows anisotropic streaks on brushed faces and a sharp shaped highlight on polished bevels; rubber grips show mould seams and matte micro-texture",
+        "forbidden": "an extra handle or arm, merged or melted jaws, changed tooth count or pitch, a straight edge where the reference is serrated, plastic-looking grips",
+        "proof": "the jaw edges meeting exactly along their full length, with the pivot bolt centred",
+    },
+    "apparel_accessories": {
+        "parts": "body panels, straps or handles, buckles, zipper with slider, stitching lines, lining, hardware feet — count them and keep the count",
+        "materials": "fabric shows weave and fibre direction with natural drape; leather shows fine grain and pores with edge paint; hardware reads at real thickness with a shaped highlight",
+        "forbidden": "stiff cardboard-like straps, buckles that read as plastic, zipper teeth merged into one line, a print or logo redrawn or moved",
+        "proof": "the stitching at the strap attachment or the zipper tape seam, sharp enough to count stitches",
+    },
+    "home_kitchen": {
+        "parts": "body, lid, rim, base, handle or spout, seal or gasket, threads — every part the reference shows, no invented ones",
+        "materials": "wood keeps grain and pore scale with a satin finish; steel keeps its wall thickness with a crisp highlight; glass shows refraction, edge highlight and a caustic pool",
+        "forbidden": "a lid that does not match the reference, a floating or duplicated handle, liquid where the reference has none, a warped rim",
+        "proof": "the lid or seal seating line, and the thread engagement where the cap meets the body",
+    },
+    "passive_tech": {
+        "parts": "ports, buttons, seams, screws, cable with connector pins, indicator area — same count and layout as the reference",
+        "materials": "plastic is fine-matte with a crisp parting line; metal is anodised with a subtle grain; screens or windows are deep black glass with a soft reflection and no content",
+        "forbidden": (
+            "invented ports or buttons, glowing lights, an invented logo or added text on the device, "
+            "a cable melting into the body (printed model numbers and certification marks must stay)"
+        ),
+        "proof": "the connector pins and port depth, sharp enough to count",
+    },
+    "beauty_tools": {
+        "parts": "bottle or tube body, cap, pump or dropper, nozzle, label area, seal — exactly as the reference",
+        "materials": "glass and plastic read at true transparency and true wall thickness; labels stay matte with a crisp edge; pumps show a clean moulded seam",
+        "forbidden": "invented label text or branding, a different cap or pump type, glass that reads as plastic, a missing dropper or nozzle",
+        "proof": "the pump seam or cap thread engagement, and the edge of the label",
+    },
+}
+
+
+def build_category_pack(category_id: str) -> str:
+    """品类增量段；未命中返回空串（不拼任何内容，保持现有行为）。"""
+    pack = CATEGORY_PACKS.get(str(category_id or "").strip().lower())
+    if not pack:
+        return ""
+    return (
+        f"PARTS TO KEEP: {pack['parts']}. "
+        f"MATERIALS: {pack['materials']}. "
+        f"AVOID: {pack['forbidden']}. "
+        f"PROOF: show {pack['proof']}."
+    )
+
+
+def category_material_text(category_id: str) -> str:
+    """微距块用的材质句：优先品类包里的 MATERIALS，未命中返回空串。"""
+    pack = CATEGORY_PACKS.get(str(category_id or "").strip().lower())
+    return str(pack.get("materials") or "") if pack else ""

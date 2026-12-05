@@ -287,7 +287,7 @@ export function PrecheckImageManager({
         <header>
           <div>
             <h3>详情图 <span>{manifest.detail_asset_ids.length}</span></h3>
-            <p>按顺序追加到产品描述；允许明确保存为空。单件精选会自动生成详情图，并同步放进轮播。</p>
+            <p>按顺序追加到产品描述；允许明确保存为空。单件精选会自动生成详情图（含一张人物使用图）；质检通过的普通详情图会同步放进轮播。</p>
           </div>
           <div className="precheck-manager-actions">
             <FilePicker

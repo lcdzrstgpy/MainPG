@@ -157,7 +157,9 @@ def test_render_blocks_generate_mode_passes_crop_as_first_reference() -> None:
         detail_mode="generate",
     )
 
-    assert blocks["detail_source"] == "spec"
+    # generate 模式真的画了细节块：来源标记是 generated（旧断言 "spec" 是裁切
+    # 时代的语义，2026-12-04 改成按部位生成后不再成立）。
+    assert blocks["detail_source"] == "generated"
     assert len(seen) == 3  # hero + 2 细节
     for prompt, refs, count in seen[1:]:
         assert "Extreme macro photograph of the" in prompt

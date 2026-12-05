@@ -1807,6 +1807,120 @@ def test_detail_photo_keeps_both_rejected_candidates_with_qc_flag(monkeypatch) -
     assert not any(note.startswith("detail_images:photo-fallback") for note in notes)
 
 
+def test_person_usage_photo_uses_vision_scene_and_persists(monkeypatch) -> None:
+    """人物使用图：用视觉 usage_scene 构造提示词，质检通过后登记为详情图。"""
+    from types import SimpleNamespace
+
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "_note_content_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        service, "_apply_user_image_additions", lambda prompt, _key: prompt
+    )
+    monkeypatch.setattr(
+        service, "_apply_batch_image_guidelines", lambda prompt, *_args, **_kwargs: prompt
+    )
+    monkeypatch.setattr(
+        service,
+        "_detail_photo_sources",
+        lambda _values, _workspace_id: [
+            ("data:image/jpeg;base64,AAAA", b"x" * 4096)
+        ],
+    )
+    monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: True)
+    captured: list[str] = []
+
+    def _generate(**kwargs):
+        captured.append(str(kwargs.get("prompt") or ""))
+        return SimpleNamespace(content=b"x" * 2048, model="m")
+
+    monkeypatch.setattr(
+        service, "_media_processor", lambda: SimpleNamespace(generate=_generate)
+    )
+    persisted: list = []
+    monkeypatch.setattr(
+        service,
+        "_persist_media_for_preview",
+        lambda parts, *_args, **_kwargs: (
+            persisted.extend(parts) or ["https://example.com/person-usage.jpg"]
+        ),
+    )
+
+    paths, via_ai = service._generate_person_usage_photo(
+        12,
+        7,
+        ["https://example.com/source.jpg"],
+        title="Wire Rope Cutter",
+        category="hand_tools",
+        vision_identity={
+            "usage_scene": {
+                "place": "a workshop bench",
+                "action": "cutting a steel wire rope",
+                "on_person": "both gloved hands",
+            }
+        },
+        ai_notes=notes,
+    )
+
+    assert paths == ["https://example.com/person-usage.jpg"]
+    assert via_ai is True and len(persisted) == 1
+    assert "a workshop bench" in captured[0]
+    assert "cutting a steel wire rope" in captured[0]
+    assert "visible face" in captured[0]
+    assert "Absolutely no added text" in captured[0]
+
+
+def test_person_usage_photo_skips_when_image_budget_exhausted(monkeypatch) -> None:
+    """共享配额用完时人物使用图直接跳过，不再发起付费生图。"""
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.domain import image_budget as budget_module
+
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "_note_content_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        service, "_apply_user_image_additions", lambda prompt, _key: prompt
+    )
+    monkeypatch.setattr(
+        service, "_apply_batch_image_guidelines", lambda prompt, *_args, **_kwargs: prompt
+    )
+    monkeypatch.setattr(
+        service,
+        "_detail_photo_sources",
+        lambda _values, _workspace_id: [
+            ("data:image/jpeg;base64,AAAA", b"x" * 4096)
+        ],
+    )
+    exhausted = budget_module.ImageBudget(1)
+    assert exhausted.try_reserve() is True
+    monkeypatch.setattr(budget_module, "peek_budget", lambda _task_id: exhausted)
+    calls: list[int] = []
+
+    def _generate(**_kwargs):
+        calls.append(1)
+        return SimpleNamespace(content=b"x" * 2048, model="m")
+
+    monkeypatch.setattr(
+        service, "_media_processor", lambda: SimpleNamespace(generate=_generate)
+    )
+
+    paths, via_ai = service._generate_person_usage_photo(
+        12,
+        7,
+        ["https://example.com/source.jpg"],
+        title="Wire Rope Cutter",
+        category="hand_tools",
+        ai_notes=notes,
+        count_budget=True,
+    )
+
+    assert paths == [] and via_ai is False and calls == []
+    assert "detail_images:person-usage:budget-exhausted" in notes
+
+
 def test_process_force_import_enables_explicit_grid_quality_override(monkeypatch) -> None:
     service = _process_service(monkeypatch)
     captured: dict[str, object] = {}
