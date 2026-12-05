@@ -42,15 +42,13 @@ type TemplateKey =
   | 'infographic_hero'
   | 'infographic_details'
   | 'headline_hero'
-  | 'feature_cards'
-  | 'callout_ring';
+  | 'feature_cards';
 
 const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
   { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 真实场景卡，内容模块按商品自动换' },
   { key: 'infographic_details', label: '使用场景图', hint: '满幅生活场景 + 底部一句短词' },
   { key: 'headline_hero', label: '大字卖点', hint: '平面海报：顶部大标题 + 产品主视觉，纯色影棚底、零环境' },
-  { key: 'feature_cards', label: '功能细节卡', hint: 'hero 大图 + 2×2 功能微距' },
-  { key: 'callout_ring', label: '编号标注', hint: '圆环细节 + 引线编号' },
+  { key: 'feature_cards', label: '细节标注', hint: '主图编号引线 + 一一对应的 2×2 真实细节裁切；不可靠的部位自动略过' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；

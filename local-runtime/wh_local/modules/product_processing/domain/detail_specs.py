@@ -53,6 +53,7 @@ class DetailSpec:
     must_show: tuple[str, ...] = ()
     forbidden: tuple[str, ...] = DEFAULT_FORBIDDEN
     crop: tuple[float, float, float, float] | None = None
+    marker: tuple[float, float] | None = None
 
     @property
     def display_label(self) -> str:
@@ -182,14 +183,19 @@ def _crop_around(x: float, y: float, *, side: float = DEFAULT_CROP_SIDE) -> tupl
     return (round(x0, 4), round(y0, 4), round(x0 + side, 4), round(y0 + side, 4))
 
 
-def _spec_for_part(label: str, crop: tuple[float, float, float, float] | None) -> DetailSpec:
-    """部位名统一写成 ``the <part>``，保证提示词语法稳定、不因坐标是否可用而变。"""
+def _spec_for_part(
+    label: str,
+    crop: tuple[float, float, float, float] | None,
+    marker: tuple[float, float] | None = None,
+) -> DetailSpec:
+    """部位名与图上精确点位绑定；缺坐标的旧调用保持无 marker。"""
     cleaned = str(label or "").strip()
     return DetailSpec(
         feature_id=_slug(cleaned),
         part=f"the {cleaned}",
         must_show=(cleaned,),
         crop=crop,
+        marker=marker,
     )
 
 
@@ -217,6 +223,26 @@ def specs_from_callout_parts(
         if key in seen:
             continue
         seen.add(key)
+        raw_crop = item.get("crop") or item.get("bbox")
+        if isinstance(raw_crop, Sequence) and len(raw_crop) == 4:
+            try:
+                values = [float(value) for value in raw_crop]
+                if max(values) > 1.0:
+                    values = [value / COORD_BASE for value in values]
+                x0, y0, x1, y1 = values
+                if 0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0:
+                    try:
+                        marker_x = float(item.get("x")) / COORD_BASE
+                        marker_y = float(item.get("y")) / COORD_BASE
+                    except (TypeError, ValueError):
+                        marker_x = (x0 + x1) / 2
+                        marker_y = (y0 + y1) / 2
+                    if not (x0 <= marker_x <= x1 and y0 <= marker_y <= y1):
+                        marker_x, marker_y = (x0 + x1) / 2, (y0 + y1) / 2
+                    specs.append(_spec_for_part(label, (x0, y0, x1, y1), (marker_x, marker_y)))
+                    continue
+            except (TypeError, ValueError):
+                pass
         try:
             x = float(item.get("x"))
             y = float(item.get("y"))
@@ -226,7 +252,13 @@ def specs_from_callout_parts(
         if not (0.0 <= x <= COORD_BASE and 0.0 <= y <= COORD_BASE):
             specs.append(_spec_for_part(label, None))
             continue
-        specs.append(_spec_for_part(label, _crop_around(x, y, side=crop_side)))
+        specs.append(
+            _spec_for_part(
+                label,
+                _crop_around(x, y, side=crop_side),
+                (float(x) / COORD_BASE, float(y) / COORD_BASE),
+            )
+        )
     return specs
 
 

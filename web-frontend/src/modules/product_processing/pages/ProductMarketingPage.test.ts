@@ -35,7 +35,7 @@ test("AI 处理页不再带精选专属分支", () => {
   assert.match(verify, /产品处理草稿池/);
 });
 
-test("精选版式收敛到 5 个（同构/重复版式已下架，形态各不同）", () => {
+test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", () => {
   const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
   for (const key of [
     "action_proof",
@@ -43,8 +43,9 @@ test("精选版式收敛到 5 个（同构/重复版式已下架，形态各不�
     "use_cases",
     "feature_strip",
     "material_strip",
-    // 与功能细节卡同族（照片+底带）的短词卡版式
+    // 与细节标注同族（照片+底带）的短词卡版式
     "icon_grid",
+    "callout_ring",
   ]) {
     assert.ok(!page.includes(key), `${key} 应已下架`);
   }
@@ -53,10 +54,11 @@ test("精选版式收敛到 5 个（同构/重复版式已下架，形态各不�
     "infographic_details",
     "headline_hero",
     "feature_cards",
-    "callout_ring",
   ]) {
     assert.ok(page.includes(key), `${key} 应保留`);
   }
+  assert.match(page, /细节标注/);
+  assert.ok(!page.includes("callout_ring"), "编号标注应并入细节标注，不能单独出现");
   // AI 处理页的精选版式与默认值必须同步，不能还能选到已下架版式
   const task = readFileSync(new URL("./ProductProcessingTaskPage.tsx", import.meta.url), "utf8");
   assert.ok(!task.includes("'action_proof'"));

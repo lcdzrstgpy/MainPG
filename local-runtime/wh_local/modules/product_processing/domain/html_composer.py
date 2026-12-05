@@ -332,8 +332,25 @@ _TEMPLATE = """<!doctype html>
         filter:blur(56px) saturate(1.12) brightness(1.04); }
   .veil { position:absolute; inset:0;
           background:linear-gradient(165deg, rgba(255,255,255,.80), rgba(255,255,255,.68)); }
-  .hero.card { top:22%; left:29%; width:42%; height:42%; border-radius:40px;
-               box-shadow:0 38px 90px rgba(38,30,20,.22); }
+  .hero.card { top:3.5%; left:12%; width:70%; height:56%; border-radius:28px;
+               box-shadow:0 24px 56px rgba(38,30,20,.18); object-fit:contain; }
+  .callout-lines { position:absolute; left:0; top:0; width:100%; height:100%;
+                   pointer-events:none; z-index:3; }
+  .callout-label { position:absolute; display:flex; align-items:center; gap:10px;
+                   max-width:19%; padding:8px 12px; border-radius:999px;
+                   background:rgba(255,255,255,.94); border:1px solid rgba(28,30,34,.12);
+                   box-shadow:0 8px 22px rgba(38,30,20,.14); color:#1c1e22;
+                   font:700 20px @@BODY_FONT@@; text-transform:uppercase;
+                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; z-index:4; }
+  .callout-label .num { display:flex; align-items:center; justify-content:center;
+                        width:34px; height:34px; flex:0 0 34px; border-radius:50%;
+                        background:@@ACCENT@@; color:#fff; font-weight:800; }
+  .callout-label.left { left:2%; transform:translateY(-50%); }
+  .callout-label.right { right:2%; transform:translateY(-50%); }
+  .card-num { position:absolute; left:12px; top:12px; z-index:2; width:42px; height:42px;
+              border-radius:50%; display:flex; align-items:center; justify-content:center;
+              background:@@ACCENT@@; color:#fff; border:3px solid #fff;
+              font:800 25px @@BODY_FONT@@; box-shadow:0 5px 14px rgba(0,0,0,.24); }
   .stage.dark h1 { color:#ffffff; text-shadow:0 6px 24px rgba(0,0,0,.35); }
   .stage.dark .sub { color:rgba(255,255,255,.82); }
   .scrim { position:absolute; inset:0;
@@ -368,6 +385,19 @@ _TEMPLATE = """<!doctype html>
                padding:0 30px; }
   .card-copy h3 { font-size:34px; line-height:1.08; color:#1c1e22; letter-spacing:.2px;
                   text-transform:uppercase; }
+  .callout-lines { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }
+  .callout-label { position:absolute; display:flex; align-items:center; gap:10px; max-width:19%;
+                   padding:8px 12px; border-radius:999px; background:rgba(255,255,255,.96);
+                   border:1px solid rgba(28,30,34,.12); box-shadow:0 8px 22px rgba(38,30,20,.14);
+                   color:#1c1e22; font:700 20px @@BODY_FONT@@; text-transform:uppercase;
+                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; z-index:4; }
+  .callout-label.left { left:2%; transform:translateY(-50%); }
+  .callout-label.right { right:2%; transform:translateY(-50%); }
+  .callout-label .num { display:flex; align-items:center; justify-content:center; width:34px; height:34px;
+                        flex:0 0 34px; border-radius:50%; background:@@ACCENT@@; color:#fff; }
+  .card-num { position:absolute; left:12px; top:12px; z-index:2; width:42px; height:42px; border-radius:50%;
+              display:flex; align-items:center; justify-content:center; background:@@ACCENT@@; color:#fff;
+              border:3px solid #fff; font:800 25px @@BODY_FONT@@; box-shadow:0 5px 14px rgba(0,0,0,.24); }
   .rule { margin-top:14px; width:64px; height:5px; border-radius:99px;
           background:linear-gradient(90deg,@@ACCENT@@,rgba(255,106,0,.15)); }
 </style></head>
@@ -380,14 +410,47 @@ _TEMPLATE = """<!doctype html>
     @@SUB@@
     <div class="accent"></div>
   </div>
+  @@CALLOUT_SVG@@
+  @@CALLOUT_LABELS@@
   <div class="cards">@@CARDS@@</div>
 </div></body></html>"""
 
 _CARD_TEMPLATE = """
     <div class="card">
       <img class="thumb" src="@@IMAGE@@" alt="">
+      <span class="card-num">@@NUMBER@@</span>
       <div class="card-copy"><h3>@@LABEL@@</h3><p class="rule"></p></div>
     </div>"""
+
+
+def _feature_callout_svg(
+    parts: Sequence[dict], *, size: int, accent: str, accent_light: str
+) -> str:
+    marks: list[str] = []
+    left, top, side = 0.12 * size, 0.045 * size, 0.70 * size
+    for index, part in enumerate(parts[:4]):
+        try:
+            x, y = float(part["x"]) / 1000.0, float(part["y"]) / 1000.0
+        except (KeyError, TypeError, ValueError):
+            continue
+        px, py = left + x * side, top + y * side
+        label_x = (0.045 if x < 0.5 else 0.955) * size
+        label_y = (0.15 + (index % 4) * 0.19) * size
+        bend_x = (px + label_x) / 2
+        radius = size * 0.021
+        marks.append(
+            f'<path d="M{px:.1f},{py:.1f} L{bend_x:.1f},{label_y:.1f} L{label_x:.1f},{label_y:.1f}" '
+            f'fill="none" stroke="{accent}" stroke-width="{max(1, size * .0026):.1f}"/>'
+            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{size * .008:.1f}" fill="{accent_light}"/>'
+            f'<circle cx="{label_x:.1f}" cy="{label_y:.1f}" r="{radius:.1f}" fill="{accent}"/>'
+            f'<text x="{label_x:.1f}" y="{label_y:.1f}" text-anchor="middle" '
+            f'dominant-baseline="central" font-size="{size * .024:.1f}" font-weight="800" '
+            f'fill="#fff">{index + 1}</text>'
+        )
+    return (
+        f'<svg viewBox="0 0 {int(size)} {int(size)}" width="{int(size)}" height="{int(size)}" '
+        f'style="position:absolute;inset:0;pointer-events:none;z-index:3">{"".join(marks)}</svg>'
+    )
 
 
 def build_feature_cards_html(
@@ -395,23 +458,35 @@ def build_feature_cards_html(
     hero: bytes,
     cards: Sequence[tuple[bytes, str]],
     headline: str,
+    callout_parts: Sequence[dict] = (),
     subline: str = "",
     kicker: str = "",
     size: int = DEFAULT_SIZE,
     category_id: str = "",
 ) -> str:
-    """拼出 feature_cards 的完整 HTML（纯字符串，不启动浏览器，便于单测）。"""
+    """拼出合并版细节标注 HTML：位置点、引线、小图和说明共享同一顺序。"""
+    from .infographic_composer import _callout_svg  # noqa: PLC0415
+
     items = [(content, label) for content, label in cards if content][:4]
-    if len(items) < 1:
-        raise ValueError("feature_cards needs at least 1 detail image")
-    columns = 2 if len(items) <= 4 else 1
-    # 行数按真实张数收：2 张 = 1 行大卡、4 张 = 2×2，不给空格子留位。
+    parts = list(callout_parts or [])[: len(items)]
+    if not items or len(parts) != len(items):
+        raise ValueError("feature_cards needs matching real detail crops and callout locations")
+    columns = 2
     rows = max(1, -(-len(items) // columns))
     cards_html = "".join(
-        _CARD_TEMPLATE.replace("@@IMAGE@@", _data_url(content)).replace(
-            "@@LABEL@@", _escape(label)
-        )
-        for content, label in items
+        _CARD_TEMPLATE.replace("@@IMAGE@@", _data_url(content))
+        .replace("@@LABEL@@", _escape(str(part.get("label") or label)))
+        .replace("@@NUMBER@@", str(index + 1))
+        for index, ((content, label), part) in enumerate(zip(items, parts, strict=True))
+    )
+    page_color, _tone = _backdrop(hero)
+    accent, accent_light = _palette(hero, page_color)
+    marker_svg = _feature_callout_svg(parts, size=size, accent=accent, accent_light=accent_light)
+    label_badges = "".join(
+        f'<div class="callout-label {"left" if float(part["x"]) < 500 else "right"}" '
+        f'style="top:{18 + index * 18}%"><span class="num">{index + 1}</span>'
+        f'{_escape(str(part.get("label") or "Detail"))}</div>'
+        for index, part in enumerate(parts)
     )
     subline_html = f'<p class="sub" data-max-height="140">{_escape(subline)}</p>' if str(subline or "").strip() else ""
     kicker_html = f'<div class="kicker">{_escape(kicker)}</div>' if str(kicker or "").strip() else ""
@@ -420,6 +495,8 @@ def build_feature_cards_html(
     accent, accent_light = _palette(hero, page)
     return (
         _TEMPLATE.replace("@@SIZE@@", str(int(size)))
+        .replace("@@CALLOUT_SVG@@", marker_svg)
+        .replace("@@CALLOUT_LABELS@@", label_badges)
         .replace("@@COLUMNS@@", str(columns))
         .replace("@@ROWS@@", str(rows))
         .replace("@@STAGE_CLASS@@", "light")
@@ -441,17 +518,18 @@ def render_feature_cards(
     hero: bytes,
     cards: Sequence[tuple[bytes, str]],
     headline: str,
+    callout_parts: Sequence[dict] = (),
     subline: str = "",
     kicker: str = "",
     size: int = DEFAULT_SIZE,
     category_id: str = "",
 ) -> bytes:
-    """渲染 feature_cards；浏览器不可用时抛异常，调用方回退 PIL。"""
+    """渲染合并版 feature_cards；浏览器不可用时抛异常，调用方回退 PIL。"""
     if not html_layout_enabled():
         raise RuntimeError("html layout disabled")
     document = build_feature_cards_html(
-        hero=hero, cards=cards, headline=headline, subline=subline, kicker=kicker,
-        size=size, category_id=category_id,
+        hero=hero, cards=cards, headline=headline, callout_parts=callout_parts,
+        subline=subline, kicker=kicker, size=size, category_id=category_id,
     )
     return render_html(document, width=size, height=size)
 

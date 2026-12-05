@@ -894,32 +894,34 @@ def generate_best(
 
 # ── 编号标注：视觉标坐标（0-1000 归一化）─────────────────────────
 _CALLOUT_SYSTEM = (
-    "You locate key parts on a product photo for callout annotations. "
-    "Coordinates are normalized 0-1000 with origin at the top-left of the image."
+    "You identify real, clearly visible parts of any product in a photo for accurate "
+    "callout annotations and close-up crops. Never invent features. Coordinates are "
+    "normalized 0-1000 with origin at the top-left of the image."
 )
 
-_CALLOUT_USER = """Look at this product image and locate 3 to 5 key parts worth annotating
-(jaws, teeth, ratchet, pivot, grip, lock lever).
+_CALLOUT_USER = """Look at this final product photo and return up to {limit} visually distinct, useful
+parts that are clearly visible on the product itself and suitable both for a numbered
+callout and a close-up crop. Use product-specific parts (for example embroidery, seam,
+vent hole, zipper, handle, jaw, or connector), never assume a category.
 
-Use ONLY these 9 grid anchors and pick the anchor closest to each part's centre:
-(167,167) top-left, (500,167) top-centre, (833,167) top-right,
-(167,500) mid-left, (500,500) centre, (833,500) mid-right,
-(167,833) bottom-left, (500,833) bottom-centre, (833,833) bottom-right.
+For each part, give a short factual English label and the point at the exact visible
+part centre. Also provide a tight normalized crop box [x1,y1,x2,y2] from 0 to 1000
+that contains the complete feature plus a small amount of surrounding product context.
+Do not select background, generic surface, or details too small/blurred to identify.
+Do not return guessed features or marketing benefits.
 
-Return ONLY JSON: {"parts": [{"label": "<2-3 word English label>", "x": <0-1000>, "y": <0-1000>}]}
-
-Rules: x and y MUST each be one of 167, 500, 833; never repeat the same anchor;
-spread the points across different cells; never invent parts."""
+Return ONLY JSON: {{"parts": [{{"label": "<short factual label>", "x": <0-1000>,
+"y": <0-1000>, "bbox": [<x1>,<y1>,<x2>,<y2>]}}]}}"""
 
 
-def build_callout_messages(hero_data_url: str) -> list[dict[str, Any]]:
+def build_callout_messages(hero_data_url: str, *, limit: int = 4) -> list[dict[str, Any]]:
     return [
         {"role": "system", "content": _CALLOUT_SYSTEM},
         {
             "role": "user",
             "content": [
                 {"type": "image_url", "image_url": {"url": hero_data_url}},
-                {"type": "text", "text": _CALLOUT_USER},
+                {"type": "text", "text": _CALLOUT_USER.format(limit=max(1, min(4, int(limit))))},
             ],
         },
     ]
@@ -933,7 +935,7 @@ _DETAIL_PARTS_SYSTEM = (
     "You identify real, clearly visible parts of a product in a photo so they can be "
     "photographed as close-ups. Never invent features that are not visible."
 )
-_DETAIL_PARTS_USER = """Look at this product photo and pick 3 to 5 real, visually distinct
+_DETAIL_PARTS_USER = """Look at this product photo and pick up to {limit} real, visually distinct
 parts of THIS product that a close-up shot could show.
 
 Use short English labels (1-3 words) that name actual visible parts of this exact product,
@@ -943,19 +945,24 @@ handle / jaw / pivot for a tool. Never reuse a label.
 Coordinates are normalized 0-1000 with origin at the top-left of the image and must sit
 on the CENTRE of that part in the photo.
 
-Return ONLY JSON: {"parts": [{"label": "<1-3 word English label>", "x": <0-1000>, "y": <0-1000>}]}
+Return ONLY JSON: {{"parts": [{{"label": "<1-3 word English label>", "x": <0-1000>, "y": <0-1000>}}]}}
 """
 
 
-def build_detail_parts_messages(hero_data_url: str) -> list[dict[str, Any]]:
-    """通用部位识别：为细节微距块找 3–5 个真实部位（分品类都能用）。"""
+def build_detail_parts_messages(
+    hero_data_url: str, *, limit: int = 4
+) -> list[dict[str, Any]]:
+    """通用部位识别：为细节微距块找真实部位（分品类都能用）。"""
     return [
         {"role": "system", "content": _DETAIL_PARTS_SYSTEM},
         {
             "role": "user",
             "content": [
                 {"type": "image_url", "image_url": {"url": hero_data_url}},
-                {"type": "text", "text": _DETAIL_PARTS_USER},
+                {
+                    "type": "text",
+                    "text": _DETAIL_PARTS_USER.format(limit=max(1, min(4, int(limit)))),
+                },
             ],
         },
     ]
@@ -976,7 +983,7 @@ def parse_callout_response(text: str) -> list[dict]:
     if not isinstance(parts_raw, list):
         return []
     parts: list[dict] = []
-    for item in parts_raw[:5]:
+    for item in parts_raw[:4]:
         if not isinstance(item, dict):
             continue
         try:
@@ -987,7 +994,16 @@ def parse_callout_response(text: str) -> list[dict]:
         if not (0 <= x <= 1000 and 0 <= y <= 1000):
             continue
         label = str(item.get("label") or "").strip()[:28] or "Detail"
-        parts.append({"label": label, "x": x, "y": y})
+        bbox_value = item.get("bbox")
+        bbox: list[float] = []
+        if isinstance(bbox_value, list) and len(bbox_value) == 4:
+            try:
+                bbox = [max(0.0, min(1000.0, float(value))) for value in bbox_value]
+            except (TypeError, ValueError):
+                bbox = []
+            if bbox and not (bbox[2] > bbox[0] and bbox[3] > bbox[1]):
+                bbox = []
+        parts.append({"label": label, "x": x, "y": y, "bbox": bbox})
     return parts
 
 

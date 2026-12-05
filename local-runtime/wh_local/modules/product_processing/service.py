@@ -253,16 +253,15 @@ _DETAIL_SKIN_CLEAN_MAX = 0.02
 # 只算功能细节卡：卖点场景是「满幅照片 + 利益点 + 场景卡」的独立结构，
 # 不再和功能细节卡互斥（曾被随机挤掉，用户找不到图）。
 _CARD_GRID_TEMPLATES = ("feature_cards",)
-# 「照片 + 底部信息带」家族：上半部完全同构（照片+标题），只差带内容
-# （照片卡/短词卡/编号卡），同批最多 2 个，否则几张图看着像三胞胎。
-_BAND_FAMILY_TEMPLATES = ("feature_cards", "icon_grid", "callout_ring")
+# 「照片 + 底部信息带」家族：信息图·卖点场景是独立的满幅结构；旧 callout_ring
+# 已并入 feature_cards，由同一组真实部位坐标绑定主图引线和底部细节卡。
+_BAND_FAMILY_TEMPLATES = ("feature_cards", "icon_grid")
 # 冲突时的替代链：只用非家族形态（使用场景图 / 大字海报），否则替代位自己又
 # 占家族名额；跳过本批已有版式。
 _CARD_GRID_FALLBACKS = ("infographic_details", "headline_hero")
 
-# 需要「编号引线」视觉坐标的版式：只有 callout_ring 画引线标注（使用场景图
-# 改版后不再需要坐标，省一次视觉调用），其它版式不必为坐标多花视觉调用。
-_CALLOUT_TEMPLATES = ("callout_ring",)
+# 只有合并版 feature_cards 需要「细节照片 + 主图编号引线」共用坐标。
+_CALLOUT_TEMPLATES = ("feature_cards",)
 
 # 套装专属版式：按套装买家的 5 个问题各司其职（全家福 / 套装清单 / 件件一卡 /
 # 组合价值 / 协同流程）。仅套装模式提供，合成失败降级成单件孪生版式。
@@ -305,8 +304,8 @@ def _set_fallback_templates(templates: Sequence[str]) -> list[str]:
 
 
 # hero 第 2 张候选的发放顺序（与下面配额分配注释一致）：主图位（selected[0]，
-# 直接决定点击率）→ 信息图主视觉 → 编号标注 → 使用场景图，其余按用户选择顺序。
-_HERO_CANDIDATE_ORDER = ("infographic_hero", "callout_ring", "infographic_details")
+# 直接决定点击率）→ 信息图主视觉 → 细节标注 → 使用场景图，其余按用户选择顺序。
+_HERO_CANDIDATE_ORDER = ("infographic_hero", "feature_cards", "infographic_details")
 
 
 def _hero_candidate_priority(selected: Sequence[str]) -> list[str]:
@@ -344,6 +343,31 @@ def _plan_with_candidates(
     if target == int(base_plan.candidates):
         return base_plan
     return replace(base_plan, candidates=target)
+
+
+def _marketing_detail_limit(
+    templates: Sequence[str],
+    *,
+    is_set_mode: bool = False,
+) -> int:
+    """细节卡数量跟随实际版式：feature_cards 要 4 张（2×2），其余单件至少 3。
+
+    之前统一写死 3，导致「功能细节卡」UI 写的 2×2 实际只出 3 张。套装仍用 3
+    （件卡另有自己的生成链路），避免无谓多画。
+    """
+    if is_set_mode:
+        return 3
+    from .domain.marketing_pipeline import plan_for  # noqa: PLC0415
+
+    needed = max(
+        (
+            int(plan_for(item).details)
+            for item in templates
+            if item not in _SET_TEMPLATES
+        ),
+        default=3,
+    )
+    return min(4, max(3, needed))
 
 
 def _title_set_count(title: str) -> int:
@@ -3596,12 +3620,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         失败尝试；内容审核类错误不熔断（换一张候选通常就好了）。
         """
         from .provider_config import (  # noqa: PLC0415
-            MARKETING_IMAGE_MODEL_FALLBACK,
-            MARKETING_IMAGE_MODEL_PRO,
             channel_backup_model,
+            marketing_image_models,
         )
 
         mode = str(tier or "highest").strip().lower()
+        # 模型跟着链路走：服务端下发的精选专属 key 会带自己的模型名（如
+        # gpt-image-2.6-sunburst）；未下发时用环境变量/内置豆包两档。
+        pro_model, fallback_model = marketing_image_models()
 
         # 生图配额：pro_state 里带着本商品的名额（hero / 细节块 / 套装场景 / 白底
         # 主图 / 逐件白底共用同一份）。名额用完就抛 ImageBudgetExhausted，调用方
@@ -3673,15 +3699,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return result
 
         if mode == "standard":
-            return _generate(MARKETING_IMAGE_MODEL_FALLBACK)
+            return _generate(fallback_model)
 
         if pro_state is not None and not pro_state.get("enabled", True):
-            return _generate(MARKETING_IMAGE_MODEL_FALLBACK)
+            return _generate(fallback_model)
         # Pro 是否可用不预判、直接试：服务端链路只列默认模型，不代表密钥没有
         # Pro 权限（方舟侧开通后就能调）。失败由下方 404 熔断兜底——每个商品
         # 最多白试 1 次，换来 Pro 一开通就自动生效，不用改配置。
         try:
-            return _generate(MARKETING_IMAGE_MODEL_PRO)
+            return _generate(pro_model)
         except Exception as exc:  # noqa: BLE001
             if pro_state is not None and _pro_unavailable_error(exc):
                 pro_state["enabled"] = False
@@ -3689,7 +3715,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes.append("marketing:pro-circuit-open")
             if ai_notes is not None:
                 ai_notes.append(f"marketing:pro-unavailable:{str(exc)[:160]}")
-            return _generate(MARKETING_IMAGE_MODEL_FALLBACK)
+            return _generate(fallback_model)
 
     def _translate_combo_prompt(self, text: str) -> str:
         """组合图用户提示词中译英：仅当含中文时调用豆包翻译。
@@ -3917,31 +3943,31 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             _mark_freeze_settle_failure(freeze_id, str(exc)[:200])
 
     def _marketing_callout_parts(
-        self, hero_bytes: bytes, ai_notes: list[str] | None = None
+        self,
+        hero_bytes: bytes,
+        ai_notes: list[str] | None = None,
+        *,
+        limit: int = 4,
     ) -> list[dict]:
-        """视觉模型在 hero 上标出关键部位坐标；失败返回空表（版式退化为编号列表）。
+        """识别并精修最终 hero 上的真实可见部位坐标，供细节裁切/编号引线共用。
 
-        两段式定位：
-        1. 整图只允许落在 3×3 网格锚点（粗定位稳定，不要求模型给连续坐标）；
-        2. 把每个锚点附近的区域裁出来放大，让模型在局部图里给精确坐标
-           （``_marketing_refine_callout_parts``）。局部失败保留第一段坐标。
-
-        与主体识别使用同一套护栏：先把长边压到 ``VISION_IMAGE_MAX_EDGE`` 再编码
-        （2048 原图 base64 后容易触发上游 413/超时），transient 错误重试一次；
-        失败原因写进 ``ai_notes``，不再静默吞掉——任务 56 只留下 ``callout:parts0``，
-        完全查不出是超时、413 还是模型没按 JSON 返回。
-        """
-        from .domain.marketing_gen import build_callout_messages, parse_callout_response  # noqa: PLC0415
+        整图先用 3×3 锚点粗定位，再逐点裁局部并精修；只有精修成功的坐标返回。
+        提示词使用商品通用部位，不限定工具品类。"""
+        from .domain.marketing_gen import (
+            build_detail_parts_messages,
+            parse_callout_response,
+        )  # noqa: PLC0415
         from .doubao_ark import DoubaoArkClient, DoubaoArkError  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
         if not hero_bytes:
             return []
-        # 这里不再做 hero 字节缓存：hero 每个模板都是新生成的，同一次任务内
-        # 也只调用一次，hash 永远不会命中（旧缓存是死代码）。
+        # 使用通用品类提示词，并只取版式实际需要数量；hero 一次定位后精修所有候选。
         parts: list[dict] = []
         try:
-            messages = build_callout_messages(self._marketing_vision_data_url(hero_bytes))
+            messages = build_detail_parts_messages(
+                self._marketing_vision_data_url(hero_bytes), limit=limit
+            )
             last_error: Exception | None = None
             for attempt in range(1, 3):
                 try:
@@ -3949,7 +3975,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         messages, timeout=VISION_TIMEOUT_SECONDS
                     )
                     last_error = None
-                    parts = parse_callout_response(text)
+                    parts = parse_callout_response(text)[: max(1, min(4, int(limit)))]
                     if parts:
                         break
                     # 空结果也再试一次：模型偶尔返回空数组/无法定位，
@@ -3971,21 +3997,44 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:callout:error:{str(exc)[:140]}")
         if parts:
             parts = self._marketing_refine_callout_parts(
-                hero_bytes, parts, ai_notes=ai_notes
+                hero_bytes, parts, ai_notes=ai_notes, limit=limit
             )
-            # 只用精修成功的坐标：粗锚点（3×3 网格）画引线会乱指，宁可退化成
-            # 编号列表；精修成功的部位照常画引线。
-            precise = [
+            from .domain.detail_specs import _crop_around  # noqa: PLC0415
+
+            precise_parts: list[dict] = []
+            for part in parts:
+                if not part.get("precise"):
+                    continue
+                crop = part.get("crop")
+                if not crop:
+                    bbox = part.get("bbox") or []
+                    if len(bbox) == 4:
+                        crop = tuple(float(value) / 1000.0 for value in bbox)
+                    else:
+                        crop = _crop_around(float(part["x"]), float(part["y"]))
+                if self._marketing_callout_crop_has_subject(hero_bytes, tuple(crop)):
+                    precise_parts.append({**part, "crop": tuple(crop)})
+            coarse_count = sum(1 for item in parts if not item.get("precise"))
+            parts = precise_parts
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:callout:usable:{len(parts)}/{limit}")
+                if coarse_count:
+                    ai_notes.append(f"marketing:callout:dropped-coarse:{coarse_count}")
+            # 只用精修成功的坐标：粗锚点画引线会乱指，宁可少一张细节卡。
+            parts = [
                 {key: value for key, value in item.items() if key != "precise"}
                 for item in parts
-                if item.get("precise")
             ]
-            if len(precise) != len(parts) and ai_notes is not None:
-                ai_notes.append(
-                    f"marketing:callout:dropped-coarse:{len(parts) - len(precise)}"
-                )
-            parts = precise
         return parts
+
+    @staticmethod
+    def _marketing_callout_crop_has_subject(
+        hero_bytes: bytes, crop: tuple[float, float, float, float]
+    ) -> bool:
+        from .domain.detail_specs import crop_reference_bytes, detail_crop_usable  # noqa: PLC0415
+
+        cropped = crop_reference_bytes(hero_bytes, crop, pad_ratio=0.06)
+        return bool(cropped and detail_crop_usable(cropped) and ProductProcessingService._marketing_crop_has_subject(cropped))
 
     def _marketing_detail_parts(
         self, hero_bytes: bytes, ai_notes: list[str] | None = None
@@ -4846,8 +4895,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ]
                 if (is_set_mode and set_count > 1 and set_hero)
                 else [
-                    # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 细节标注 / 编号标注。
-                    "headline_hero", "infographic_hero", "infographic_details", "callout_ring"
+                    # 默认 4 个形态互不重复的版式：大字卖点 / 卖点场景 / 使用场景 / 细节标注。
+                    "headline_hero", "infographic_hero", "infographic_details", "feature_cards"
                 ]
             )
         if not set_hero:
@@ -4913,7 +4962,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 reference_bytes=reference_bytes,
                 ai_notes=ai_notes,
                 bytes_cache=reference_cache,
-                limit=3,
+                limit=(4 if "feature_cards" in selected else _marketing_detail_limit(selected, is_set_mode=is_set_mode)),
                 category_id=category_id,
                 style_template=style_template,
                 image_tier=image_tier,
@@ -5450,7 +5499,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         def _detail_specs_for(hero: bytes, limit: int):
             if not hero or limit <= 0:
                 return []
-            parts = self._marketing_detail_parts(hero, ai_notes)
+            parts = (
+                self._marketing_callout_parts(hero, ai_notes, limit=limit)
+                if "feature_cards" in selected
+                else self._marketing_detail_parts(hero, ai_notes)[:limit]
+            )
             specs = specs_from_callout_parts(parts, limit=limit)
             if ai_notes is not None:
                 ai_notes.append(f"marketing:detail-specs:{len(specs)}/{limit}")
@@ -5598,9 +5651,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     # 件坐标只对应本地合成图；hero 换成 AI 图时引线会指错，宁可不画。
                     callout_parts = list(set_piece_centers)
                 elif blocks.get("hero") and template in _CALLOUT_TEMPLATES:
-                    callout_parts = (
-                        self._marketing_callout_parts(blocks["hero"], ai_notes) or None
-                    )
+                    # feature_cards already got these exact parts from specs_factory; reuse
+                    # them so marker, crop and label stay one-to-one without a second vision call.
+                    callout_parts = list(blocks.get("callout_parts") or []) or None
+                    if callout_parts and blocks.get("details"):
+                        callout_parts = callout_parts[: len(blocks["details"])]
                 if ai_notes is not None:
                     detail_count = len(blocks.get("details") or [])
                     ai_notes.append(
@@ -8086,7 +8141,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if is_set_mode
                     else self._marketing_reference_bytes(refs[0])
                 ),
-                limit=3,
+                limit=(4 if template == "feature_cards" else _marketing_detail_limit([template], is_set_mode=is_set_mode)),
                 category_id=category_id,
                 ai_notes=ai_notes,
                 set_count=set_count,
@@ -8162,10 +8217,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 套装清单用本地合成的件坐标（零视觉调用、绝对准）。
         if template == _SET_LINEUP_TEMPLATE and set_piece_centers:
             callout_parts = list(set_piece_centers)
+        elif template == "feature_cards":
+            callout_parts = list(blocks.get("callout_parts") or []) or None
         else:
-            callout_parts = (
-                self._marketing_callout_parts(blocks["hero"], ai_notes) or None
-            ) if blocks.get("hero") and template in _CALLOUT_TEMPLATES else None
+            callout_parts = None
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )

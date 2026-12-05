@@ -232,16 +232,14 @@ def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() ->
         specs_factory=lambda _hero: [],
     )
 
-    assert blocks["detail_source"] == "fallback-crop"
-    assert [label for _content, label in blocks["details"]] == [
-        "Stripping", "Cutting", "Crimping", "Twisting",
-    ]
-    assert len(blocks["callout_parts"]) == 4
-    assert len(seen) == 1  # 只有 hero 生图，细节全部本地裁切
+    assert blocks["detail_source"] == "label"
+    assert blocks["details"] == []
+    assert not blocks.get("callout_parts")
+    assert len(seen) == 1
 
 
-def test_render_blocks_prefers_real_detail_images_over_hero_crops() -> None:
-    """有真实原图局部时直接用，不再从 AI 主图裁、也不再调视觉坐标。"""
+def test_feature_cards_ignores_unpaired_external_detail_images() -> None:
+    """细节标注只接受最终 hero 上识别出的点位和同源裁切。"""
     seen: list[str] = []
 
     def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -260,12 +258,9 @@ def test_render_blocks_prefers_real_detail_images_over_hero_crops() -> None:
         ],
     )
 
-    assert blocks["detail_source"] == "source"
-    assert [label for _content, label in blocks["details"]] == [
-        "CUTTING JAWS",
-        "RATCHET GEAR",
-    ]
-    assert len(seen) == 1  # 只有 hero 生图，细节零调用
+    assert blocks["detail_source"] == "label"
+    assert blocks["details"] == []
+    assert len(seen) == 1
     assert not blocks.get("callout_parts")
 
 

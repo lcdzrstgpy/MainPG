@@ -184,6 +184,10 @@ def test_compose_feature_cards_layout() -> None:
         hero,
         [(card, "Wire Stripping"), (card, "Crimping"), (card, "Cutting"), (card, "Twisting")],
         MarketingCopy(headline="Precision Working Head", subline="Designed for control"),
+        [
+            {"label": label, "x": 250 + index * 150, "y": 300 + index * 100, "crop": [0.2, 0.2, 0.4, 0.4]}
+            for index, label in enumerate(("Wire Stripping", "Crimping", "Cutting", "Twisting"))
+        ],
     )
     image = Image.open(BytesIO(out))
     assert image.size == (1600, 1600)
@@ -259,6 +263,20 @@ def test_marketing_auto_generates_detail_photo_and_copies_it_into_carousel() -> 
     assert "+ (0 if is_set_mode else 2)  # 自动详情图（普通 + 人物使用）" in source, (
         "生图配额必须为普通详情图与人物使用图各预留 1 个名额"
     )
+    assert source.count("limit=(4 if") >= 2, (
+        "批量入口与单图入口必须给细节标注准备最多 4 个定位"
+    )
+
+
+def test_marketing_detail_limit_matches_merged_annotation_layout() -> None:
+    """合并版细节标注最多识别/裁切四个点；套装件卡沿用独立链路。"""
+    from wh_local.modules.product_processing.service import _marketing_detail_limit
+
+    assert _marketing_detail_limit(["feature_cards"]) == 4
+    assert _marketing_detail_limit(["infographic_hero"]) == 3
+    assert _marketing_detail_limit(["headline_hero", "infographic_hero"]) == 3
+    assert _marketing_detail_limit(["feature_cards", "infographic_hero"]) == 4
+    assert _marketing_detail_limit(["set_lineup"], is_set_mode=True) == 3
 
 
 def test_compose_callout_ring_with_and_without_coords() -> None:
@@ -1307,8 +1325,7 @@ def test_copy_set_messages_differ_per_template() -> None:
 
 
 def test_dedupe_keeps_infographic_hero_alongside_feature_cards() -> None:
-    """卖点场景是「满幅照片+利益点+场景卡」，不是「上图下卡」：不再和功能细节卡
-    互斥——曾被随机挤掉，用户在批里找不到这张图。"""
+    """合并版细节标注与卖点信息图结构不同，可以同批选择。"""
     from wh_local.modules.product_processing.service import _dedupe_card_grid_templates
 
     result, notes = _dedupe_card_grid_templates(
@@ -1330,17 +1347,15 @@ def test_dedupe_caps_band_family_at_two() -> None:
     from wh_local.modules.product_processing.service import _dedupe_card_grid_templates
 
     result, notes = _dedupe_card_grid_templates(
-        ["feature_cards", "icon_grid", "callout_ring", "headline_hero"]
+        ["feature_cards", "icon_grid", "feature_cards", "headline_hero"]
     )
     assert result[:2] == ["feature_cards", "icon_grid"]
-    assert "callout_ring" not in result
-    assert "infographic_details" in result  # 第 3 个家族位换成清单引线
-    assert any("card-grid:callout_ring->infographic_details" in note for note in notes)
+    assert result.count("feature_cards") == 1
     assert result[-1] == "headline_hero"
+    assert any("card-grid:feature_cards->" in note for note in notes)
 
-    # 2 个家族成员正常共存
-    same, notes = _dedupe_card_grid_templates(["icon_grid", "callout_ring"])
-    assert same == ["icon_grid", "callout_ring"]
+    same, notes = _dedupe_card_grid_templates(["feature_cards", "icon_grid"])
+    assert same == ["feature_cards", "icon_grid"]
     assert notes == []
 
 

@@ -84,6 +84,7 @@ def test_layout_never_fabricates_bullets_or_drops_numbers() -> None:
         hero=_photo(),
         cards=[(_photo(), "JAW TIP")],
         headline="Cut Clean",
+        callout_parts=[{"label": "JAW TIP", "x": 500, "y": 500, "crop": [0.3, 0.3, 0.7, 0.7]}],
         category_id="hand_tools",
     )
     assert "JAW TIP" in html

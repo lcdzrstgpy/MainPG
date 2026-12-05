@@ -81,9 +81,9 @@ PLANS: dict[str, BlockPlan] = {
     "material_strip": BlockPlan("material_strip", hero=True, details=0, label="材质适用条"),
     "use_cases": BlockPlan("use_cases", hero=True, details=0, label="场景应用"),
     "side_rail": BlockPlan("side_rail", hero=True, details=0, label="侧栏卖点"),
-    "feature_cards": BlockPlan("feature_cards", hero=True, details=4, label="功能细节卡"),
+    # 合并版式：同一组视觉部位坐标驱动主图编号引线与 2×2 细节裁切/标签。
+    "feature_cards": BlockPlan("feature_cards", hero=True, details=4, label="细节标注"),
     "feature_strip": BlockPlan("feature_strip", hero=True, details=4, label="功能横条"),
-    "callout_ring": BlockPlan("callout_ring", hero=True, details=0, label="编号标注"),
     # A+ 信息图：图 A 卖点+利益点+2×2 场景卡；图 B 细节清单+编号引线+尺寸。
     # 细节卡 3 张（2026-12-04 用户口径：细节图只生成 3 次，卡片区按实际张数自适应）。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=3, label="信息图·卖点场景"),
@@ -233,14 +233,16 @@ def render_blocks(
     )
     if plan.details:
         if detail_images:
-            # 真实原图局部：标签由视觉按图给出，图和字天然一致，不再从 AI 主图裁。
-            blocks["details"] = [
-                (content, label)
-                for content, label in list(detail_images)[: plan.details]
-                if content and str(label or "").strip()
-            ]
-            blocks["detail_source"] = "source"
-            return blocks
+            # 只对套装件卡使用外部细节素材。单件 feature_cards 必须从最终 hero
+            # 识别部位、精确裁切并共用坐标画引线，避免外部挑图与引线错配。
+            if plan.template != "feature_cards":
+                blocks["details"] = [
+                    (content, label)
+                    for content, label in list(detail_images)[: plan.details]
+                    if content and str(label or "").strip()
+                ]
+                blocks["detail_source"] = "source"
+                return blocks
         mode = str(detail_mode or "crop").strip().lower()
         specs: list[DetailSpec] = []
         if callable(specs_factory) and blocks["hero"]:
@@ -252,9 +254,12 @@ def render_blocks(
         # 全部用同一顺序，图上不会出现「1、5、2…」这种乱序编号。
         specs.sort(
             key=lambda spec: (
-                (spec.crop[1] + spec.crop[3]) / 2 if spec.crop else 1.0
+                spec.marker[1]
+                if spec.marker
+                else ((spec.crop[1] + spec.crop[3]) / 2 if spec.crop else 1.0)
             )
         )
+        parts = list(specs)
         from_specs = bool(specs)
         fallback_used = False
         labels = [
@@ -262,14 +267,14 @@ def render_blocks(
             for item in (getattr(copy, "bullets", None) or [])
             if str(item or "").strip()
         ]
-        if not from_specs and callable(specs_factory):
-            # 视觉没标出部位坐标：沿商品真实包围盒切段兜底，信息图/功能细节卡
-            # 不再因为一次视觉调用失败而整张不出，裁切也不会切到纯背景。
+        if not from_specs and callable(specs_factory) and plan.template != "feature_cards":
+            # 其他细节布局可从商品包围盒裁切；细节标注必须有真实点位，不能猜测。
             specs = fallback_detail_specs(
                 labels,
                 limit=plan.details,
                 bbox=_product_bbox_ratios(blocks["hero"]),
             )
+            parts = list(specs)
             from_specs = bool(specs)
             fallback_used = from_specs
         if not from_specs:
@@ -277,17 +282,7 @@ def render_blocks(
             # （那种特写经常是歪的/不对位的，拼进去反而毁图）。
             blocks["detail_source"] = "label"
             return blocks
-        # 部位中心点（0-1000）留给信息图的编号引线：同一批坐标既裁细节又画标注，
-        # 不再重复付一次视觉调用。
-        blocks["callout_parts"] = [
-            {
-                "label": spec.display_label,
-                "x": (spec.crop[0] + spec.crop[2]) / 2 * 1000,
-                "y": (spec.crop[1] + spec.crop[3]) / 2 * 1000,
-            }
-            for spec in specs
-            if spec.crop
-        ]
+        blocks["callout_parts"] = []
         cropped_count = 0
         # 2026-12-05 回滚：细节微距不再追加品类材质长句——它把提示词顶长了一倍，
         # 实测稀释了「照着这张真实裁切画」的主约束。材质信息只由品类包在 hero
@@ -343,6 +338,24 @@ def render_blocks(
                         (index, lift_detail_exposure(cropped), spec.display_label, True)
                     )
         blocks["details"] = [(content, label) for _, content, label, _ in detail_results]
+        if plan.template == "feature_cards":
+            # Map each successful detail crop to its source record; marker and tile stay aligned.
+            blocks["callout_parts"] = [
+                {
+                    "label": label,
+                    "x": (specs[index].marker or (
+                        (specs[index].crop[0] + specs[index].crop[2]) / 2,
+                        (specs[index].crop[1] + specs[index].crop[3]) / 2,
+                    ))[0] * 1000,
+                    "y": (specs[index].marker or (
+                        (specs[index].crop[0] + specs[index].crop[2]) / 2,
+                        (specs[index].crop[1] + specs[index].crop[3]) / 2,
+                    ))[1] * 1000,
+                    "crop": list(specs[index].crop) if specs[index].crop else [],
+                }
+                for index, _content, label, _cropped in detail_results
+                if index < len(specs) and specs[index].crop
+            ]
         cropped_count = sum(1 for _, _, _, cropped_flag in detail_results if cropped_flag)
         if mode == "generate":
             blocks["detail_source"] = "generated" if detail_results and cropped_count == 0 else (
@@ -532,6 +545,34 @@ def compose(
             engine_notes.append("set_flow:pil")
         return rendered
 
+    if plan.template == "feature_cards" and not skeleton:
+        if not hero or not details:
+            return None
+        callouts = list(blocks.get("callout_parts") or [])
+        if len(callouts) != len(details):
+            if engine_notes is not None:
+                engine_notes.append("feature_cards:skipped:callout-detail-mismatch")
+            return None
+        rendered = _compose_feature_cards_html(
+            hero,
+            details,
+            copy,
+            category_id,
+            callouts,
+        )
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append("feature_cards:callout-html")
+            return rendered
+        if engine_notes is not None:
+            engine_notes.append("feature_cards:callout-pil")
+        return compose_feature_cards(
+            hero,
+            details,
+            copy,
+            callouts,
+        )
+
     if plan.details and detail_source == "label" and not skeleton:
         # 视觉模型没标出部位坐标、也没有骨架可补内容时，细节块是模型按短词自由
         # 重画的（缺块图常见「歪的/不对位」的特写）。与其把废图拼进成品，不如
@@ -574,21 +615,6 @@ def compose(
         if not hero or not details:
             return None
         return compose_feature_strip(hero, details, copy)
-    if plan.template == "feature_cards":
-        if not hero or len(details) < 1:
-            return None
-        rendered = _compose_feature_cards_html(hero, details, copy, category_id)
-        if rendered:
-            if engine_notes is not None:
-                engine_notes.append("feature_cards:html")
-            return rendered
-        if engine_notes is not None:
-            engine_notes.append("feature_cards:pil")
-        return compose_feature_cards(hero, details, copy)
-    if plan.template == "callout_ring":
-        if not hero:
-            return None
-        return compose_callout_ring(hero, list(callout_parts or []), copy)
     if plan.template == "white_main":
         # 纯白底主图：优先本地抠图（u2netp，随包分发）→ 商品边缘独立、白底必然 255；
         # 模型缺失时退回「近白背景归一化」；两者都不成立就不出图，宁缺毋滥。
@@ -709,7 +735,7 @@ def _compose_infographic(
         if callout_parts:
             fallback = compose_callout_ring(hero, list(callout_parts), cleaned)
         elif details:
-            fallback = compose_feature_cards(hero, list(details), cleaned)
+            fallback = compose_marketing_image(hero, "use_cases", cleaned)
         else:
             fallback = compose_marketing_image(hero, "headline_hero", cleaned)
     except Exception:  # noqa: BLE001
@@ -764,14 +790,16 @@ def _compose_feature_cards_html(
     details: list[tuple[bytes, str]],
     copy: MarketingCopy,
     category_id: str = "",
+    callout_parts: list[dict] | None = None,
 ) -> bytes:
-    """HTML/CSS 版 feature_cards；任何失败返回空 bytes 让调用方回退 PIL。"""
+    """HTML/CSS 版合并细节标注；浏览器失败回退 PIL。"""
     try:
         from .html_composer import render_feature_cards  # noqa: PLC0415
 
         return render_feature_cards(
             hero=hero,
             cards=details,
+            callout_parts=callout_parts or [],
             headline=str(copy.headline or ""),
             # 细节卡的画面很紧，再塞副文案就会压到照片面板上；信息交给 4 张卡本身。
             subline="",

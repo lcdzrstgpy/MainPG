@@ -167,7 +167,7 @@ export interface ProductProcessingOptions {
   processingScope: string[];
   /** 精选处理：AI 照片层 + 本地排版合成营销图（默认关） */
   marketingImages?: boolean;
-  /** 精选版式：单件 infographic_hero/infographic_details/headline_hero/feature_cards/callout_ring；套装 set_lineup/set_cards + 共用版式 */
+  /** 精选版式：单件 infographic_hero/infographic_details/headline_hero/feature_cards（细节标注）；套装 set_lineup/set_cards + 共用版式 */
   marketingTemplates?: string[];
   qualificationMode: 'standard' | 'strict';
   includeProductVideo: boolean;

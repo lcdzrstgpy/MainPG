@@ -33,11 +33,15 @@ def _jpeg(width: int = 200, color=(90, 90, 90)) -> bytes:
     return buffer.getvalue()
 
 
-def test_feature_cards_html_binds_data_and_escapes() -> None:
+def test_feature_cards_html_binds_callouts_to_crops_and_escapes() -> None:
     html = build_feature_cards_html(
         hero=_jpeg(),
         cards=[(_jpeg(), "Precision Cut"), (_jpeg(), "A & B <Grip>")],
         headline="4-IN-1\nMulti-Function",
+        callout_parts=[
+            {"label": "Precision Cut", "x": 300, "y": 300, "crop": [0.2, 0.2, 0.4, 0.4]},
+            {"label": "A & B <Grip>", "x": 700, "y": 600, "crop": [0.6, 0.5, 0.8, 0.7]},
+        ],
         subline="Cut, strip & crimp",
         size=800,
     )
@@ -48,15 +52,26 @@ def test_feature_cards_html_binds_data_and_escapes() -> None:
     assert "Cut, strip &amp; crimp" in html
     assert "repeat(2,1fr)" in html
     assert html.count('class="card"') == 2
+    assert html.count('class="callout-label') == 2
+    assert html.count('<text x=') == 2
+    assert html.count('class="card-num"') == 2
+    assert 'Precision Cut' in html and 'A &amp; B &lt;Grip&gt;' in html
     assert "data:image/jpeg;base64," in html
 
 
-def test_feature_cards_html_accepts_single_card_but_rejects_empty() -> None:
-    # 单细节不硬凑：1 张卡正常出图；0 张才拒（不足不编造）。
-    html = build_feature_cards_html(hero=_jpeg(), cards=[(_jpeg(), "Only")], headline="X")
+def test_feature_cards_requires_one_callout_per_real_crop() -> None:
+    # 不足不硬凑：真实细节裁片与准确点位必须一一对应。
+    with pytest.raises(ValueError):
+        build_feature_cards_html(hero=_jpeg(), cards=[(_jpeg(), "Only")], headline="X")
+    html = build_feature_cards_html(
+        hero=_jpeg(),
+        cards=[(_jpeg(), "Only")],
+        headline="X",
+        callout_parts=[{"label": "Only", "x": 400, "y": 350, "crop": [0.3, 0.25, 0.5, 0.45]}],
+    )
     assert html
     with pytest.raises(ValueError):
-        build_feature_cards_html(hero=_jpeg(), cards=[], headline="X")
+        build_feature_cards_html(hero=_jpeg(), cards=[], headline="X", callout_parts=[])
 
 
 def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,7 +83,14 @@ def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.Mo
     monkeypatch.setattr(html_composer, "render_feature_cards", boom)
 
     copy = MarketingCopy(headline="4-IN-1", subline="", bullets=["A", "B"])
-    blocks = {"hero": _jpeg(), "details": [(_jpeg(), "A"), (_jpeg(), "B")]}
+    blocks = {
+        "hero": _jpeg(),
+        "details": [(_jpeg(), "A"), (_jpeg(), "B")],
+        "callout_parts": [
+            {"label": "A", "x": 300, "y": 300, "crop": [0.2, 0.2, 0.4, 0.4]},
+            {"label": "B", "x": 700, "y": 600, "crop": [0.6, 0.5, 0.8, 0.7]},
+        ],
+    }
     notes: list[str] = []
 
     composed = compose(
@@ -76,7 +98,7 @@ def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.Mo
     )
 
     assert composed, "HTML 失败时必须回退 PIL，不能返回空图"
-    assert notes == ["feature_cards:pil"]
+    assert notes == ["feature_cards:callout-pil"]
     assert Image.open(BytesIO(composed)).size == (1600, 1600)
 
 
@@ -89,6 +111,10 @@ def test_feature_cards_render_in_real_browser() -> None:
             hero=_jpeg(),
             cards=[(_jpeg(), "Precision Cut"), (_jpeg(), "Comfort Grip")],
             headline="4-IN-1\nMulti-Function",
+            callout_parts=[
+                {"label": "Precision Cut", "x": 300, "y": 300, "crop": [0.2, 0.2, 0.4, 0.4]},
+                {"label": "Comfort Grip", "x": 700, "y": 600, "crop": [0.6, 0.5, 0.8, 0.7]},
+            ],
             subline="Cut, strip and crimp with one tool",
             size=400,
         )
