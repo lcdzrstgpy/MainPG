@@ -52,8 +52,12 @@ def test_feature_cards_html_binds_callouts_to_crops_and_escapes() -> None:
     assert "Cut, strip &amp; crimp" in html
     assert "repeat(2,1fr)" in html
     assert html.count('class="card"') == 2
-    assert html.count('class="callout-label') == 2
+    assert 'class="callout-label' not in html
     assert html.count('<text x=') == 2
+    marker_svg = html.split('<svg', 1)[1].split('</svg>', 1)[0]
+    assert '<path' not in marker_svg
+    assert 'top:22%;' in html and 'height:42%;' in html
+    assert 'object-fit:contain' in html
     assert html.count('class="card-num"') == 2
     assert 'Precision Cut' in html and 'A &amp; B &lt;Grip&gt;' in html
     assert "data:image/jpeg;base64," in html

@@ -332,7 +332,7 @@ _TEMPLATE = """<!doctype html>
         filter:blur(56px) saturate(1.12) brightness(1.04); }
   .veil { position:absolute; inset:0;
           background:linear-gradient(165deg, rgba(255,255,255,.80), rgba(255,255,255,.68)); }
-  .hero.card { top:3.5%; left:12%; width:70%; height:56%; border-radius:28px;
+  .hero.card { top:22%; left:12%; width:76%; height:42%; border-radius:28px;
                box-shadow:0 24px 56px rgba(38,30,20,.18); object-fit:contain; }
   .callout-lines { position:absolute; left:0; top:0; width:100%; height:100%;
                    pointer-events:none; z-index:3; }
@@ -380,7 +380,7 @@ _TEMPLATE = """<!doctype html>
           border-radius:24px; border:1px solid rgba(28,30,34,.06);
           background:#ffffff;
           box-shadow:0 14px 32px rgba(66,54,38,.10); }
-  .thumb { width:44%; flex:0 0 44%; object-fit:cover; display:block; }
+  .thumb { width:44%; flex:0 0 44%; object-fit:contain; display:block; background:#f4f2ee; padding:10px; }
   .card-copy { flex:1; display:flex; flex-direction:column; justify-content:center;
                padding:0 30px; }
   .card-copy h3 { font-size:34px; line-height:1.08; color:#1c1e22; letter-spacing:.2px;
@@ -424,27 +424,24 @@ _CARD_TEMPLATE = """
 
 
 def _feature_callout_svg(
-    parts: Sequence[dict], *, size: int, accent: str, accent_light: str
+    parts: Sequence[dict], *, size: int, accent: str, accent_light: str,
+    hero: bytes = b"",
 ) -> str:
+    """只在真实部位落编号点，不画跨图引线，避免线条交叉和错误指向。"""
     marks: list[str] = []
-    left, top, side = 0.12 * size, 0.045 * size, 0.70 * size
+    left, top, width, height = _contain_rect(hero, (0.12, 0.22, 0.76, 0.42))
     for index, part in enumerate(parts[:4]):
         try:
             x, y = float(part["x"]) / 1000.0, float(part["y"]) / 1000.0
         except (KeyError, TypeError, ValueError):
             continue
-        px, py = left + x * side, top + y * side
-        label_x = (0.045 if x < 0.5 else 0.955) * size
-        label_y = (0.15 + (index % 4) * 0.19) * size
-        bend_x = (px + label_x) / 2
-        radius = size * 0.021
+        px, py = (left + x * width) * size, (top + y * height) * size
+        radius = max(12, size * 0.018)
         marks.append(
-            f'<path d="M{px:.1f},{py:.1f} L{bend_x:.1f},{label_y:.1f} L{label_x:.1f},{label_y:.1f}" '
-            f'fill="none" stroke="{accent}" stroke-width="{max(1, size * .0026):.1f}"/>'
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{size * .008:.1f}" fill="{accent_light}"/>'
-            f'<circle cx="{label_x:.1f}" cy="{label_y:.1f}" r="{radius:.1f}" fill="{accent}"/>'
-            f'<text x="{label_x:.1f}" y="{label_y:.1f}" text-anchor="middle" '
-            f'dominant-baseline="central" font-size="{size * .024:.1f}" font-weight="800" '
+            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{radius:.1f}" '
+            f'fill="{accent}" stroke="#fff" stroke-width="{max(2, size * .004):.1f}"/>'
+            f'<text x="{px:.1f}" y="{py:.1f}" text-anchor="middle" '
+            f'dominant-baseline="central" font-size="{size * .022:.1f}" font-weight="800" '
             f'fill="#fff">{index + 1}</text>'
         )
     return (
@@ -555,8 +552,6 @@ def build_feature_cards_html(
     category_id: str = "",
 ) -> str:
     """拼出合并版细节标注 HTML：位置点、引线、小图和说明共享同一顺序。"""
-    from .infographic_composer import _callout_svg  # noqa: PLC0415
-
     items = [(content, label) for content, label in cards if content][:4]
     parts = list(callout_parts or [])[: len(items)]
     if not items or len(parts) != len(items):
@@ -571,13 +566,10 @@ def build_feature_cards_html(
     )
     page_color, _tone = _backdrop(hero)
     accent, accent_light = _palette(hero, page_color)
-    marker_svg = _feature_callout_svg(parts, size=size, accent=accent, accent_light=accent_light)
-    label_badges = "".join(
-        f'<div class="callout-label {"left" if float(part["x"]) < 500 else "right"}" '
-        f'style="top:{18 + index * 18}%"><span class="num">{index + 1}</span>'
-        f'{_escape(str(part.get("label") or "Detail"))}</div>'
-        for index, part in enumerate(parts)
+    marker_svg = _feature_callout_svg(
+        parts, size=size, accent=accent, accent_light=accent_light, hero=hero
     )
+    label_badges = ""
     subline_html = f'<p class="sub" data-max-height="140">{_escape(subline)}</p>' if str(subline or "").strip() else ""
     kicker_html = f'<div class="kicker">{_escape(kicker)}</div>' if str(kicker or "").strip() else ""
     head_font, body_font = font_pair(category_id)

@@ -116,8 +116,8 @@ def test_prompt_is_short_and_reference_driven() -> None:
     assert "reference images" in prompt
     assert "empty seamless backdrop" in prompt
     assert "HARD RULES" not in prompt
-    # 末尾终检（只有 5/6/7 三条）
-    assert prompt.rstrip().endswith("no over-sharpening.")
+    # 末尾保留产品类别约束；画面终检的硬规则已由 MEDIA_RULES / frame-fit 覆盖。
+    assert prompt.rstrip().endswith("Photorealistic.")
     assert "8% empty background" in prompt
 
 
@@ -144,10 +144,11 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
     for template in ("headline_hero", "infographic_details", "feature_cards"):
         prompt = build_prompt(template)
         assert "A person may wear or use the product" in prompt, template
-        assert "visible face" in prompt, template
+        assert "never show a visible face" in prompt, template
         assert "cover it with a mask" in prompt, template
-        # 合规：不得再出现任何种族限定
-        assert "Asian" not in prompt and "American adult" not in prompt, template
+        # 人物图保持不露脸；身份由人物使用图专用提示词进一步锁定。
+        assert "visible face" in prompt, template
+        assert "American adult" not in prompt, template
         assert "No people, no models" not in prompt, template
     # 白底主图与套装仍禁人物
     assert "No people, no models" in build_prompt("white_main")
@@ -758,14 +759,15 @@ def test_parse_callout_response() -> None:
     assert parse_callout_response("nope") == []
 
 
-def test_callout_prompt_uses_grid_anchors() -> None:
-    """坐标只允许落在 3×3 网格锚点上：比连续 0-1000 坐标稳定得多。"""
+def test_callout_prompt_requests_normalized_coordinates_and_crop_box() -> None:
+    """标注提示词使用连续 0-1000 坐标，并返回包住部位的归一化裁剪框。"""
     from wh_local.modules.product_processing.domain.marketing_gen import build_callout_messages
 
     messages = build_callout_messages("data:image/jpeg;base64,AAAA")
     text = messages[1]["content"][1]["text"]
-    assert "167" in text and "500" in text and "833" in text
-    assert "MUST each be one of" in text
+    assert "normalized crop box [x1,y1,x2,y2] from 0 to 1000" in text
+    assert '"bbox": [<x1>,<y1>,<x2>,<y2>]' in text
+    assert '"x": <0-1000>' in text and '"y": <0-1000>' in text
 
 
 def test_callout_refine_prompt_and_parse() -> None:
@@ -863,10 +865,11 @@ def test_qc_prompt_requires_product_print_but_rejects_added_text() -> None:
         ["data:image/jpeg;base64,AAAA"], "data:image/jpeg;base64,BBBB", "S1"
     )
     text = messages[1]["content"][-1]["text"]
-    assert "MUST be present" in text
+    assert "Ignore brand text, logos, engraved model numbers and printed markings" in text
+    assert "their absence, blur or altered spelling is NOT a failure" in text
+    assert "Added text that does not exist on the reference" in text
     assert "is a failure" in text
-    assert "Added text" in text
-    assert "hanging retail" in text.lower()
+    assert "Hanging retail attachments" in text
 
 
 def test_qc_tolerates_minor_deformation_of_flexible_parts() -> None:

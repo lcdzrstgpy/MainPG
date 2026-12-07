@@ -1887,7 +1887,8 @@ def test_person_usage_photo_uses_vision_scene_and_persists(monkeypatch) -> None:
     assert via_ai is True and len(persisted) == 1
     assert "a workshop bench" in captured[0]
     assert "cutting a steel wire rope" in captured[0]
-    assert "visible face" in captured[0]
+    assert "face must NOT be visible" in captured[0]
+    assert "Black American woman" in captured[0] or "White American woman" in captured[0]
     assert "Absolutely no added text" in captured[0]
 
 

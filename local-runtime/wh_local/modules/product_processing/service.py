@@ -4087,7 +4087,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> list[dict]:
         """第二段定位：裁出锚点附近区域放大，让视觉模型在局部返回精确坐标。
 
-        并发 4 路，单点失败/模型说看不见时保留第一段坐标；任何异常都不影响
+        并发最多 6 路，单点失败/模型说看不见时保留第一段坐标；任何异常都不影响
         已拿到的部件列表。
         """
         if not hero_bytes or not parts:
@@ -4142,7 +4142,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "precise": True,
             }
 
-        with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+        with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
             refined = list(pool.map(_refine, targets))
         output = refined + list(parts[len(targets):])
         changed = sum(
@@ -4379,6 +4379,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ai_notes: list[str] | None = None,
         set_count: int = 1,
         people_ok: bool = False,
+        issue_sink: list[str] | None = None,
     ) -> bool:
         """候选 hero 终检：对比参考图，商品变形/缺件直接淘汰。"""
 
@@ -4501,6 +4502,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes,
             set_count=set_count,
             people_ok=people_ok,
+            issue_sink=issue_sink,
         )
 
     def _marketing_qc_composed(
@@ -4956,7 +4958,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 停掉后细节卡整块消失、成品变空。恢复为主源；按部位生成只作兜底
         # （视觉没挑到净近景时才会触发）。
         detail_images: list[tuple[bytes, str]] = []
-        if any(plan_for(item).details for item in selected):
+        if any(
+            item != "feature_cards" and plan_for(item).details
+            for item in selected
+        ):
             detail_images = self._marketing_detail_images(
                 list(detail_reference_urls or []),
                 reference_bytes=reference_bytes,
@@ -5209,7 +5214,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         ),
                         people_ok=people_ok,
                     )
-                    return content, state["passed"]
+                    # 没配置视觉终检时，生成成功即视为可用，避免白底图等无需终检的
+                    # 阶段被误判失败并触发一张内容相同的额外生图。
+                    return content, (state["passed"] or not callable(verify))
 
                 content, passed = _attempt(tier, count)
                 # 标准档（Flash）实测会加件/改孔/换标：整组候选都没过终检时，
@@ -5227,6 +5234,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         upgraded, upgraded_passed = b"", False
                     if upgraded:
                         content = upgraded
+                        passed = upgraded_passed
                         if ai_notes is not None:
                             ai_notes.append(
                                 "marketing:pro-upgrade:"
@@ -5395,7 +5403,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         )
             return white_ai_hero or set_hero
 
-        # 版式 hero 预渲染（并行 4 路）：hero 是单商品最贵的一次生图，串行时
+        # 版式 hero 预渲染（并行最多 6 路）：hero 是单商品最贵的一次生图，串行时
         # 4 个版式要排队 4 次。这里先并行把 hero 出完，循环里直接复用；
         # 细节块、编号坐标、排版与 QC 仍按原顺序串行执行，避免竞态与顺序错乱。
         # 套装模式依赖 set_scene_hero / set_hero 的顺序产出，保持原串行路径。
@@ -5474,7 +5482,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
             try:
                 with ThreadPoolExecutor(
-                    max_workers=max(1, min(4, len(selected))),
+                    max_workers=max(1, min(6, len(selected))),
                     thread_name_prefix="marketing-hero",
                 ) as pool:
                     for hero_index, hero_bytes in pool.map(
@@ -5969,9 +5977,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 mode=mode,
             )
         )
-        if ai_notes is not None:
-            # 成本留痕：本商品实际打了多少张图（≈人民币），与配额上限对照。
-            ai_notes.append(f"marketing:{image_budget.note()}")
         return values, white_main_path
 
     def _marketing_extra_white_mains(
@@ -6465,7 +6470,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if label_key:
                 prepared_keys.add(label_key)
 
-        # 同风格重绘是网络等待：最多 3 张并行；裁切/OCR/颜色等本地闸门仍在
+        # 同风格重绘是网络等待：最多 4 张并行；裁切/OCR/颜色等本地闸门仍在
         # 上面的串行段完成，避免本地 CPU 推理互相抢核。
         styled_results: list[bytes] = []
         if prepared:
@@ -6490,7 +6495,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     allow_people=allow_people,
                 )
 
-            with ThreadPoolExecutor(max_workers=min(3, len(prepared))) as pool:
+            with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
                 styled_results = list(pool.map(_style_one, prepared))
 
         for (cropped, label_text, had_person, label_key), styled in zip(
@@ -7914,7 +7919,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             entry["reuse_reason"] = self._layout_reuse_reason(blueprint)
             return entry
 
-        workers = max(1, min(3, len(pairs)))
+        workers = max(1, min(6, len(pairs)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             images = list(pool.map(_one, enumerate(pairs)))
 
@@ -16118,6 +16123,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             ai_notes.append("detail_images:ai")
                         if person_paths:
                             ai_notes.append("detail_images:person-usage:ai")
+            from .domain.image_budget import peek_budget  # noqa: PLC0415
+
+            final_image_budget = peek_budget(task_id, int(draft["id"]))
+            if final_image_budget is not None:
+                ai_notes.append(f"marketing:{final_image_budget.note()}")
 
         image_manifest: list[dict[str, str]] = []
         image_roles = (
@@ -19744,11 +19754,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         - 专属 key 只覆盖 image 链路的 ``api_key``：base_url / model 继续走
           服务端下发的 image_plan（同一中转换 key，不换地址）。backup_image
           不动，主链路失败时仍按原凭据兜底。
-        - key 为空时直接复用 ``_media_processor``，行为与未配置时完全一致。
+        - key 为空时沿用服务端图片凭据；精选仍使用独立并发闸门，不影响其它图片链路。
         """
         key = str(marketing_image_api_key() or "").strip()
-        if not key:
-            return self._media_processor()
         if getattr(self, "_marketing_media_instance", None) is not None:
             return self._marketing_media_instance
         lock = self.__dict__.setdefault("_marketing_media_lock", threading.Lock())
@@ -19762,9 +19770,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 def _marketing_config() -> dict[str, Any]:
                     config = dict(self._media_config_provider() or {})
                     image_section = dict(config.get("image") or {})
-                    if image_section:
+                    if key and image_section:
                         image_section["api_key"] = key
                         config["image"] = image_section
+                    limits = dict(config.get("limits") or {})
+                    # 精选主图同一商品有最多 6 个独立版式并行预取；把专属图片处理器
+                    # 的请求闸门同步提到 8，避免线程池加宽后仍在默认 4 路处排队。
+                    # 普通媒体处理器（轮播/POD/组合套装）的限流不受影响。
+                    limits["image_workers"] = max(
+                        8, int(limits.get("image_workers") or 4)
+                    )
+                    config["limits"] = limits
                     return config
 
                 self._marketing_media_instance = processor_cls(config_provider=_marketing_config)
