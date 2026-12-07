@@ -401,12 +401,13 @@ def build_person_usage_prompt(
     usage_scene: Mapping[str, Any] | None,
     *,
     fallback_scene: str = "",
+    ethnicity: str = "black",
 ) -> str:
-    """人物使用图生图提示词：局部人物真实使用/佩戴 + 不露脸 + 零附加文字。
+    """人物使用图生图提示词：不露脸 + 美国黑人/白人肤色 + 零附加文字。
 
-    与普通详情图的区别是「必须有人物正在使用」：场景优先用视觉识别出的
-    ``usage_scene``（place / action / on_person），缺失时退回通用或描述场景。
-    详情图第二张使用，仍然遵守全局「可出人、不露脸」口径。
+    与普通详情图的区别是「必须有人物正在使用」。「不露脸」口径不变：脸被
+    遮住时只能靠露出的皮肤、颈部和发色表达人种，所以提示词必须明确写
+    Black/White American 肤色，并禁止照抄参考图里的亚洲模特。
     """
     scene = usage_scene if isinstance(usage_scene, Mapping) else {}
     place = str(scene.get("place") or "").strip()[:200]
@@ -426,17 +427,34 @@ def build_person_usage_prompt(
             if fallback
             else "Scene: the product's natural everyday setting where it is really used."
         )
+    choice = str(ethnicity or "black").strip().lower()
+    if choice == "white":
+        person = (
+            "a White American woman in her late twenties, fair to light skin, "
+            "light brown hair, US-market casual styling"
+        )
+    elif choice == "black":
+        person = (
+            "a Black American woman in her late twenties, deep brown skin, "
+            "natural coily or braided hair, US-market casual styling"
+        )
+    else:
+        person = "a white or Black American adult"
     return (
         "Square photorealistic lifestyle product photo of the exact product in the "
         "reference images actually being used by a person in the US market. "
         f"{' '.join(chunks)} "
-        "The person must be a white or Black American adult; never reuse a person or "
-        "model from the reference photos. "
-        "A partial adult person (hands, torso, back or head turned away) is clearly "
-        "wearing, holding or operating the product; the product must stay complete, "
-        "sharp, unobstructed and the clear focal point. Never show a visible face: "
-        "frame below the chin or fully cover the face with a mask, sunglasses, a "
-        "scarf or a hat brim; no full body. "
+        f"The person is {person}. "
+        "The face must NOT be visible: frame below the chin, turn the head away, or "
+        "fully cover the face with a mask, sunglasses, a scarf or the hat brim; no full body. "
+        "The visible skin tone, neck and hair must clearly match a Black or White American "
+        "adult, never Asian, not the model from the reference photos. "
+        "The person is NOT the model, face, hair, skin tone or body from the reference "
+        "photos; use the reference photos only for the product's shape, colour, "
+        "material and how it is worn. Do not copy the reference person. "
+        "A person (hands, arms, head and shoulders, or upper body) is clearly wearing, "
+        "holding or operating the product; the product must stay complete, sharp, "
+        "unobstructed and the clear focal point. "
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings as the reference images. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "

@@ -1543,7 +1543,7 @@ def test_detail_photo_prompt_and_scene_contract() -> None:
 
 
 def test_person_usage_prompt_contract_and_budget_cap() -> None:
-    """人物使用图:强制人物真实使用 + 不露脸 + 零附加文字;预算 0.015×20。"""
+    """人物使用图:强制真实使用 + 允许露脸 + 美国黑人/白人 + 零附加文字。"""
     from wh_local.modules.product_processing.domain.detail_specs import (
         build_person_usage_prompt,
     )
@@ -1565,15 +1565,37 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     assert "a workshop bench" in prompt
     assert "cutting a steel wire rope" in prompt
     assert "being used by a person" in prompt
-    assert "visible face" in prompt
+    assert "must NOT be visible" in prompt
     assert "Absolutely no added text" in prompt
-    # 美国市场口径：人物必须是美国白人/黑人，不能沿用原图模特。
-    assert "white or Black American adult" in prompt
+    # 美国市场口径：不露脸不变，但露出的皮肤/发色必须是美国黑人/白人，不能照抄参考图模特。
+    assert "Black American woman" in prompt
     assert "US market" in prompt
-    assert "never reuse a person or model from the reference photos" in prompt
+    assert "NOT the model" in prompt
+    assert "not copy the reference person" in prompt
+    assert "skin tone" in prompt
     # 没有 usage_scene 时也要有可画的通用使用场景，不能退化成纯商品图。
     fallback = build_person_usage_prompt({})
     assert "being used by a person" in fallback
+
+
+def test_person_usage_ethnicity_and_no_face_policy() -> None:
+    """人物图黑白交替；不露脸口径不变，靠皮肤/发色表达人种，质检仍禁露脸。"""
+    from wh_local.modules.product_processing.domain.detail_specs import (
+        build_detail_photo_qc_messages,
+        build_person_usage_prompt,
+    )
+
+    black = build_person_usage_prompt({}, ethnicity="black")
+    white = build_person_usage_prompt({}, ethnicity="white")
+    assert "Black American woman" in black and "White American woman" in white
+    assert "deep brown skin" in black and "fair to light skin" in white
+    assert "must NOT be visible" in black and "must NOT be visible" in white
+    assert "never Asian" in black and "never Asian" in white
+
+    qc = build_detail_photo_qc_messages(
+        "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
+    )[1]["content"][-1]["text"]
+    assert "no visible face" in qc
 
 
 def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:

@@ -18376,11 +18376,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         note_prefix: str = "detail_images",
         count_budget: bool = False,
         product_draft_id: int | None = None,
+        prompt_suffix: str = "",
     ) -> list[Any]:
         """按已构造提示词生成详情类图片：质检失败保留候选，可选共享生图配额。
 
         普通详情图与人物使用图共用这一份流程：用户模板/批次提词/内容参考库/
         主体分析都必须进提示词（集成点数量由 AST 契约测试钉住）。
+        ``prompt_suffix``：在所有公共追加段之后追加的最终锁定句（最高优先级）。
         """
         from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
 
@@ -18392,6 +18394,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         reference = select_image_reference(raw or {}, title=title, category=category)
         prompt = append_content_reference(prompt, reference, kind="image")
         prompt = append_subject_analysis(prompt, vision_identity)
+        suffix = str(prompt_suffix or "").strip()
+        if suffix:
+            # 放在所有公共追加段之后：append_subject_analysis 末尾仍写着
+            # 「never a visible face」，人物图必须由最终身份锁覆盖它。
+            prompt = f"{prompt.rstrip()}\n\n{suffix}"
         self._note_content_reference(ai_notes, "image_reference", reference.reference_id)
         refs = [ref for ref, _data in sources[:2]]
         processor = self._media_processor()
@@ -18487,8 +18494,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> tuple[list[str], bool]:
         """生成详情图第二张：人物真实使用/佩戴（仅单件精选调用）。
 
-        场景优先取视觉识别出的 usage_scene；沿用「可出人、不露脸」口径，
-        质检策略与普通详情图一致（两次不过保留候选并打 qc_failed）。
+        场景优先取视觉识别出的 usage_scene；沿用「不露脸」口径，靠露出的
+        皮肤、颈部和发色表达人种。人物限定为美国黑人/白人（按商品交替），
+        并在提示词末尾用身份锁覆盖公共提示，避免模型照抄参考图里的亚洲模特。
         """
         from .domain.detail_specs import build_person_usage_prompt  # noqa: PLC0415
 
@@ -18497,13 +18505,51 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append("detail_images:person-usage:no-sources")
             return [], False
+        # 人物图优先用「没有模特」的商品图做参考：参考图里本来就有亚洲模特时，
+        # 模型会直接照抄她的脸/发型/肤色，光靠文字约束很难压住。只有全部来源
+        # 都带人时才退回原列表。
+        def _skin_ratio(item: tuple[str, bytes | None]) -> float:
+            try:
+                return self._marketing_crop_skin_ratio(item[1] or b"")
+            except Exception:  # noqa: BLE001 - 估不出来按带人处理
+                return 1.0
+
+        clean_sources = [item for item in sources if _skin_ratio(item) < _DETAIL_SKIN_CLEAN_MAX]
+        if clean_sources:
+            sources = clean_sources[:2]
+            if ai_notes is not None:
+                ai_notes.append("detail_images:person-usage:reference:product-only")
+        elif ai_notes is not None:
+            ai_notes.append("detail_images:person-usage:reference:has-person")
         usage_scene: dict[str, Any] = {}
         if isinstance(vision_identity, Mapping):
             candidate = vision_identity.get("usage_scene")
             if isinstance(candidate, Mapping):
                 usage_scene = dict(candidate)
+        # 同一商品固定一种人种，跨商品黑白交替：用户要美国市场白人/黑人，
+        # 不能让模型继续照抄参考图里的亚洲模特。
+        ethnicity = "black" if int(draft_id or 0) % 2 == 0 else "white"
+        person_label = (
+            "a Black American woman in her late twenties, deep brown skin, "
+            "natural coily or braided hair"
+            if ethnicity == "black"
+            else "a White American woman in her late twenties, fair to light skin, "
+            "light brown hair"
+        )
+        identity_lock = (
+            "PERSON IDENTITY LOCK — highest priority, overrides every earlier people "
+            "or face rule in this prompt:\n"
+            f"- The person is {person_label}.\n"
+            "- The face must NOT be visible: frame below the chin, turn the head away, or "
+            "fully cover the face with a mask, sunglasses, a scarf or the hat brim; no full body.\n"
+            "- The visible skin tone, neck and hair must clearly look Black or White American, "
+            "never Asian; do not copy the model, face, hair or skin tone from the reference photos.\n"
+            "- Use the reference photos only for the product; the product stays 100% identical."
+        )
+        if ai_notes is not None:
+            ai_notes.append(f"detail_images:person-usage:ethnicity:{ethnicity}")
         media = self._detail_media_from_prompt(
-            build_person_usage_prompt(usage_scene),
+            build_person_usage_prompt(usage_scene, ethnicity=ethnicity),
             sources,
             title=title,
             category=category,
@@ -18516,6 +18562,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             note_prefix="detail_images:person-usage",
             count_budget=count_budget,
             product_draft_id=product_draft_id,
+            prompt_suffix=identity_lock,
         )
         if not media:
             return [], False
