@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import re
 
 import pytest
 from PIL import Image
@@ -27,17 +28,21 @@ from wh_local.modules.product_processing.domain.marketing_pipeline import (
 )
 
 
-def _jpeg(width: int = 200, color=(90, 90, 90)) -> bytes:
+def _jpeg(width: int = 200, color=(90, 90, 90), *, height: int | None = None) -> bytes:
     buffer = BytesIO()
-    Image.new("RGB", (width, width), color).save(buffer, format="JPEG")
+    Image.new("RGB", (width, height or width), color).save(buffer, format="JPEG")
     return buffer.getvalue()
 
 
-def test_feature_cards_html_binds_data_and_escapes() -> None:
+def test_feature_cards_html_binds_callouts_to_crops_and_escapes() -> None:
     html = build_feature_cards_html(
         hero=_jpeg(),
         cards=[(_jpeg(), "Precision Cut"), (_jpeg(), "A & B <Grip>")],
         headline="4-IN-1\nMulti-Function",
+        callout_parts=[
+            {"label": "Precision Cut", "x": 300, "y": 300, "crop": [0.2, 0.2, 0.4, 0.4]},
+            {"label": "A & B <Grip>", "x": 700, "y": 600, "crop": [0.6, 0.5, 0.8, 0.7]},
+        ],
         subline="Cut, strip & crimp",
         size=800,
     )
@@ -46,20 +51,58 @@ def test_feature_cards_html_binds_data_and_escapes() -> None:
     assert "4-IN-1<br><span>Multi-Function</span>" in html
     assert "A &amp; B &lt;Grip&gt;" in html
     assert "Cut, strip &amp; crimp" in html
-    assert "repeat(2,1fr)" in html
-    assert html.count('class="card"') == 2
+    assert 'class="stage side-rail"' in html
+    assert html.count('class="card detail-card"') == 2
+    assert 'class="callout-label' not in html
+    assert html.count('<text x=') == 2
+    marker_svg = html.split('<svg', 1)[1].split('</svg>', 1)[0]
+    assert '<path' not in marker_svg
+    assert 'object-fit:cover' in html
+    assert html.count('class="card-num"') == 2
+    assert 'Precision Cut' in html and 'A &amp; B &lt;Grip&gt;' in html
     assert "data:image/jpeg;base64," in html
 
 
-def test_feature_cards_html_accepts_single_card_but_rejects_empty() -> None:
-    # 单细节不硬凑：1 张卡正常出图；0 张才拒（不足不编造）。
-    html = build_feature_cards_html(hero=_jpeg(), cards=[(_jpeg(), "Only")], headline="X")
+def test_feature_card_numbers_are_positioned_within_each_card() -> None:
+    """绝对定位的编号必须由各自细节卡定位，不能全部叠在舞台左上角。"""
+    html = build_feature_cards_html(
+        hero=_jpeg(),
+        cards=[(_jpeg(), f"Detail {index}") for index in range(4)],
+        headline="Product Details",
+        callout_parts=[
+            {"label": f"Detail {index}", "x": 200 + index * 150, "y": 500}
+            for index in range(4)
+        ],
+    )
+
+    assert '.hero, .detail-card { position:absolute;' in html
+    assert '.card-num { position:absolute;' in html
+    cards = re.findall(
+        r'<div class="card detail-card" style="left:(\d+)px;top:(\d+)px;[^\"]+">'
+        r'<img[^>]+><span class="card-num">(\d+)</span>', html,
+    )
+    assert [number for _, _, number in cards] == ["1", "2", "3", "4"]
+    assert len({x for x, _, _ in cards}) == 4
+    assert len({y for _, y, _ in cards}) == 1
+
+
+def test_feature_cards_requires_one_callout_per_real_crop() -> None:
+    # 不足不硬凑：真实细节裁片与准确点位必须一一对应。
+    with pytest.raises(ValueError):
+        build_feature_cards_html(hero=_jpeg(), cards=[(_jpeg(), "Only")], headline="X")
+    html = build_feature_cards_html(
+        hero=_jpeg(),
+        cards=[(_jpeg(), "Only")],
+        headline="X",
+        callout_parts=[{"label": "Only", "x": 400, "y": 350, "crop": [0.3, 0.25, 0.5, 0.45]}],
+    )
     assert html
     with pytest.raises(ValueError):
-        build_feature_cards_html(hero=_jpeg(), cards=[], headline="X")
+        build_feature_cards_html(hero=_jpeg(), cards=[], headline="X", callout_parts=[])
 
 
-def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("hero", [_jpeg(400, height=200), _jpeg(200, height=400)], ids=["bottom-row", "side-rail"])
+def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.MonkeyPatch, hero: bytes) -> None:
     import wh_local.modules.product_processing.domain.html_composer as html_composer
 
     def boom(**_kwargs):
@@ -68,7 +111,14 @@ def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.Mo
     monkeypatch.setattr(html_composer, "render_feature_cards", boom)
 
     copy = MarketingCopy(headline="4-IN-1", subline="", bullets=["A", "B"])
-    blocks = {"hero": _jpeg(), "details": [(_jpeg(), "A"), (_jpeg(), "B")]}
+    blocks = {
+        "hero": hero,
+        "details": [(_jpeg(), "A"), (_jpeg(), "B")],
+        "callout_parts": [
+            {"label": "A", "x": 300, "y": 300, "crop": [0.2, 0.2, 0.4, 0.4]},
+            {"label": "B", "x": 700, "y": 600, "crop": [0.6, 0.5, 0.8, 0.7]},
+        ],
+    }
     notes: list[str] = []
 
     composed = compose(
@@ -76,19 +126,26 @@ def test_compose_falls_back_to_pil_when_html_engine_fails(monkeypatch: pytest.Mo
     )
 
     assert composed, "HTML 失败时必须回退 PIL，不能返回空图"
-    assert notes == ["feature_cards:pil"]
+    assert notes == ["feature_cards:callout-pil"]
     assert Image.open(BytesIO(composed)).size == (1600, 1600)
 
 
-def test_feature_cards_render_in_real_browser() -> None:
+@pytest.mark.parametrize("hero", [_jpeg(400, height=200), _jpeg(200, height=400)], ids=["bottom-row", "side-rail"])
+def test_feature_cards_render_in_real_browser(hero: bytes) -> None:
     """真实渲染（400×400 提速）。没有可用浏览器时跳过，不把测试环境问题当失败。"""
     from wh_local.modules.product_processing.domain import html_composer
+    from wh_local.modules.product_processing.domain.premium_composer import feature_cards_layout
 
+    parts = [
+        {"label": "Precision Cut", "x": 300, "y": 300},
+        {"label": "Comfort Grip", "x": 700, "y": 600},
+    ]
     try:
         content = html_composer.render_feature_cards(
-            hero=_jpeg(),
-            cards=[(_jpeg(), "Precision Cut"), (_jpeg(), "Comfort Grip")],
+            hero=hero,
+            cards=[(_jpeg(color=(42, 92, 170)), "Precision Cut"), (_jpeg(color=(47, 136, 75)), "Comfort Grip")],
             headline="4-IN-1\nMulti-Function",
+            callout_parts=parts,
             subline="Cut, strip and crimp with one tool",
             size=400,
         )
@@ -98,12 +155,34 @@ def test_feature_cards_render_in_real_browser() -> None:
         shutdown_renderer()
 
     assert content.startswith(b"\xff\xd8"), "默认输出 JPEG，与预览图 image/jpeg 契约一致"
+    with Image.open(BytesIO(hero)) as source:
+        layout = feature_cards_layout(source, parts, 400, title_lines=2, subline=True)
     with Image.open(BytesIO(content)) as image:
         assert image.size == (400, 400)
         assert image.format == "JPEG"
+        for _, x, y in layout.markers:
+            r, g, b = image.getpixel((round(x) - 4, round(y)))
+            assert r > g + 40 and r > b + 40
+        for (x, y, width, _), channel in zip(layout.tiles, (2, 1), strict=True):
+            pixel = image.getpixel((x + width // 2, y + 40))
+            assert pixel[channel] == max(pixel)
 
 
 # ── 照片+文案家族 ────────────────────────────────────────────────
+
+
+def test_headline_hero_is_a_large_complete_product_photo_with_one_title() -> None:
+    from wh_local.modules.product_processing.domain.html_composer import build_marketing_html
+
+    html = build_marketing_html(
+        template="headline_hero", hero=_jpeg(), headline="Full Product View",
+        subline="Ignored in this layout", bullets=["No cards"], size=800,
+    )
+    assert 'class="stage headline"' in html
+    assert 'class="hero"' in html and "object-fit:contain" in html
+    assert 'class="chips"' not in html and 'class="case' not in html
+    assert "Full Product View" in html
+    assert "Ignored in this layout" not in html
 
 
 def test_marketing_html_covers_all_photo_layouts() -> None:
@@ -204,6 +283,116 @@ def test_skeleton_s2_uses_numbered_benefits_and_keeps_product_complete() -> None
     assert "object-fit:contain" in html and "filter:blur(30px)" in html
     # 列表撑满整栏（不留底部空白）
     assert "flex:1;min-height:0" in html
+
+
+def test_skeleton_s2_headline_hero_keeps_rail_numbers_without_fake_photo_markers() -> None:
+    """headline_hero S2 保留右栏编号，不按 bbox 为无坐标卖点伪造图上点。"""
+    html = build_skeleton_html(
+        template="headline_hero",
+        skeleton="S2",
+        hero=_jpeg(),
+        headline="Cozy Up This Winter",
+        bullets=["Warm Ear Coverage"],
+        benefits=[
+            ("Warm Ear Coverage", "Full coverage against cold wind"),
+            ("Slim Face Shape", "Relaxed silhouette"),
+            ("Versatile Styling", "Pairs with everyday outfits"),
+        ],
+        size=800,
+        category_id="apparel_accessories",
+    )
+
+    assert html.count(">1</span>") == 1
+    assert html.count(">2</span>") == 1
+    assert html.count(">3</span>") == 1
+    assert "translate(-50%,-50%)" not in html
+
+
+@pytest.mark.parametrize("mode", ["side-rail", "bottom-row"])
+def test_feature_cards_maps_markers_to_displayed_subject_after_trimming(mode: str) -> None:
+    from PIL import ImageDraw
+
+    subject = Image.new("RGB", (400, 400), "white")
+    box = (86, 40, 174, 360) if mode == "side-rail" else (40, 86, 360, 174)
+    ImageDraw.Draw(subject).rectangle(box, fill=(70, 70, 70))
+    buffer = BytesIO()
+    subject.save(buffer, format="JPEG")
+    points = [{"x": 320, "y": 300}, {"x": 350, "y": 390}]
+    html = build_feature_cards_html(
+        hero=buffer.getvalue(), cards=[(_jpeg(), "First"), (_jpeg(), "Second")],
+        headline="Precise Detail", callout_parts=points, size=800,
+    )
+
+    assert f'class="stage {mode}"' in html
+    hero = re.search(r'<div class="hero" style="left:([\d.]+)px;top:([\d.]+)px;[^\"]+">'
+                     r'<img[^>]+style="left:([-\d.]+)px;top:([-\d.]+)px;width:([\d.]+)px;height:([\d.]+)px"', html)
+    assert hero
+    left, top, dx, dy, width, height = map(float, hero.groups())
+    assert dx < 0 and dy < 0
+    markers = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)"', html)
+    assert len(markers) == len(points)
+    for (x, y), point in zip(markers, points, strict=True):
+        assert float(x) == pytest.approx(left + dx + width * point["x"] / 1000, abs=.1)
+        assert float(y) == pytest.approx(top + dy + height * point["y"] / 1000, abs=.1)
+    cards = re.findall(r'class="card detail-card" style="left:(\d+)px;top:(\d+)px;', html)
+    shared_axis = 0 if mode == "side-rail" else 1
+    assert len({card[shared_axis] for card in cards}) == 1
+
+
+@pytest.mark.parametrize("theme", ["auto", "bright", "dark"])
+@pytest.mark.parametrize("with_content", [False, True])
+def test_headline_s4_defaults_to_contain_in_all_themes(theme, with_content) -> None:
+    html = build_skeleton_html(
+        template="headline_hero", skeleton="S4", hero=_jpeg(), headline="Full Product",
+        style_template=theme,
+        benefits=[("Full View", "Keep both ends visible")] if with_content else [],
+        size=800,
+    )
+    foreground = [tag for tag in re.findall(r"<img\b[^>]+>", html) if "filter:" not in tag]
+    assert foreground
+    assert all("object-fit:contain" in tag for tag in foreground)
+
+
+def test_headline_s4_preserves_bright_photo_window() -> None:
+    html = build_skeleton_html(
+        template="headline_hero", skeleton="S4", hero=_jpeg(), headline="Full Product",
+        style_template="bright", benefits=[("Full View", "Keep both ends visible")],
+    )
+    assert "left:7%;top:4%;width:86%;height:62%" in html
+    assert "object-fit:contain" in html
+
+
+@pytest.mark.parametrize("theme", ["bright", "dark"])
+def test_other_s4_templates_keep_existing_cover_default(theme) -> None:
+    html = build_skeleton_html(
+        template="icon_grid", skeleton="S4", hero=_jpeg(), headline="Features",
+        bullets=["Grip"], style_template=theme,
+    )
+    foreground = [tag for tag in re.findall(r"<img\b[^>]+>", html) if "filter:" not in tag]
+    assert foreground
+    assert all("object-fit:cover" in tag for tag in foreground)
+
+
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+def test_headline_s4_pil_fallback_keeps_contain(monkeypatch, failure) -> None:
+    from wh_local.modules.product_processing.domain import html_composer, marketing_pipeline
+
+    def render(**kwargs):
+        assert kwargs["contain"] is True
+        if failure == "exception":
+            raise RuntimeError("browser missing")
+        return b""
+
+    def fallback(*args, **kwargs):
+        assert kwargs["contain"] is True
+        return b"complete-product"
+
+    monkeypatch.setattr(html_composer, "render_skeleton", render)
+    monkeypatch.setattr(marketing_pipeline, "compose_band_skeleton", fallback)
+    assert compose(
+        plan=plan_for("headline_hero"), copy=MarketingCopy(headline="Full Product"),
+        blocks={"hero": _jpeg()}, skeleton="S4",
+    ) == b"complete-product"
 
 
 def test_icons_follow_label_semantics() -> None:

@@ -790,6 +790,190 @@ def test_batch_image_prompt_injected_into_detail_chain(monkeypatch) -> None:
 
     assert GUIDELINE in processor.prompt
     assert MARKER in processor.prompt
+    assert "A mug on a kitchen counter." in processor.prompt
+    assert "REQUIRED REAL USE" not in processor.prompt
+
+
+@pytest.mark.parametrize(
+    ("title", "visible_evidence"),
+    [
+        ("遮阳棒球帽", "brim visibly casting shade"),
+        ("Utility Scissors", "material appropriate to the exact model"),
+        ("裁缝剪", "cutting a piece of fabric"),
+        ("Scissors for Fabric", "cutting a piece of fabric"),
+        ("Garden Shears", "cutting a plant stem"),
+        ("Hair Scissors", "cutting a small section of hair"),
+        ("Kitchen Shears", "cutting food"),
+        ("成人雨衣", "water beading or running off"),
+        ("Brown PU Leather Large Vintage Tote Shoulder Bag", "the shoulder strap actually carrying the bag"),
+        ("通勤单肩包", "Either A or B alone is sufficient"),
+        ("Lace Front Wig", "face fully outside"),
+        ("Insulated Travel Mug", "liquid path"),
+        ("抽屉收纳盒", "actual compartments"),
+        ("Microfiber Mop", "cleaned strip"),
+        ("阅读灯", "illuminating a page"),
+        ("USB-C Charging Cable", "visibly plugged"),
+        ("Rolling Pin", "flattening dough"),
+        ("Shoe Rack", "supported on the rack's actual tiers"),
+        ("Bottle Cap", "one everyday use supported"),
+        ("Knit Cap", "one everyday use supported"),
+        ("Brimless Sun Cap", "one everyday use supported"),
+        ("Wig Stand", "one everyday use supported"),
+    ],
+)
+def test_scene_action_is_shared_by_render_ranking_and_qc(title, visible_evidence):
+    from wh_local.modules.product_processing.domain import marketing_gen as gen
+
+    action = gen.marketing_usage_action("infographic_details", title)
+    assert visible_evidence in action
+    assert action in gen.append_usage_action("Photo prompt", action)
+    messages = []
+    index = gen.pick_best(
+        [b"static", b"in use"], usage_action=action,
+        complete=lambda value: messages.append(value) or '{"best": 1}',
+    )
+    assert index == 1
+    assert action in messages[0][-1]["content"][-1]["text"]
+    for value in (
+        gen.verify_candidate_messages(["ref"], "candidate", "S1", usage_action=action),
+        gen.verify_composed_messages(["ref"], "composed", "S1", usage_action=action),
+    ):
+        rule = value[-1]["content"][-1]["text"]
+        assert action in rule
+        if "shoulder strap actually carrying" in action:
+            assert "a natural stationary pose counts" in rule
+            assert "visibly worn as designed" in rule
+        assert "required use action not visible" in rule
+    assert not gen.marketing_usage_action("headline_hero", title)
+    assert not gen.marketing_usage_action("infographic_details", title, set_mode=True)
+
+
+def test_scene_qc_rejects_missing_action_and_invalid_verdict(monkeypatch):
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain.marketing_gen import product_usage_action
+
+    svc = object.__new__(ProductProcessingService)
+    responses = iter([
+        '{"pass":false,"issues":["required use action not visible"]}',
+        '{"issues":[]}',
+    ])
+    monkeypatch.setattr(
+        doubao_ark, "DoubaoArkClient",
+        lambda **_: SimpleNamespace(complete=lambda *_args, **_kw: next(responses)),
+    )
+    action = product_usage_action("Raincoat")
+    notes = []
+    assert not svc._marketing_verify_candidate(b"dry raincoat", ["ref"], "S1", notes, usage_action=action)
+    assert not svc._marketing_verify_candidate(b"raincoat", ["ref"], "S1", notes, usage_action=action)
+    assert notes == [
+        "marketing:qc:hero-failed:required use action not visible",
+        "marketing:qc:hero-failed:invalid quality check response",
+    ]
+
+
+def test_person_usage_generation_and_qc_require_visible_cut(monkeypatch):
+    svc = object.__new__(ProductProcessingService)
+    svc.repository = _PromptRepository()
+    processor = _DetailProcessor()
+    checked = []
+    monkeypatch.setattr(svc, "_media_processor", lambda: processor)
+    monkeypatch.setattr(svc, "_raise_if_task_stopped", lambda *_: None)
+    monkeypatch.setattr(svc, "_detail_photo_sources", lambda *_: [("ref", b"reference")])
+    monkeypatch.setattr(svc, "_marketing_crop_skin_ratio", lambda *_: 0.0)
+    monkeypatch.setattr(service_module, "detect_chinese_text", lambda *_: False)
+    monkeypatch.setattr(service_module, "append_subject_analysis", lambda prompt, *_: prompt)
+    monkeypatch.setattr(
+        service_module, "DoubaoArkClient",
+        lambda **_: SimpleNamespace(complete=lambda messages, **_: checked.append(messages) or '{"pass":true}'),
+    )
+    monkeypatch.setattr(
+        svc, "_persist_media_for_preview",
+        lambda *_: ["preview://person-usage"],
+    )
+    paths, via_ai = svc._generate_person_usage_photo(
+        1, 2, ["ref"], title="Scissors", category="Office",
+        vision_identity={"sellable_subject": "Dressmaking Shears", "usage_scene": {"action": "holding closed scissors"}},
+    )
+    assert paths == ["preview://person-usage"] and via_ai
+    assert processor.prompt.index("REQUIRED REAL USE") > processor.prompt.index("holding closed scissors")
+    assert "cutting a piece of fabric" in processor.prompt
+    assert len(checked) == 1
+    assert "cutting a piece of fabric" in checked[0][-1]["content"][-1]["text"]
+
+
+@pytest.mark.parametrize("templates", [["infographic_details"], ["infographic_details", "headline_hero"]])
+def test_marketing_action_reaches_normal_and_topup_render(templates, monkeypatch):
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain import image_budget, marketing_pipeline
+    from wh_local.modules.product_processing.domain.premium_composer import MarketingCopy
+
+    svc = object.__new__(ProductProcessingService)
+    svc.repository = SimpleNamespace(list_source_images=lambda **_: [])
+    budget = image_budget.ImageBudget(total=18)
+    prompts, judged, qc = [], [], []
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_: budget)
+
+    def judge(messages, **_):
+        judged.append(messages[-1]["content"][-1]["text"])
+        return '{"scores":[0, 1], "best":1}'
+
+    def render(_processor, prompt, _refs, _notes, state, **_):
+        assert state["image_budget"].try_reserve()
+        prompts.append(prompt)
+        return SimpleNamespace(content=b"hero")
+
+    def composed_qc(_image, _refs, template, _layout, _notes, **kwargs):
+        qc.append((template, kwargs["usage_action"]))
+        return True, []
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_: SimpleNamespace(complete=judge))
+    monkeypatch.setattr(marketing_pipeline, "compose", lambda **_: b"composed")
+    monkeypatch.setattr(service_module, "_marketing_lift_hero", lambda content: content)
+    overrides = {
+        "_raise_if_task_stopped": lambda *_: None,
+        "_marketing_media_processor": lambda: object(),
+        "_marketing_render": render,
+        "_marketing_pick_references": lambda values, **_: values,
+        "_marketing_reference_bytes": lambda *_: b"reference",
+        "_marketing_category_id": lambda **_: "general",
+        "_ensure_marketing_layout_plan": lambda *_, **__: {},
+        "_marketing_copy_set": lambda _title, _category, keys, **_: {
+            key: MarketingCopy(headline="Example") for key in keys
+        },
+        "_marketing_judge_reference_urls": lambda *_: ["reference"],
+        "_marketing_white_main_from_bytes": lambda *_: b"white",
+        "_marketing_reference_score": lambda *_: 1.0,
+        "_marketing_extra_white_mains": lambda **_: [],
+        "_marketing_candidate_is_clean": lambda *_, **kw: qc.append(("candidate", kw["usage_action"])) or True,
+        "_marketing_qc_composed": composed_qc,
+        "_marketing_hero_margins_ok": lambda *_: True,
+        "_marketing_has_chinese": lambda *_: False,
+        "_persist_media_for_preview": lambda media, *_: [f"preview://{media[0].stage}/{len(qc)}"],
+    }
+    for name, value in overrides.items():
+        monkeypatch.setattr(svc, name, value)
+
+    context = {}
+    values, _ = svc._generate_marketing_images(
+        1, 2, title="裁缝剪", category="Office", reference_urls=["reference"],
+        workspace_id="local", templates=templates, candidate_context_out=context,
+    )
+    assert len(values) == len(templates)
+    action = context["candidates"]["infographic_details"]["usage_action"]
+    assert "cutting a piece of fabric" in action
+    assert any(action in prompt for prompt in prompts)
+    assert ("candidate", action) in qc and ("infographic_details", action) in qc
+    if "headline_hero" in templates:
+        assert ("headline_hero", "") in qc
+    before = budget.used
+    prompts.clear()
+    judged.clear()
+    qc.clear()
+    assert svc._marketing_candidate_attempt(context, "infographic_details")
+    assert len(prompts) == 1 and action in prompts[0]
+    assert len(judged) == 1 and action in judged[0]
+    assert qc == [("candidate", action), ("infographic_details", action)]
+    assert budget.used == before + 1
 
 
 def test_premium_panel_roles_follow_selected_preset() -> None:

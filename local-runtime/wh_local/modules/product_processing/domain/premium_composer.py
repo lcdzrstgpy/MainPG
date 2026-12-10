@@ -15,8 +15,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from io import BytesIO
+from typing import Sequence
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 
 CANVAS_SIZE = 1600
@@ -112,6 +113,7 @@ def _square_photo(photo: bytes, size: int) -> Image.Image:
 ZONE_SPECS: dict[str, tuple[float, float]] = {
     "material_strip": (0.22, 0.55),
     "use_cases": (0.21, 0.45),
+    "headline_hero": (0.0, 1.0),
 }
 
 # 「上图下信息带」版式：照片铺满上部，文案/标签放进底部白色信息带。
@@ -122,6 +124,7 @@ ICON_GRID_BAND = 0.20
 FEATURE_STRIP_BAND = 0.22
 
 # 分区版式的浅色卡片：白底 + 浅暖灰描边 + 深色字，避免黑色块压得又重又土。
+_LIGHT_PAGE = (248, 246, 242)
 _LIGHT_CARD_FILL = (255, 255, 255)
 _LIGHT_CARD_EDGE = (229, 223, 213)
 _LIGHT_TEXT = (28, 30, 34)
@@ -497,7 +500,9 @@ def _fit_label_to_cell(
     return (clipped + "…") if clipped else label, font
 
 
-def _draw_headline_hero(image: Image.Image, copy: MarketingCopy) -> Image.Image:
+def _draw_headline_hero(
+    image: Image.Image, copy: MarketingCopy, *, light: bool = False
+) -> Image.Image:
     """大字卖点：顶部居中大标题 + 橙色强调条 + 副文案。"""
     draw = ImageDraw.Draw(image)
     width = image.size[0]
@@ -510,31 +515,18 @@ def _draw_headline_hero(image: Image.Image, copy: MarketingCopy) -> Image.Image:
         max_width=int(width * 0.82), max_lines=2, min_size=22,
     )
 
-    y = int(width * 0.075)
+    y = int(width * 0.045)
+    text_fill = _LIGHT_TEXT if light else (255, 255, 255)
     for line in headline_lines:
         line_width = draw.textlength(line, font=headline_font)
         x = (width - line_width) // 2
-        # 轻投影保证任何背景下可读
-        draw.text((x + 3, y + 3), line, font=headline_font, fill=(24, 26, 30))
-        draw.text((x, y), line, font=headline_font, fill=(255, 255, 255))
-        y += int(width * 0.088)
-
-    # 橙色强调条
-    bar_width = int(width * 0.18)
-    bar_y = y + int(width * 0.012)
-    draw.rounded_rectangle(
-        [(width - bar_width) // 2, bar_y, (width + bar_width) // 2, bar_y + int(width * 0.012)],
-        radius=int(width * 0.006),
-        fill=(255, 122, 47),
-    )
-    y = bar_y + int(width * 0.034)
-
-    for line in sub_lines:
+        draw.text((x, y), line, font=headline_font, fill=text_fill)
+        y += int(width * 0.082)
+    if sub_lines:
+        line = sub_lines[0]
         line_width = draw.textlength(line, font=sub_font)
         x = (width - line_width) // 2
-        draw.text((x + 2, y + 2), line, font=sub_font, fill=(24, 26, 30))
-        draw.text((x, y), line, font=sub_font, fill=(235, 238, 242))
-        y += int(width * 0.05)
+        draw.text((x, y + int(width * 0.006)), line, font=sub_font, fill=text_fill)
     return image
 
 
@@ -972,75 +964,228 @@ def compose_marketing_image(
     return buffer.getvalue()
 
 
-def compose_feature_cards(
+@dataclass(frozen=True)
+class FeatureCardsLayout:
+    """两种渲染器共用绝对像素位置，矩形格式为 (x, y, width, height)。"""
+
+    mode: str
+    header: tuple[int, int, int, int]
+    hero: tuple[int, int, int, int]
+    source_box: tuple[int, int, int, int]
+    tiles: list[tuple[int, int, int, int]]
+    caption_height: int
+    markers: list[tuple[int, float, float]]
+
+
+def feature_card_items(
+    cards: Sequence[tuple[bytes, str]], parts: Sequence[dict] | None,
+) -> list[tuple[bytes, str, dict]]:
+    items = list(cards)[:4]
+    callouts = list(parts or [])[:len(items)]
+    if not items or len(callouts) != len(items) or any(not content for content, _ in items):
+        raise ValueError("feature_cards needs matching real detail crops and callout locations")
+    return [(content, str(part.get("label") or label).strip() or "Detail", part)
+            for (content, label), part in zip(items, callouts, strict=True)]
+
+
+def feature_cards_layout(
+    hero: Image.Image, parts: Sequence[dict], canvas: int, *, title_lines: int = 1,
+    subline: bool = False, kicker: bool = False,
+) -> FeatureCardsLayout:
+    points = []
+    for index, part in enumerate(parts, 1):
+        try:
+            x, y = float(part["x"]) / 1000, float(part["y"]) / 1000
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= x <= 1 and 0 <= y <= 1:
+            points.append((index, x * hero.width, y * hero.height))
+
+    # 只收掉成片的近白背景，保留主体周边及所有标注点。
+    sample = hero.convert("L")
+    sample.thumbnail((256, 256), Image.Resampling.LANCZOS)
+    foreground = sample.point(lambda value: 255 if value < 244 else 0).getbbox()
+    left, top, right, bottom = 0, 0, hero.width, hero.height
+    if foreground:
+        x0, y0, x1, y1 = foreground
+        if x1 - x0 < sample.width * .82:
+            left = max(0, math.floor((x0 / sample.width - .035) * hero.width))
+            right = min(hero.width, math.ceil((x1 / sample.width + .035) * hero.width))
+        if y1 - y0 < sample.height * .82:
+            top = max(0, math.floor((y0 / sample.height - .035) * hero.height))
+            bottom = min(hero.height, math.ceil((y1 / sample.height + .035) * hero.height))
+    for _, x, y in points:
+        left = min(left, max(0, math.floor(x - .025 * hero.width)))
+        right = max(right, min(hero.width, math.ceil(x + .025 * hero.width)))
+        top = min(top, max(0, math.floor(y - .025 * hero.height)))
+        bottom = max(bottom, min(hero.height, math.ceil(y + .025 * hero.height)))
+
+    aspect = (right - left) / (bottom - top)
+    side_rail = aspect < .88 or (aspect <= 1.12 and len(parts) in (1, 2, 3))
+    margin, gap = max(1, round(canvas * .023)), max(1, round(canvas * .018))
+    body_width = canvas - 2 * margin
+    header_height = round(canvas * (.060 + .050 * (title_lines > 1) + .028 * subline + .023 * kicker))
+    body_top = margin + header_height + gap
+    body_height = canvas - margin - body_top
+    if side_rail:
+        rail_width = round(max(body_width * .34, min(body_width * .60, body_width - gap - body_height * aspect)))
+        hero_width, hero_height = body_width - rail_width - gap, body_height
+        tile_left, tile_top = margin + hero_width + gap, body_top
+        stack_length = body_height
+    else:
+        hero_width = body_width
+        hero_height = max(1, round(min(body_height * .70, body_width / aspect)))
+        tile_left, tile_top = margin, body_top + hero_height + gap
+        stack_length = body_width
+
+    available = stack_length - gap * (len(parts) - 1)
+    tiles = []
+    for index in range(len(parts)):
+        offset = available * index // len(parts)
+        length = available * (index + 1) // len(parts) - offset
+        if side_rail:
+            if len(parts) == 1:
+                height = min(length, rail_width + round(canvas * .042))
+                tiles.append((tile_left, tile_top + (length - height) // 2, rail_width, height))
+            else:
+                tiles.append((tile_left, tile_top + offset + gap * index, rail_width, length))
+        else:
+            tiles.append((tile_left + offset + gap * index, tile_top, length, body_height - hero_height - gap))
+
+    width = min(hero_width, max(1, round(hero_height * aspect)))
+    height = min(hero_height, max(1, round(hero_width / aspect)))
+    image_left = margin + (hero_width - width) // 2
+    image_top = body_top + (hero_height - height) // 2
+    return FeatureCardsLayout(
+        mode="side-rail" if side_rail else "bottom-row",
+        header=(margin, margin, body_width, header_height),
+        hero=(image_left, image_top, width, height), source_box=(left, top, right, bottom),
+        tiles=tiles, caption_height=max(1, round(canvas * .042)),
+        markers=[(number, image_left + (x - left) * width / (right - left),
+                  image_top + (y - top) * height / (bottom - top)) for number, x, y in points],
+    )
+
+
+def compose_material_macro(
     hero_bytes: bytes,
     cards: list[tuple[bytes, str]],
     copy: MarketingCopy,
     *,
     canvas_size: int = CANVAS_SIZE,
+    closeup: bool = False,
 ) -> bytes:
-    """「功能细节卡」版式：上方主图卡 + 标题，下方 2×2 功能细节小卡。"""
+    """用一至三张可信材质裁片铺满画布，普通证据标为近景。"""
+    if not hero_bytes or not cards:
+        raise ValueError("material macro needs hero and evidence cards")
+    canvas = int(canvas_size)
+    image = Image.new("RGB", (canvas, canvas), (255, 255, 255))
+    shown = list(cards)[:3]
+    margin = max(1, int(canvas * 0.003))
+    gap = max(1, int(canvas * 0.003))
+    top, right = margin, canvas - margin
+    bottom = right - (int(canvas * 0.065) if closeup else 0)
+    split = margin + (right - margin - gap) // 2
+    if len(shown) == 1:
+        boxes = [(margin, top, right, bottom)]
+    elif len(shown) == 2:
+        boxes = [(margin, top, split, bottom), (split + gap, top, right, bottom)]
+    else:
+        mid = top + (bottom - top - gap) * 3 // 5
+        boxes = [(margin, top, right, mid), (margin, mid + gap, split, bottom),
+                 (split + gap, mid + gap, right, bottom)]
+    draw = ImageDraw.Draw(image)
+    for (content, label), (left, y, x_end, y_end) in zip(shown, boxes, strict=True):
+        try:
+            with Image.open(BytesIO(content)) as opened:
+                crop = opened.convert("RGB")
+        except OSError as exc:
+            raise ValueError("material evidence cannot be decoded") from exc
+        card_width = x_end - left
+        label = str(label or "").strip()
+        caption_height = int(canvas * 0.05) if len(shown) > 1 and label else 0
+        photo_bottom = y_end - caption_height
+        fitted = _cover_resize(crop, card_width, photo_bottom - y)
+        image.paste(fitted, (left, y))
+        if caption_height:
+            label, font = _fit_label_to_cell(
+                draw, label, base_size=max(1, int(canvas * 0.025)),
+                min_size=max(1, int(canvas * 0.014)), max_width=int(card_width * 0.9),
+            )
+            draw.text(
+                (left + card_width / 2, photo_bottom + caption_height / 2),
+                label, font=font, fill=_LIGHT_TEXT, anchor="mm",
+            )
+    if closeup:
+        draw.text(
+            (canvas * 0.025, (bottom + right) / 2), "Material Close-Up",
+            font=_font(max(1, int(canvas * 0.026)), bold=True), fill=_LIGHT_TEXT, anchor="lm",
+        )
+
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=92, subsampling=0)
+    return buffer.getvalue()
+
+
+def compose_feature_cards(
+    hero_bytes: bytes,
+    cards: list[tuple[bytes, str]],
+    copy: MarketingCopy,
+    callout_parts: list[dict] | None = None,
+    *,
+    canvas_size: int = CANVAS_SIZE,
+) -> bytes:
+    """在实拍主图与对应特写上绘制同序编号。"""
     canvas = canvas_size
-    # 主图：照片背景延伸铺满整页，清晰商品柔边融入；细节卡放在下方白卡里。
-    image = _zoned_canvas(hero_bytes, canvas, top_ratio=0.14, size_ratio=0.50)
-    image = _draw_light_title(image, copy, align="left", base_ratio=0.052)
-
-    # 卡片网格：行数按真实张数收（2 张=1 行、4 张=2×2），不给空格子留位。
-    cards_top = int(canvas * 0.66)
-    margin = int(canvas * 0.035)
-    gap = int(canvas * 0.022)
-    rows = max(1, -(-min(4, len(cards)) // 2))
-    card_w = (canvas - margin * 2 - gap) // 2
-    card_h = (canvas - cards_top - margin - gap * (rows - 1)) // rows
-    label_font = _font(int(canvas * 0.026), bold=True)
-
-    # 白卡在白色页底上只靠描边不够，先铺一层很淡的投影拉开层次。
-    shadows = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    shadow_draw = ImageDraw.Draw(shadows)
-    for index in range(min(4, len(cards))):
-        col, row = index % 2, index // 2
-        sx0 = margin + col * (card_w + gap)
-        sy0 = cards_top + row * (card_h + gap)
-        shadow_draw.rounded_rectangle(
-            [sx0 + 4, sy0 + 10, sx0 + card_w + 4, sy0 + card_h + 10],
-            radius=int(card_h * 0.09), fill=(66, 54, 38, 40),
+    items = feature_card_items(cards, callout_parts)
+    title_lines = [line for raw in copy.headline.splitlines() if (line := filter_copy(raw))]
+    title_lines = title_lines or ["Premium Quality"]
+    with Image.open(BytesIO(hero_bytes)) as opened:
+        source = opened.convert("RGB")
+    layout = feature_cards_layout(source, [part for _, _, part in items], canvas, title_lines=len(title_lines))
+    image = Image.new("RGB", (canvas, canvas), "white")
+    left, top, width, height = layout.hero
+    hero = source.crop(layout.source_box).resize((width, height), Image.Resampling.LANCZOS)
+    image.paste(hero, (left, top))
+    draw = ImageDraw.Draw(image)
+    accent = (180, 71, 10)
+    left, top, width, height = layout.header
+    lines = title_lines[:2]
+    line_height = height / len(lines)
+    for index, line in enumerate(lines):
+        title, font = _fit_label_to_cell(
+            draw, line.upper(), base_size=max(1, round(canvas * .047)),
+            min_size=max(1, round(canvas * .019)), max_width=width,
         )
-    shadows = shadows.filter(ImageFilter.GaussianBlur(12))
-    image = Image.alpha_composite(image.convert("RGBA"), shadows).convert("RGB")
+        draw.text((left, top + (index + .5) * line_height), title,
+                  font=font, fill=accent if index else _LIGHT_TEXT, anchor="lm")
 
-    def draw_card(card_bytes: bytes, label: str, x0: int, y0: int) -> None:
-        radius = int(card_h * 0.09)
-        tile = Image.new("RGB", (card_w, card_h), _LIGHT_CARD_FILL)
-        photo = Image.open(BytesIO(card_bytes)).convert("RGB")
-        photo_h = int(card_h * 0.72)
-        scale = max(card_w / photo.width, photo_h / photo.height)
-        photo = photo.resize((max(1, int(photo.width * scale)), max(1, int(photo.height * scale))), Image.LANCZOS)
-        left_p = (photo.width - card_w) // 2
-        top_p = (photo.height - photo_h) // 2
-        tile.paste(photo.crop((left_p, top_p, left_p + card_w, top_p + photo_h)), (0, 0))
-        tdraw = ImageDraw.Draw(tile)
-        icon_size = int(card_h * 0.13)
-        _icon(tdraw, int(card_w * 0.05), photo_h + (card_h - photo_h - icon_size) // 2, icon_size, hash(label) % 6, label)
-        tdraw.text(
-            (int(card_w * 0.05) * 2 + icon_size + 6, photo_h + (card_h - photo_h) // 2),
-            label[:22], font=label_font, fill=_LIGHT_TEXT, anchor="lm",
+    badge_r = max(3, round(canvas * .017))
+    badge_font = _font(max(1, round(canvas * .021)), bold=True)
+    outline_width = max(1, round(canvas * .003))
+
+    def badge(number: int, x: float, y: float) -> None:
+        draw.ellipse((x - badge_r, y - badge_r, x + badge_r, y + badge_r),
+                     fill=accent, outline="white", width=outline_width)
+        draw.text((x, y), str(number), font=badge_font, fill="white", anchor="mm")
+
+    for number, ((content, label, _), (x, y, tile_width, tile_height)) in enumerate(
+        zip(items, layout.tiles, strict=True), 1,
+    ):
+        photo_height = tile_height - layout.caption_height
+        with Image.open(BytesIO(content)) as opened:
+            photo = ImageOps.fit(opened.convert("RGB"), (tile_width, photo_height), method=Image.Resampling.LANCZOS)
+        image.paste(photo, (x, y))
+        draw.rectangle((x, y + photo_height, x + tile_width - 1, y + tile_height - 1), fill=(247, 246, 244))
+        label, font = _fit_label_to_cell(
+            draw, label.upper(), base_size=max(1, round(canvas * .023)),
+            min_size=max(1, round(canvas * .012)), max_width=round(tile_width * .90),
         )
-        # 圆角蒙版贴回，再补一圈浅暖灰描边（白卡在暖白页底上不描边会糊成一片）。
-        mask = Image.new("L", (card_w, card_h), 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, card_w, card_h], radius=radius, fill=255)
-        image.paste(tile, (x0, y0), mask)
-        outline = ImageDraw.Draw(image)
-        outline.rounded_rectangle(
-            [x0, y0, x0 + card_w, y0 + card_h],
-            radius=radius, outline=_LIGHT_CARD_EDGE, width=2,
-        )
-
-    for index, (card_bytes, label) in enumerate(list(cards)[:4]):
-        col, row = index % 2, index // 2
-        x0 = margin + col * (card_w + gap)
-        y0 = cards_top + row * (card_h + gap)
-        draw_card(card_bytes, label, x0, y0)
-
+        draw.text((x + tile_width / 2, y + photo_height + layout.caption_height / 2),
+                  label, font=font, fill=_LIGHT_TEXT, anchor="mm")
+        offset = badge_r + max(2, round(canvas * .009))
+        badge(number, x + offset, y + offset)
+    for number, x, y in layout.markers:
+        badge(number, x, y)
     buffer = BytesIO()
     image.save(buffer, format="JPEG", quality=90)
     return buffer.getvalue()

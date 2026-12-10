@@ -1741,6 +1741,7 @@ class ProductProcessingRepository:
                     _json_scalar(result_json, "$.retryable").label("retryable"),
                     _json_scalar(result_json, "$.operator_hint").label("operator_hint"),
                     _json_scalar(result_json, "$.debug_hint").label("debug_hint"),
+                    _json_scalar(result_json, "$.media_integrity.marketing.warnings").label("marketing_warnings"),
                 )
                 .where(ProcessingTaskItemRow.task_id == int(task_id))
                 .order_by(ProcessingTaskItemRow.id)
@@ -1767,6 +1768,11 @@ class ProductProcessingRepository:
                         ),
                         ("operator_hint", row.operator_hint),
                         ("debug_hint", row.debug_hint),
+                        (
+                            "media_integrity",
+                            {"marketing": {"warnings": loads(row.marketing_warnings, [])}}
+                            if row.marketing_warnings else None,
+                        ),
                     )
                     if value not in (None, "")
                 },

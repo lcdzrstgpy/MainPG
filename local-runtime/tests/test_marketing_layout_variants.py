@@ -7,10 +7,14 @@ from io import BytesIO
 import pytest
 from PIL import Image, ImageDraw
 
-from wh_local.modules.product_processing.domain.html_composer import build_skeleton_html
+from wh_local.modules.product_processing.domain.html_composer import build_skeleton_html, build_studio_html
 from wh_local.modules.product_processing.domain.layout_variants import (
     SKELETONS,
+    STUDIO_BACKDROPS,
+    STUDIO_LAYOUTS,
     pick_variant,
+    studio_backdrop,
+    studio_layout,
     variant_order,
 )
 from wh_local.modules.product_processing.domain.marketing_gen import build_prompt
@@ -46,12 +50,30 @@ def test_variant_order_is_stable_and_distinct() -> None:
 def test_prompt_reserves_space_by_skeleton() -> None:
     s1 = build_prompt("icon_grid", skeleton="S1")
     assert "upper 64%" in s1 and "bottom 36%" in s1
-    # 有结构时不再叠加模板自带的「居中 50%」，避免两段构图互相矛盾
     assert "middle 50%" not in s1
     s2 = build_prompt("icon_grid", skeleton="S2")
     assert "left 58%" in s2 and "right 42%" in s2
-    # 白底主图不拼结构预留（会顶掉纯白背景）
     assert "upper 64%" not in build_prompt("white_main", skeleton="S1")
+
+
+def test_template_photo_intent_survives_skeleton_safe_areas() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import template_judge_hint
+
+    headline = build_prompt("headline_hero", skeleton="S1")
+    infographic = build_prompt("infographic_hero", skeleton="S2")
+    scene = build_prompt("infographic_details", skeleton="S3")
+    feature = build_prompt("feature_cards", skeleton="S4")
+    macro = build_prompt("material_macro", skeleton="S4")
+
+    assert "no room" in headline and "upper 64%" in headline
+    assert "product sits small" not in headline and "large and dominant" not in headline
+    assert "right 55%" in infographic and "right 58%" not in infographic
+    assert "lifestyle photograph" in scene and "usable empty margins" not in scene
+    assert "key product structure" in feature and "generous even margins" in feature
+    assert "truthful close material texture" in macro
+    assert "real use or wearing scene" in template_judge_hint("infographic_details", "S3")
+    assert "prefer no visible face" in template_judge_hint("infographic_details", "S3")
+    assert "clean complete main product photo" in template_judge_hint("feature_cards", "S4")
 
 
 def test_copy_bullet_count_follows_layout() -> None:
@@ -246,6 +268,169 @@ def test_generate_best_skips_candidate_failing_verification() -> None:
     # 评分最高的是 second，但终检拒绝；应回退到 first
     assert out == first
     assert verified == [second, first]
+
+
+def test_studio_backdrops_are_distinct_and_stable() -> None:
+    selected = [studio_backdrop(seed) for seed in range(10)]
+    assert len(STUDIO_BACKDROPS) == len(set(STUDIO_BACKDROPS.values())) == 10
+    assert set(selected) == set(STUDIO_BACKDROPS)
+    assert selected == [studio_backdrop(seed + 10) for seed in range(10)]
+    assert {studio_layout(skeleton) for skeleton in SKELETONS} == set(STUDIO_LAYOUTS)
+
+
+@pytest.mark.parametrize("layout", STUDIO_LAYOUTS)
+def test_studio_document_is_self_contained_and_escapes_copy(layout: str) -> None:
+    for backdrop, css in STUDIO_BACKDROPS.items():
+        html = build_studio_html(
+            hero=_photo(), headline="Steel <Grip>", subline="Wide & Secure",
+            layout=layout, backdrop=backdrop,
+        )
+        assert f'class="studio {layout}" data-backdrop="{backdrop}"' in html
+        assert css in html
+        assert 'background:center / cover no-repeat url("data:image/jpeg;base64,' in html
+        assert 'src="data:image/jpeg;base64,' in html
+        assert "Steel &lt;Grip&gt;" in html and "Wide &amp; Secure" in html
+        assert html.count("<h1 ") == 1 and html.count("<img ") == 1
+        assert "object-fit:contain" in html
+        assert "https://" not in html and "http://" not in html
+
+
+def test_production_headline_studio_routes_without_extra_image_calls(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import html_composer, marketing_pipeline as pipeline
+    from wh_local.modules.product_processing.domain.premium_composer import MarketingCopy
+
+    photo = _photo()
+    paid_calls: list[int] = []
+    studio_calls: list[dict] = []
+
+    def render(_prompt, _refs, candidates):
+        paid_calls.append(candidates)
+        return photo
+
+    def render_studio(**kwargs):
+        studio_calls.append(kwargs)
+        return b"studio"
+
+    monkeypatch.setattr(html_composer, "render_studio", render_studio)
+    monkeypatch.setattr(html_composer, "studio_product_cutout", lambda hero: hero)
+    plan = pipeline.plan_for("headline_hero")
+    copy = MarketingCopy(headline="Solid Grip", subline="For daily use")
+    blocks = pipeline.render_blocks(
+        plan=plan, copy=copy, refs=["ref"], render=render, category_seed=17,
+    )
+    notes: list[str] = []
+    for skeleton, layout in zip(SKELETONS[:3], STUDIO_LAYOUTS):
+        assert pipeline.compose(
+            plan=plan, copy=copy, blocks=blocks, skeleton=skeleton, engine_notes=notes,
+        ) == b"studio"
+        assert studio_calls[-1] == dict(
+            hero=photo, headline="Solid Grip", subline="For daily use",
+            layout=layout, backdrop=studio_backdrop(17),
+        )
+        assert notes[-1] == f"headline_hero:studio:{layout}:{studio_backdrop(17)}:html"
+    assert paid_calls == [plan.candidates]
+
+
+@pytest.mark.parametrize("mode", ["offline", "empty", "qc-contain"])
+def test_studio_fallback_keeps_the_whole_product(monkeypatch, mode: str) -> None:
+    from wh_local.modules.product_processing.domain import html_composer, marketing_pipeline as pipeline
+    from wh_local.modules.product_processing.domain.premium_composer import MarketingCopy
+
+    def studio(**_kwargs):
+        if mode == "offline":
+            raise RuntimeError("browser missing")
+        assert mode == "empty"
+        return b""
+
+    monkeypatch.setattr(html_composer, "render_studio", studio)
+    monkeypatch.setattr(html_composer, "studio_product_cutout", lambda hero: hero)
+    notes: list[str] = []
+    composed = pipeline.compose(
+        plan=pipeline.plan_for("headline_hero"), copy=MarketingCopy(headline="Whole Product"),
+        blocks={"hero": _photo(.04, .96), "variant_seed": 7}, skeleton="S4",
+        contain=mode == "qc-contain", engine_notes=notes,
+    )
+    expected_mode = "pil-contain" if mode == "qc-contain" else "pil-fallback"
+    assert notes == [f"headline_hero:studio:{expected_mode}"]
+    with Image.open(BytesIO(composed)) as image:
+        assert image.size == (1600, 1600) and image.format == "JPEG"
+        dark_rows = [y for y in range(1192) if max(image.getpixel((800, y))) < 80]
+        assert len(dark_rows) > 990
+
+
+def test_opaque_studio_photo_uses_transparent_product_layer(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.domain.html_composer import (
+        render_studio, shutdown_renderer, studio_product_cutout,
+    )
+
+    opaque = Image.new("RGB", (300, 200), "#f4ebde")
+    ImageDraw.Draw(opaque).ellipse((55, 30, 244, 169), fill="#963815")
+    encoded = BytesIO()
+    opaque.save(encoded, format="JPEG")
+    mask = Image.new("L", opaque.size)
+    ImageDraw.Draw(mask).ellipse((55, 30, 244, 169), fill=255)
+    monkeypatch.setattr(dimension_source_reuse, "_subject_mask", lambda *args, **kwargs: mask)
+    transparent = studio_product_cutout(encoded.getvalue())
+    assert transparent
+    with Image.open(BytesIO(transparent)) as product:
+        assert product.size == (190, 140)
+        assert product.getpixel((0, 0))[3] == 0
+        assert product.getpixel((95, 70))[3] == 255
+    try:
+        content = render_studio(
+            hero=transparent, headline="Complete Product", backdrop="charcoal_spotlight", size=320,
+        )
+        with Image.open(BytesIO(content)) as image:
+            assert max(image.getpixel((30, 30))) < 125
+            assert max(image.getpixel((40, 35))) < 125
+            r, g, b = image.getpixel((160, 115))
+            assert r > 120 and g < 85 and b < 55
+    except RuntimeError as exc:
+        if "html renderer unavailable" in str(exc) or "html layout disabled" in str(exc):
+            pytest.skip(str(exc))
+        raise
+    finally:
+        shutdown_renderer()
+
+
+def test_studio_renders_all_layouts_and_backgrounds_in_browser() -> None:
+    from wh_local.modules.product_processing.domain.html_composer import (
+        render_studio, shutdown_renderer,
+    )
+
+    # Four edge-to-edge colour markers catch both horizontal and vertical cropping.
+    photo = Image.new("RGB", (300, 120), "#dd8833")
+    draw = ImageDraw.Draw(photo)
+    for box, colour in [((0, 0, 40, 120), "red"), ((260, 0, 299, 120), "blue"),
+                        ((80, 0, 220, 20), "lime"), ((80, 100, 220, 119), "magenta")]:
+        draw.rectangle(box, fill=colour)
+    encoded = BytesIO()
+    photo.save(encoded, format="PNG")
+    corners: set[tuple] = set()
+    try:
+        try:
+            render_studio(hero=encoded.getvalue(), headline="Product", size=320)
+        except RuntimeError as exc:
+            if "html renderer unavailable" in str(exc) or "html layout disabled" in str(exc):
+                pytest.skip(str(exc))
+            raise
+        for index, backdrop in enumerate(STUDIO_BACKDROPS):
+            content = render_studio(
+                hero=encoded.getvalue(), headline="Complete Product", subline="Easy to use",
+                layout=STUDIO_LAYOUTS[index % 3], backdrop=backdrop, size=320,
+            )
+            with Image.open(BytesIO(content)) as image:
+                assert image.size == (320, 320) and image.format == "JPEG"
+                corners.add(image.getpixel((8, 8)))
+                pixels = list(image.get_flattened_data())
+                assert sum(r > 220 and g < 35 and b < 35 for r, g, b in pixels) > 200
+                assert sum(b > 220 and g < 35 and r < 35 for r, g, b in pixels) > 200
+                assert sum(g > 220 and r < 35 and b < 35 for r, g, b in pixels) > 200
+                assert sum(r > 220 and b > 220 and g < 35 for r, g, b in pixels) > 200
+        assert len(corners) == 10
+    finally:
+        shutdown_renderer()
 
 
 def test_parse_qc_response_defaults_to_pass() -> None:

@@ -41,8 +41,8 @@ SKELETON_SPACE: dict[str, str] = {
         "seamless background with nothing in it"
     ),
     "S3": (
-        "the product sits in the lower middle of the frame, the top 28% and the bottom 15% "
-        "are clean empty background with nothing in them"
+        "the complete product is large and dominant in the central 58% of the frame; reserve "
+        "only the top 24% for a clean headline area and the bottom 10% for a subtle shadow"
     ),
     "S4": (
         "the product is centred with generous even empty margins on all four sides, "
@@ -71,12 +71,40 @@ CONTENT_STYLE: dict[str, str] = {
 JUDGE_HINTS: dict[str, str] = {
     "S1": "the bottom ~35% of the frame must be clean empty floor for a text band",
     "S2": "the right ~40% of the frame must be clean seamless background for an info panel",
-    "S3": "the top ~28% and bottom ~15% must be clean background for overlaid text",
+    "S3": "the complete product must be large and dominant in the center; keep only the top ~24% clear for the headline; no headline, lettering, inset photo or collage in the photo layer; typography is added separately during local composition",
     "S4": "the whole product must be visible with even margins so a rounded card crop keeps it intact",
 }
 
 # 每个结构最多展示几条内容（大字号优先：宁少勿小）。
 MAX_ITEMS: dict[str, int] = {"S1": 4, "S2": 6, "S3": 4, "S4": 4}
+
+
+# 本地影棚背景。每项是完整的 CSS background 值，可独立用于任一影棚版式。
+STUDIO_BACKDROPS: dict[str, str] = {
+    "porcelain_sweep": "radial-gradient(ellipse at 48% 28%, #fffdf8, transparent 66%), linear-gradient(165deg, #e9e1d4, #c7b9a6)",
+    "charcoal_spotlight": "radial-gradient(ellipse at 34% 22%, #626969, #303638 54%, #161b20 94%)",
+    "sage_cyclorama": "linear-gradient(163deg, transparent 66%, #73877b55 66.5%, transparent 88%), linear-gradient(130deg, #e2e9db, #98ad9e)",
+    "sandstone_planes": "linear-gradient(148deg, #f1dfc8 42%, transparent 42.3%), linear-gradient(22deg, #bd9976 31%, #dbbe9b 31.4%)",
+    "blue_hour": "radial-gradient(ellipse at 73% 15%, #d0e6f1 0%, transparent 56%), linear-gradient(155deg, #809cb3, #3e546c)",
+    "plaster_ribs": "repeating-linear-gradient(90deg, #ffffff00 0%, #ffffff00 2.8%, #856d5f16 3.1%, #ffffff35 3.5%), linear-gradient(135deg, #f4e8e1, #cdaea0)",
+    "lavender_arc": "radial-gradient(ellipse at 12% 100%, #b9afcb 49%, #e6e1ed 49.4%, #d4cce1 67%, #a39bb7 67.4%)",
+    "ochre_fold": "conic-gradient(from 42deg at 73% 76%, #e4bb77, #bd814c, #d8a06a, #f5d8a6, #e4bb77)",
+    "silver_bounce": "linear-gradient(115deg, #a4afb9 5%, #eff1f2 40%, #cdd4da 65%, #f5f6f7 100%)",
+    "green_velvet": "linear-gradient(0deg, #243832 0%, transparent 35%), radial-gradient(ellipse at 70% 15%, #789688, #2d4942 68%, #1b302d)",
+}
+
+STUDIO_LAYOUTS: tuple[str, ...] = ("caption_below", "caption_right", "headline_above")
+_STUDIO_LAYOUT_BY_SKELETON = dict(zip(SKELETONS, (*STUDIO_LAYOUTS, STUDIO_LAYOUTS[-1])))
+
+
+def studio_layout(skeleton: str) -> str:
+    return _STUDIO_LAYOUT_BY_SKELETON.get(str(skeleton or "").strip().upper(), STUDIO_LAYOUTS[0])
+
+
+def studio_backdrop(seed: int) -> str:
+    """同一商品及其 QC 重排稳定使用同一背景。"""
+    choices = tuple(STUDIO_BACKDROPS)
+    return choices[int(seed) % len(choices)]
 
 
 def variant_order(seed: int) -> list[str]:

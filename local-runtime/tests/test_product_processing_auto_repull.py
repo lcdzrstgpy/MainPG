@@ -116,6 +116,8 @@ def test_auto_repull_marks_repull_round_completed(monkeypatch: pytest.MonkeyPatc
     state = repository.settings_updates[-1]["_auto_repull"]
     assert state["status"] == "completed"
     assert "自动补跑完成" in state["message"]
+    assert "全部成功" not in state["message"]
+    assert "人工处理" in state["message"]
 
 
 def test_auto_repull_all_succeeded_still_marks_round_completed(
@@ -293,11 +295,13 @@ def test_auto_repull_waits_for_original_worker_to_leave(monkeypatch: pytest.Monk
         service._task_workers[("local", 1)] = holder  # key = (workspace_id, task_id)
     holder.start()
 
-    executed: list[int] = []
+    executed: list[tuple[int, bool]] = []
     monkeypatch.setattr(
         service,
         "_execute_task",
-        lambda tid, ws: executed.append(int(tid)) or {},
+        lambda tid, ws, *, preserve_image_budget=False: executed.append(
+            (int(tid), preserve_image_budget)
+        ) or {},
     )
 
     service._launch_auto_repull(1, "local", [100], remote_token="tok-1")
@@ -312,5 +316,102 @@ def test_auto_repull_waits_for_original_worker_to_leave(monkeypatch: pytest.Monk
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline and not executed:
         time.sleep(0.1)
-    assert executed == [1]
+    assert executed == [(1, True)]
     assert repository.reset_calls == [[100]]
+
+
+@pytest.mark.parametrize("retryable", [False, None])
+def test_first_round_filters_non_retryable_failures(
+    monkeypatch: pytest.MonkeyPatch, retryable: bool | None
+) -> None:
+    task = _task_with_failures()
+    task["items"][0]["result"]["retryable"] = retryable
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    launched: list = []
+    monkeypatch.setattr(service, "_launch_auto_repull", lambda *a, **kw: launched.append(a))
+
+    service._maybe_launch_auto_repull(1, "local", task["items"])
+
+    assert launched == []
+    assert repository.settings_updates == []
+
+
+@pytest.mark.parametrize("round_no", [0, 1])
+@pytest.mark.parametrize("completed,carousel", [(["hero"], []), ([], ["existing.jpg"]), ([], [])])
+def test_marketing_partial_keeps_existing_images_but_allows_empty_retry(
+    monkeypatch: pytest.MonkeyPatch, round_no: int, completed: list, carousel: list
+) -> None:
+    monkeypatch.setenv("WH_PP_AUTO_REPULL_ROUNDS", "3")
+    task = _task_with_failures()
+    task["settings"] = {"marketing_images": True}
+    if round_no:
+        task["settings"]["_auto_repull"] = {"status": "running", "round": round_no, "total": 1}
+    item = task["items"][0]
+    item["status"] = "attention_required"
+    item["result"].update({
+        "partial_result": True,
+        "media_integrity": {"marketing": {"completed": completed}},
+        "carousel_image_paths": carousel,
+    })
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    launched: list = []
+    monkeypatch.setattr(service, "_launch_auto_repull", lambda *a, **kw: launched.append(a))
+
+    service._maybe_launch_auto_repull(1, "local", [item])
+
+    if completed or carousel:
+        assert launched == []
+        assert item["result"]["carousel_image_paths"] == carousel
+        assert item["result"]["media_integrity"]["marketing"]["completed"] == completed
+        if round_no:
+            state = repository.settings_updates[-1]["_auto_repull"]
+            assert state["status"] == "completed"
+            assert "人工处理" in state["message"]
+            assert "全部成功" not in state["message"]
+    else:
+        assert len(launched) == 1
+        assert launched[0][2] == [100]
+
+
+@pytest.mark.parametrize("round_no", [0, 1])
+def test_non_marketing_partial_retains_retry_behavior(
+    monkeypatch: pytest.MonkeyPatch, round_no: int
+) -> None:
+    monkeypatch.setenv("WH_PP_AUTO_REPULL_ROUNDS", "3")
+    task = _task_with_failures()
+    if round_no:
+        task["settings"]["_auto_repull"] = {"status": "running", "round": round_no, "total": 1}
+    item = task["items"][0]
+    item["result"].update({"partial_result": True, "carousel_image_paths": ["existing.jpg"]})
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    launched: list = []
+    monkeypatch.setattr(service, "_launch_auto_repull", lambda *a, **kw: launched.append(a))
+
+    service._maybe_launch_auto_repull(1, "local", [item])
+
+    assert len(launched) == 1
+    assert launched[0][2] == [100]
+
+
+def test_later_round_non_retryable_failure_finishes_for_manual_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WH_PP_AUTO_REPULL_ROUNDS", "3")
+    task = _task_with_failures()
+    task["items"][0]["result"]["retryable"] = False
+    task["settings"]["_auto_repull"] = {"status": "running", "round": 1, "total": 1}
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    launched: list = []
+    monkeypatch.setattr(service, "_launch_auto_repull", lambda *a, **kw: launched.append(a))
+
+    service._maybe_launch_auto_repull(1, "local", task["items"])
+
+    assert launched == []
+    state = repository.settings_updates[-1]["_auto_repull"]
+    assert state["status"] == "completed"
+    assert "人工处理" in state["message"]
+    assert "全部成功" not in state["message"]

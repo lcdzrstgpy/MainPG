@@ -21,8 +21,9 @@ KEEP_ON_PRODUCT = (
 )
 
 REMOVE_RETAIL = (
-    "REMOVE retail attachments that hang off the product — hang tags, price tags, barcode "
-    "stickers, security pins, plastic clips, poly bags and packaging"
+    "REMOVE temporary retail materials such as price tags, barcode stickers, paper swing tags, "
+    "security pins, packaging clips and poly bags. KEEP attached decorative charms, leather "
+    "ornaments and functional hardware shown on the product, including parts that dangle"
 )
 
 NO_ADDED_TEXT = (

@@ -1,13 +1,12 @@
 """信息图版式：对标 A+ 详情页的两张 1:1 营销图。
 
-    infographic_hero     卖点 + 利益点 + 2×2 场景/细节卡（图 A）
+    infographic_hero     卖点 + 利益点 + 完整商品图 + 自适应细节卡（图 A）
     infographic_details  细节清单 + 大图编号引线 + 尺寸标注（图 B）
 
 与既有 S1-S4 骨架的区别：这两张是「多区块信息图」，不是单张照片排版。
 所有文字、图标、引线仍由本地 HTML/CSS 确定性绘制，模型只负责照片层。
 
-场景卡当前由 hero 的局部裁切占位；后续接入带手场景图时，只需把
-``cards`` 换成生成图，版式与渲染不用改。
+卖点信息图的细节卡使用调用方提供的独立近景图。
 """
 
 from __future__ import annotations
@@ -58,6 +57,7 @@ _ICON_PATHS: dict[str, str] = {
 }
 
 _CASE_ICONS = ("wrench", "home", "bike", "tree")
+_HERO_LAYOUTS = ("bottom", "left-bottom", "right-bottom")
 
 
 def icon_svg(name: str, color: str, size: int, stroke_width: float = 1.8) -> str:
@@ -314,17 +314,16 @@ def _cards(
     hero: bytes,
     copy: Any,
 ) -> list[tuple[bytes, str, str]]:
-    """场景卡：只用真实细节图（最多 4 张），不足不硬凑。
+    """场景卡：按输入顺序保留最多三张有图、有标签的真实细节。"""
 
-    以前不足 4 张会从 hero 裁固定区域补齐——那种小卡往往是一块看不清的背景色
-    （「一坨」的来源）。现在宁可少放卡，也只放真实近景；卡片区按实际张数自适应。
-    """
-
-    return [
-        (content, str(label or "").strip(), "")
-        for content, label in details[:4]
-        if content and str(label or "").strip()
-    ]
+    cards: list[tuple[bytes, str, str]] = []
+    for content, label in details:
+        title = str(label or "").strip()
+        if content and title:
+            cards.append((content, title, ""))
+            if len(cards) == 3:
+                break
+    return cards
 
 
 def _benefits_html(copy: Any, details: Sequence[tuple[bytes, str]]) -> str:
@@ -342,17 +341,16 @@ def _benefits_html(copy: Any, details: Sequence[tuple[bytes, str]]) -> str:
     return "".join(rows)
 
 
-def _cards_html(
-    cards: Sequence[tuple[bytes, str, str]], accent: str, accent_light: str
-) -> str:
+def _cards_html(cards: Sequence[tuple[bytes, str, str]], size: int) -> str:
     rows = []
     for index, (content, title, caption) in enumerate(cards):
         icon = _CASE_ICONS[index % len(_CASE_ICONS)]
         caption_html = f"<span>{_escape(caption)}</span>" if caption else ""
         rows.append(
             f'<div class="case"><img src="{_data_url(content)}" alt="">'
-            f'<div class="case-badge">{icon_svg(icon, "#ffffff", 26)}</div>'
-            f'<div class="case-cap"><b>{_escape(title)}</b>{caption_html}</div></div>'
+            f'<div class="case-badge">{icon_svg(icon, "#ffffff", max(1, round(size * 0.016)))}</div>'
+            f'<div class="case-cap"><b data-max-height="{size * 0.040:.0f}" '
+            f'data-min-height="{size * 0.011:.0f}">{_escape(title)}</b>{caption_html}</div></div>'
         )
     return "".join(rows)
 
@@ -474,40 +472,31 @@ def _hero_document(
         stage_bg = "linear-gradient(160deg,#101216 0%,#0a0b0e 55%,#07080a 100%)"
     ink = "#1f2328" if bright else "#fff"
     sub_ink = "rgba(31,35,40,.78)" if bright else "rgba(255,255,255,.82)"
-    kicker_ink = "var(--acc)" if bright else "var(--acc-light)"
-    # 亮色遮罩只兜左侧文字区：42% 后快速衰减、48% 完全透明，商品（右 55%）不被洗白。
-    veil = (
-        "linear-gradient(90deg,rgba(250,246,239,.97) 0%,rgba(250,246,239,.95) 22%,"
-        "rgba(250,246,239,.86) 30%,rgba(250,246,239,.55) 37%,"
-        "rgba(250,246,239,.12) 43%,rgba(250,246,239,0) 48%)"
-        if bright
-        else "linear-gradient(90deg,rgba(6,7,9,.97) 0%,rgba(6,7,9,.90) 36%,rgba(6,7,9,.45) 58%,"
-        "rgba(6,7,9,.04) 76%,rgba(6,7,9,.18) 100%),"
-        "linear-gradient(180deg,rgba(6,7,9,.55) 0%,rgba(6,7,9,.04) 32%,rgba(6,7,9,.12) 62%,"
-        "rgba(6,7,9,.74) 100%)"
-    )
-    left_width = "42%" if bright else "50%"
+    highlight_ink = "var(--acc2)" if bright else "var(--acc-light)"
     grain = "rgba(31,35,40,.025)" if bright else "rgba(255,255,255,.018)"
-    h1_shadow = (
-        "0 6px 22px rgba(255,255,255,.30)" if bright else "0 10px 36px rgba(0,0,0,.6)"
-    )
+    h1_shadow = "0 6px 22px rgba(255,255,255,.30)" if bright else "0 10px 36px rgba(0,0,0,.6)"
     case_bg = "#ffffff" if bright else "#111317"
-    case_shadow = (
-        "0 14px 32px rgba(60,48,32,.16)" if bright else "0 14px 32px rgba(0,0,0,.46)"
-    )
-    cap_bg = (
-        "linear-gradient(0deg,rgba(255,255,255,.95),rgba(255,255,255,.55) 62%,transparent)"
-        if bright
-        else "linear-gradient(0deg,rgba(0,0,0,.88),rgba(0,0,0,.35) 62%,transparent)"
-    )
-    blur_filter = "blur(30px) brightness(1.05)" if bright else "blur(30px) brightness(.55)"
-    cards = _cards(details, hero, copy)
-    benefits = _benefits_html(copy, details)
-    # 内容模块：同一模板按商品种子换内容（规格标签 / 场景标签）。
-    module_html, _module_name = _hero_module_html(copy, variant_seed)
+    cap_bg = "rgba(255,255,255,.95)" if bright else "rgba(0,0,0,.88)"
+    case_shadow = "0 14px 32px rgba(60,48,32,.16)" if bright else "0 14px 32px rgba(0,0,0,.46)"
     chip_bg = "rgba(255,255,255,.55)" if bright else "rgba(255,255,255,.08)"
     chip_border = "rgba(31,35,40,.16)" if bright else "rgba(255,255,255,.18)"
+    from .html_composer import studio_product_cutout  # noqa: PLC0415
+
+    hero_bg = _edge_tint(hero, page)
+    try:
+        foreground = studio_product_cutout(hero)
+    except (OSError, ValueError, RuntimeError):
+        foreground = None
+    hero_photo = foreground or hero
+    photo_url = _data_url(hero_photo)
+    if foreground:
+        photo_url = photo_url.replace("image/jpeg", "image/png", 1)
+    cards = _cards(details, hero, copy)
+    benefits = _benefits_html(copy, [(content, title) for content, title, _caption in cards])
+    module_html, _module_name = _hero_module_html(copy, variant_seed)
     headline = _headline_html(getattr(copy, "headline", ""))
+    if headline and "<span>" not in headline:
+        headline = f"<span>{headline}</span>"
     subline = _escape(getattr(copy, "subline", ""))
     subline_html = (
         f'<p class="sub" data-max-height="{size * 0.07:.0f}" '
@@ -515,58 +504,43 @@ def _hero_document(
         if subline
         else ""
     )
-    # 卡片区按真实张数自适应：4 张才分「左下 2×2 / 底部 1×4」，1-3 张单行卡带，
-    # 0 张不画卡区（hero 满幅、不硬凑）。商品碰到左下卡带时改用底部卡带，不压商品。
-    placement = "band"
     card_count = len(cards)
-    cards_right = 0.46 if bright else 0.54
-    if card_count == 0:
-        placement = "none"
-    elif card_count == 4:
-        try:
-            from .dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
-
-            bbox = subject_bbox_ratios(hero)
-        except Exception:  # noqa: BLE001 - 抠图不可用就走底部卡带
-            bbox = None
-        if bbox:
-            left_ratio, top_ratio, right_ratio, bottom_ratio = bbox
-            overlap_x = min(right_ratio, cards_right) - max(left_ratio, 0.04)
-            overlap_y = min(bottom_ratio, 0.96) - max(top_ratio, 0.62)
-            if not (overlap_x > 0 and overlap_y > 0):
-                placement = "left"
-    case_cols = card_count if placement == "band" else 2
+    layout = "bottom"
+    if card_count >= 2:
+        layout = _HERO_LAYOUTS[int(variant_seed or 0) % len(_HERO_LAYOUTS)]
+    case_class = {
+        "bottom": "cases is-band is-single" if card_count == 1 else "cases is-band",
+        "left-bottom": "cases is-mosaic" + (" has-three" if card_count == 3 else ""),
+        "right-bottom": "cases is-stack",
+    }[layout]
     cases_html = (
-        f'<div class="cases is-{placement}">{_cards_html(cards, accent, accent_light)}</div>'
-        if cards
-        else ""
-    )
-    blur_html = (
-        f'<img class="bg-blur" src="{_data_url(hero)}" alt="">'
-        if placement == "band"
-        else ""
+        f'<div class="{case_class}">{_cards_html(cards, size)}</div>' if cards else ""
     )
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
-  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};
-  background:{stage_bg}}}
-.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:74% center;
-  filter:{'saturate(1.10) contrast(1.10)' if bright else 'saturate(1.06) contrast(1.03)'}}}
-.veil{{position:absolute;inset:0;background:{veil}}}
+  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};background:{stage_bg}}}
 .glow{{position:absolute;inset:0;background:
   radial-gradient(70% 50% at 84% 8%,var(--acc-light),transparent 62%);opacity:{'.07' if bright else '.18'}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:1;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 30px)}}
-.left{{position:absolute;left:4%;top:5.5%;width:{left_width};display:flex;flex-direction:column;z-index:2}}
-.kicker{{font-family:{body_font};font-size:{size * 0.015}px;letter-spacing:6px;
-  color:{kicker_ink};font-weight:700;text-transform:uppercase;margin-bottom:{size * 0.010}px}}
+.hero-pane{{position:absolute;left:45%;right:3%;top:3%;bottom:{'29%' if cards else '3%'};
+  border-radius:{size * 0.014}px;padding:1.4%;overflow:hidden;
+  background:{hero_bg};box-shadow:{case_shadow}}}
+.hero-pane::before{{content:"";position:absolute;inset:0;
+  background:radial-gradient(ellipse at 43% 34%,{hero_bg},transparent 72%),
+    linear-gradient(148deg,{hero_bg},var(--acc));opacity:.62}}
+.hero-pane img{{position:relative;display:block;width:100%;height:100%;object-fit:contain}}
+.hero-pane.has-cutout img{{filter:drop-shadow(0 {size * .022}px {size * .019}px #160e172f)}}
+.left{{position:absolute;left:4%;top:5.5%;width:40%;display:flex;flex-direction:column;z-index:2}}
+.kicker{{font-family:{body_font};font-size:{size * 0.015}px;letter-spacing:{size * 0.00375}px;
+  color:{highlight_ink};font-weight:700;text-transform:uppercase;margin-bottom:{size * 0.010}px}}
 h1{{font-size:{size * 0.042}px;line-height:.99;letter-spacing:-1px;text-transform:uppercase;
   font-style:italic;text-shadow:{h1_shadow};overflow-wrap:anywhere}}
-h1 span{{color:var(--acc)}}
+h1 span{{color:{highlight_ink}}}
 .sub{{margin-top:{size * 0.012}px;font-family:{body_font};font-size:{size * 0.017}px;
-  line-height:1.35;color:{sub_ink};max-width:96%}}
+  line-height:1.35;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
 .ribbon{{margin-top:{size * 0.020}px;width:78%;height:{size * 0.036}px;
   background:linear-gradient(90deg,var(--acc),var(--acc2));display:flex;align-items:center;
   padding-left:{size * 0.018}px;transform:skewX(-9deg);
@@ -590,36 +564,50 @@ h1 span{{color:var(--acc)}}
   box-shadow:0 10px 24px rgba(0,0,0,.42)}}
 .benefit b{{font-size:{size * 0.017}px;line-height:1.12;text-transform:uppercase;
   letter-spacing:.2px;max-width:{size * 0.36}px;overflow-wrap:anywhere}}
-/* 2×2 小卡固定在左下；如果商品会碰到左下卡片区，直接改为底部 1×4
-   小卡带（hero 收到上方 75%），不会把卡片挪到右侧去压商品。 */
-.cases{{position:absolute;left:4%;bottom:4%;width:{left_width};height:34%;
-  display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;
-  gap:{size * 0.010}px;z-index:2}}
-.cases.is-left{{left:4%;right:auto}}
-.cases.is-band{{left:4%;right:4%;bottom:3%;width:auto;height:24%;
-  grid-template-columns:repeat({case_cols},1fr);grid-template-rows:1fr}}
-.bg-blur{{position:absolute;left:0;top:0;width:100%;height:75%;object-fit:cover;
-  filter:{blur_filter}}}
-.bg.is-band{{height:75%;object-fit:contain}}
-.case{{position:relative;border:2px solid var(--acc);border-radius:{size * 0.009}px;
+.cases{{position:absolute;left:4%;right:4%;bottom:3%;height:24%;display:grid;
+  grid-template-columns:repeat({max(1, card_count)},1fr);grid-template-rows:minmax(0,1fr);
+  gap:{size * 0.018}px;z-index:2}}
+.cases.is-single{{left:33%;right:33%}}
+.case{{position:relative;min-width:0;border:2px solid var(--acc);border-radius:{size * 0.009}px;
   overflow:hidden;background:{case_bg};box-shadow:{case_shadow}}}
 .case img{{width:100%;height:100%;object-fit:cover;display:block}}
 .case-badge{{position:absolute;left:{size * 0.008}px;top:{size * 0.008}px;
   width:{size * 0.030}px;height:{size * 0.030}px;border-radius:50%;
-  background:var(--acc);display:flex;align-items:center;justify-content:center;
+  background:var(--acc2);display:flex;align-items:center;justify-content:center;
   box-shadow:0 8px 18px rgba(0,0,0,.45)}}
 .case-cap{{position:absolute;left:0;right:0;bottom:0;padding:{size * 0.011}px {size * 0.010}px;
-  background:{cap_bg}}}
-.case-cap b{{display:block;font-size:{size * 0.0145}px;line-height:1.1;text-transform:uppercase;
-  letter-spacing:.3px}}
-.cases.is-band .case-cap b{{font-size:{size * 0.0125}px;white-space:nowrap;overflow:hidden;
-  text-overflow:ellipsis}}
-</style></head><body><div class="stage">
-{blur_html}
-<img class="bg{' is-band' if placement == 'band' else ''}" src="{_data_url(hero)}" alt="">
-<div class="veil"></div><div class="glow"></div>
+  background:{cap_bg};color:{ink}}}
+.case-cap b,.case-cap span{{display:block;font-size:{size * 0.015}px;line-height:1.15;
+  text-transform:uppercase;letter-spacing:.3px;overflow-wrap:anywhere}}
+/* 侧下预设把照片与卡片放在各自列内，主图可用到画布底部。 */
+.layout-left-bottom .hero-pane,.layout-right-bottom .hero-pane{{bottom:3%}}
+.layout-right-bottom .hero-pane{{left:3%;right:45%}}
+.layout-right-bottom .left{{left:auto;right:4%}}
+.left.has-cases{{bottom:28%;gap:{size * 0.008}px}}
+.layout-left-bottom .left.has-cases,.layout-right-bottom .left.has-cases{{bottom:35%}}
+.left.has-cases .kicker,.left.has-cases .sub,.left.has-cases .ribbon,
+.left.has-cases .mod,.left.has-cases .benefits{{margin:0}}
+.left.has-cases .mod{{flex-wrap:nowrap;overflow:hidden}}
+.left.has-cases .mod-chip{{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.left.has-cases .ribbon,.left.has-cases .mod{{flex-shrink:0}}
+.left.has-cases .benefits{{flex:1;min-height:0;gap:{size * 0.006}px}}
+.left.has-cases .benefit{{flex:1;min-height:0}}
+.left.has-cases .benefit b{{font-size:{size * 0.014}px;display:-webkit-box;
+  -webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}}
+.left.has-cases .bic{{width:{size * 0.031}px;height:{size * 0.031}px;flex-basis:{size * 0.031}px}}
+.cases.is-mosaic,.cases.is-stack{{height:31%;gap:{size * 0.010}px}}
+.cases.is-mosaic{{right:56%;grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cases.is-mosaic.has-three{{grid-template-rows:repeat(2,minmax(0,1fr))}}
+.is-mosaic.has-three .case:first-child{{grid-row:span 2}}
+.cases.is-stack{{left:56%;grid-template-columns:minmax(0,1fr);
+  grid-template-rows:repeat({max(1, card_count)},minmax(0,1fr))}}
+.is-stack .case{{display:grid;grid-template-columns:58% minmax(0,1fr);grid-template-rows:minmax(0,1fr)}}
+.is-stack .case-cap{{position:static;display:flex;flex-direction:column;justify-content:center}}
+</style></head><body><div class="stage layout-{layout}">
+<div class="glow"></div>
 <div class="grain"></div>
-<div class="left">
+<div class="hero-pane{' has-cutout' if foreground else ''}"><img src="{photo_url}" alt=""></div>
+<div class="left{' has-cases' if cards else ''}">
   <div class="kicker">Premium Details</div>
   <h1 data-max-height="{size * 0.18:.0f}" data-min-height="{size * 0.026:.0f}">{headline}</h1>
   {subline_html}
@@ -633,12 +621,12 @@ h1 span{{color:var(--acc)}}
 
 def _scene_caption(copy: Any) -> str:
     """使用场景图底部短词：只从真实文案派生（场景词优先，退卖点短词），没有就不出字。"""
-    uses = _use_labels(copy, limit=2)
+    uses = _use_labels(copy, limit=1)
     if uses:
-        return " · ".join(uses)
+        return uses[0]
     bullets = [str(item or "").strip() for item in (getattr(copy, "bullets", None) or [])]
-    words = [_short_label(item, 24) for item in bullets if item][:2]
-    return " · ".join(words)
+    words = [_short_label(item, 24) for item in bullets if item][:1]
+    return words[0] if words else ""
 
 
 def _scene_document(
@@ -652,7 +640,7 @@ def _scene_document(
     """「使用场景图」（历史 kind=infographic_details）：满幅生活场景 + 底部一句短词。
 
     与「卖点场景」（标题+亮点+利益点+细节卡）完全不同构：整幅就是照片，
-    文字只留底部一行真实短词（不编造），画面讲故事、字要少。
+    底部用短标题和已有场景词补足使用信息，照片保留满幅。
     """
     from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
@@ -674,9 +662,17 @@ def _scene_document(
         if bright
         else "radial-gradient(120% 92% at 50% 44%, transparent 56%, rgba(0,0,0,.24) 100%)"
     )
+    headline = str(getattr(copy, "headline", "") or "").strip()
+    caption = caption or _short_label(getattr(copy, "subline", ""), 36)
+    title = _short_label(headline, 54)
+    if title.casefold() == caption.casefold():
+        title = ""
     cap_html = (
-        f'<div class="cap"><i></i><b>{_escape(caption)}</b></div>' if caption else ""
-    )
+        '<div class="cap"><i></i><div>'
+        + (f'<h1>{_escape(title)}</h1>' if title else "")
+        + (f'<b>{_escape(caption)}</b>' if caption else "")
+        + '</div></div>'
+    ) if caption else ""
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 html,body{{margin:0;padding:0;background:#000}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden}}
@@ -684,12 +680,14 @@ html,body{{margin:0;padding:0;background:#000}}
 .scrim{{position:absolute;inset:0;background:{scrim},{vignette}}}
 .cap{{position:absolute;left:6%;bottom:6.5%;display:flex;align-items:center;
   gap:{size * 0.014:.0f}px;max-width:88%;padding:{size * 0.012:.0f}px {size * 0.022:.0f}px;
-  border-radius:999px;background:rgba(14,12,9,.30);
+  border-radius:{size * 0.012:.0f}px;background:rgba(14,12,9,.40);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 {size * 0.008:.0f}px {size * 0.022:.0f}px rgba(0,0,0,.28)}}
 .cap i{{width:{size * 0.006:.0f}px;height:{size * 0.030:.0f}px;background:{accent};
   border-radius:99px;flex:0 0 auto}}
+.cap h1{{margin:0 0 {size * 0.004:.0f}px;font-family:{_head_font};font-size:{size * 0.038:.0f}px;
+  line-height:1.05;color:#fff;text-wrap:balance}}
 .cap b{{font-family:{body_font};font-size:{size * 0.021:.0f}px;font-weight:800;
   letter-spacing:2.4px;text-transform:uppercase;color:#fff;line-height:1.2;
   text-shadow:0 {size * 0.004:.0f}px {size * 0.012:.0f}px rgba(0,0,0,.55);

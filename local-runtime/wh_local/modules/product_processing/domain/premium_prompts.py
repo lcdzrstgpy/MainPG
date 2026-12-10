@@ -37,6 +37,21 @@ _BENEFIT_RULE = (
     "facts you were given; do not repeat the same angle."
 )
 
+_SHORT_BULLET_RULE = (
+    "- bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, "
+    "factual, no punctuation (e.g. \"Hardened Steel\", \"Comfort Grip\", \"Safety Lock\", "
+    "\"Rust Proof\"). Used on feature-chip layouts."
+)
+
+_INFOGRAPHIC_BULLET_RULE = (
+    "- bullets: exactly 3 complete, distinct buyer-benefit sentences, each 6 to 16 "
+    "words and max 120 characters. Explain the practical gain for the buyer, such as "
+    "less effort, safer handling, cleaner results or easier carrying. Use the complete "
+    "sentence rather than a bare part label like \"PAPER CUTTING\"; every sentence must "
+    "be supported by the product facts. These sentences appear as the infographic "
+    "benefit rows, while the bottom close-up cards use separate short labels."
+)
+
 _COPY_USER = """Write marketing copy for a listing image of this product.
 
 Product title: {title}
@@ -46,7 +61,7 @@ Image layout: {layout_hint}
 Requirements:
 - headline: ONE punchy English phrase of 4 to 8 words. It may use a line break to split into two balanced lines. No period at the end.
 - subline: ONE supporting sentence of 8 to 16 words that states a concrete benefit or material fact. No period at the end.
-- bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, factual, no punctuation (e.g. "Hardened Steel", "Comfort Grip", "Safety Lock", "Rust Proof"). Used on feature-chip layouts.
+{bullet_rule}
 {benefit_rule}
 - Every claim must be verifiable from the product facts given above (parts, materials, construction).
   NEVER invent functions, components, certifications, protections or use-cases the product does not
@@ -65,6 +80,8 @@ _LAYOUT_HINTS = {
     "feature_cards": "hero photo with four close-up cards; bullets name the key parts",
     "feature_strip": "hero photo with four round detail thumbnails; bullets name the parts",
     "callout_ring": "annotated hero photo; bullets name the annotatable parts",
+    "infographic_hero": "full selling-point infographic: a specific product headline, a complete supporting sentence and three distinct factual buyer benefits in the left panel; bottom close-up labels are separate and must not replace the selling points with bare part names",
+    "infographic_details": "real product usage scene; headline describes a supported use and subline explains its practical benefit",
     "set_scene": "lifestyle scene of the whole set in real use; headline names the moment or place of use, not a spec list",
     "set_family": "clean family lineup of every piece; headline names the complete set",
     "set_lineup": "set inventory sheet: family photo with numbered pieces and a piece-name list; bullets name the pieces or set benefits",
@@ -93,9 +110,9 @@ Requirements for EACH copy set:
 - key: exactly the given layout key.
 - headline: ONE punchy English phrase of 4 to 8 words (may use \\n for a balanced 2-line break). No period at the end.
 - subline: ONE supporting sentence of 8 to 16 words stating a concrete benefit or material fact. No period at the end.
-- bullets: {bullet_count} SHORT feature labels, each 1 to 3 words, Title Case, no punctuation.
+{bullet_rule}
 - Every headline must differ from the others in BOTH wording and angle. Do not reuse the same selling point across sets.
-- Bullets must express buyer benefits (e.g. "Snips Wires Cleanly", "Comfort Grip", "Rust Proof"). NEVER use raw size numbers or the product category itself as a feature label ("5 INCH SIZE", "HAND TOOL" style labels are forbidden).
+- Bullets must express buyer benefits. For keys other than infographic_hero, use short labels (e.g. "Snips Wires Cleanly", "Comfort Grip", "Rust Proof"). NEVER use raw size numbers or the product category itself as a feature label ("5 INCH SIZE", "HAND TOOL" style labels are forbidden).
 {benefit_rule}
 - All plain ASCII English. No emojis, no quotes, no hashtags. No absolute claims (best, No.1, #1, guaranteed, 100%, perfect).
 
@@ -204,7 +221,11 @@ def build_copy_set_messages(
             "\nThis is ONE single product, not a set, kit, bundle, or multi-pack. "
             "Never use set language such as 'everything included', 'sold separately', "
             "'all pieces', 'what is in the box', 'kit', or 'bundle'. "
-            "Do not present color variants as separate products."
+            "Do not present color variants as separate products. "
+            "Size choices or several copies displayed in supplier photos are not included pieces. "
+            "Do not use slogans such as 'one scissors three sizes', or claim multiple sizes "
+            "are included. This single-product rule overrides conflicting set/count wording "
+            "in the title and subject analysis."
         )
     if count > 1:
         facts += (
@@ -226,6 +247,14 @@ def build_copy_set_messages(
             "to 3 words; otherwise use the bare piece name."
         )
     bullets = max(2, min(6, int(bullet_count or 6)))
+    bullet_rule = _SHORT_BULLET_RULE.format(bullet_count=bullets)
+    if "infographic_hero" in keys:
+        bullet_rule = (
+            "For key infographic_hero only:\n" + _INFOGRAPHIC_BULLET_RULE
+            + "\nFor all other keys:\n" + bullet_rule
+            + "\nThe infographic_hero sentence rule overrides short labels and piece-name "
+            "bullets; keep close-up labels separate."
+        )
     return [
         {"role": "system", "content": _COPY_SYSTEM},
         {
@@ -235,12 +264,21 @@ def build_copy_set_messages(
                 category=str(category or "general").strip()[:120],
                 count=len(keys),
                 layout_lines=layout_lines,
-                bullet_count=bullets,
+                bullet_rule=bullet_rule,
                 benefit_rule=_BENEFIT_RULE,
             )
             + facts,
         },
     ]
+
+
+def _normalize_bullet_text(value: Any) -> str:
+    """只规范英文卖点中的常见 Unicode 标点，不删非英文内容或截短收益句。"""
+    return str(value or "").translate(str.maketrans({
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-",
+        "\u2026": "...", "\u00a0": " ", "\u202f": " ",
+    })).strip()
 
 
 def parse_copy_set_response(text: str, templates: Sequence[str]) -> dict[str, MarketingCopy]:
@@ -273,16 +311,16 @@ def parse_copy_set_response(text: str, templates: Sequence[str]) -> dict[str, Ma
         if key not in wanted or key in result or not headline:
             continue
         # 中文防护：headline 非 ASCII 整条丢弃（走保底文案），subline/bullets
-        # 非 ASCII 只丢该部分。
+        # 非 ASCII 只丢该部分；卖点先规范常见英文标点，保留完整收益句。
         if not headline.isascii():
             continue
         bullets_raw = item.get("bullets")
         bullets: list[str] = []
         if isinstance(bullets_raw, list):
             bullets = [
-                str(bullet or "").strip()
+                value
                 for bullet in bullets_raw
-                if str(bullet or "").strip() and str(bullet or "").strip().isascii()
+                if (value := _normalize_bullet_text(bullet)) and value.isascii()
             ][:6]
         subline = str(item.get("subline") or "").strip()
         if not subline.isascii():
@@ -342,7 +380,11 @@ def build_copy_messages(
             "\nThis is ONE single product, not a set, kit, bundle, or multi-pack. "
             "Never use set language such as 'everything included', 'sold separately', "
             "'all pieces', 'what is in the box', 'kit', or 'bundle'. "
-            "Do not present color variants as separate products."
+            "Do not present color variants as separate products. "
+            "Size choices or several copies displayed in supplier photos are not included pieces. "
+            "Do not use slogans such as 'one scissors three sizes', or claim multiple sizes "
+            "are included. This single-product rule overrides conflicting set/count wording "
+            "in the title and subject analysis."
         )
     if count > 1:
         facts += (
@@ -358,6 +400,16 @@ def build_copy_messages(
             "bullets for benefits."
         )
     bullets = max(2, min(6, int(bullet_count or 6)))
+    bullet_rule = (
+        _INFOGRAPHIC_BULLET_RULE
+        if str(template or "").strip() == "infographic_hero"
+        else _SHORT_BULLET_RULE.format(bullet_count=bullets)
+    )
+    if str(template or "").strip() == "infographic_hero":
+        facts += (
+            "\nFor infographic_hero, complete buyer-benefit sentences take precedence "
+            "over piece-name bullets; close-up cards have separate short labels."
+        )
     return [
         {"role": "system", "content": _COPY_SYSTEM},
         {
@@ -367,6 +419,7 @@ def build_copy_messages(
                 category=str(category or "general").strip()[:120],
                 layout_hint=layout_hint,
                 bullet_count=bullets,
+                bullet_rule=bullet_rule,
                 benefit_rule=_BENEFIT_RULE,
             )
             + facts,
@@ -378,7 +431,7 @@ def parse_copy_response(text: str) -> MarketingCopy | None:
     """容错解析豆包返回的 JSON 文案；拿不到就返回 None（调用方走保底文案）。
 
     中文防护：headline 带非 ASCII 直接拒收（画上图就是一张废图）；subline 非
-    ASCII 置空、bullet 非 ASCII 丢该条——保留安全的部分，不因一条词废整份。
+    ASCII 置空；bullet 先规范常见英文标点，再丢弃仍非 ASCII 的条目，保留完整句子。
     """
     raw = str(text or "").strip()
     if not raw:
@@ -397,9 +450,9 @@ def parse_copy_response(text: str) -> MarketingCopy | None:
     bullets = []
     if isinstance(bullets_raw, list):
         bullets = [
-            str(item or "").strip()
+            value
             for item in bullets_raw
-            if str(item or "").strip() and str(item or "").strip().isascii()
+            if (value := _normalize_bullet_text(item)) and value.isascii()
         ][:6]
     subline = str(data.get("subline") or "").strip()
     if not headline or not headline.isascii():
