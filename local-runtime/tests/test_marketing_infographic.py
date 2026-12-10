@@ -114,10 +114,10 @@ def test_infographic_hero_renders_only_available_real_cards(count) -> None:
         category_id="hand_tools",
     )
     assert html.count('class="case"') == count
-    assert f"grid-template-columns:repeat({count},1fr);grid-template-rows:minmax(0,1fr)" in html
+    assert f"grid-template-columns:repeat({count},minmax(0,1fr));grid-template-rows:minmax(0,1fr)" in html
     if count == 1:
         assert 'class="cases is-band is-single"' in html
-        assert ".cases.is-single{left:33%;right:33%}" in html
+        assert ".cases.is-single{grid-template-columns:minmax(0,1fr)}" in html
     else:
         assert 'class="cases is-band"' in html
     for _content, label in details:
@@ -174,8 +174,8 @@ def test_infographic_theme_follows_category_brightness() -> None:
         category_id="hand_tools",
         style_template="dark",
     )
-    assert "#08090b" in dark
-    assert "background:rgba(0,0,0,.88);color:#fff" in dark
+    assert "#08090b" not in dark
+    assert "background:#f2f0eb" in dark
 
 
 def test_infographic_style_template_overrides_category() -> None:
@@ -198,7 +198,7 @@ def test_infographic_style_template_overrides_category() -> None:
         category_id="apparel_accessories",
         style_template="dark",
     )
-    assert "#08090b" in bag_dark
+    assert "#08090b" not in bag_dark
 
 
 def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() -> None:
@@ -206,23 +206,24 @@ def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() ->
         "infographic_hero", hero=_photo(), copy=_copy(), details=_details(4),
         category_id="hand_tools",
     )
-    assert 'class="hero-pane"><img' in html
-    assert ".hero-pane{position:absolute;left:45%;right:3%;top:3%;bottom:29%;" in html
+    assert 'class="hero-pane has-cutout"><img' in html or 'class="hero-pane"><img' in html
+    assert 'class="stage layout-vertical"' in html
+    assert ".hero-pane{position:absolute;left:4%;right:4%;top:3%;height:55%;" in html
+    assert "background:#f2f0eb" in html
+    assert "#0c90" not in html
     assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
-    assert ".cases{position:absolute;left:4%;right:4%;bottom:3%;height:24%;" in html
+    assert ".cases{position:absolute;left:5%;right:5%;top:88%;height:9%;" in html
     assert "height:100%;object-fit:cover" in html
-    assert "border:2px solid var(--acc)" in html
+    assert "border:1.5px solid var(--acc)" in html
     assert "background:rgba(255,255,255,.95);color:#1f2328" in html
     assert '>Handle</b></div></div>' not in html
 
 
 @pytest.mark.parametrize("count", [2, 3])
-@pytest.mark.parametrize("seed, layout, cases", [
-    (0, "bottom", "is-band"),
-    (1, "left-bottom", "is-mosaic"),
-    (2, "right-bottom", "is-stack"),
-])
-def test_infographic_seed_selects_arrangement_and_preserves_images(count, seed, layout, cases) -> None:
+def test_infographic_uses_vertical_arrangement_and_preserves_images(count) -> None:
+    seed = 0
+    layout = "vertical"
+    cases = "is-band"
     hero = _photo(0, 1)
     details = _details(count)
     options = dict(hero=hero, copy=_copy(), details=details, category_id="hand_tools")
@@ -237,30 +238,23 @@ def test_infographic_seed_selects_arrangement_and_preserves_images(count, seed, 
     hero_url = b64encode(hero).decode()
     assert f'class="hero-pane"><img src="data:image/jpeg;base64,{hero_url}"' in html
     assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
-    assert "padding:1.4%;overflow:hidden" in html
+    assert "padding:1%;overflow:hidden" in html
+    assert "width:100%;height:100%;object-fit:contain" in html
     previous = html.index(f'class="cases {cases}{extra}"')
     for content, label in details:
         detail_url = b64encode(content).decode()
         image = html.index(f'class="case"><img src="data:image/jpeg;base64,{detail_url}"', previous)
         previous = html.index(f'>{label}</b></div></div>', image)
 
-    if layout == "left-bottom":
-        assert ".cases.is-mosaic{right:56%;grid-template-columns:repeat(2,minmax(0,1fr))}" in html
-        assert ".is-mosaic.has-three .case:first-child{grid-row:span 2}" in html
-    if layout == "right-bottom":
-        assert ".layout-right-bottom .hero-pane{left:3%;right:45%}" in html
-        assert ".cases.is-stack{left:56%;grid-template-columns:minmax(0,1fr);" in html
-        assert f"grid-template-rows:repeat({count},minmax(0,1fr))" in html
 
 
 @pytest.mark.parametrize("count", [0, 1])
-@pytest.mark.parametrize("seed", [1, 2])
-def test_infographic_uses_bottom_when_side_layout_has_too_few_cards(count, seed) -> None:
+def test_infographic_keeps_vertical_layout_with_fewer_cards(count) -> None:
     html = build_infographic_html(
-        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=seed,
+        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=7,
         details=[*_details(count), (b"", "Missing image"), (_photo(), " ")],
     )
-    assert 'class="stage layout-bottom"' in html
+    assert 'class="stage layout-vertical"' in html
     assert html.count('class="case"') == count
     if count:
         assert 'class="cases is-band is-single"' in html
@@ -441,7 +435,7 @@ def test_compose_routes_infographic_templates(monkeypatch) -> None:
             skeleton="S1",
         )
         assert out == b"jpeg"
-    assert 'class="stage layout-right-bottom"' in rendered[0]
+    assert 'class="stage layout-vertical"' in rendered[0]
     assert 'class="bg"' in rendered[1]
 
 

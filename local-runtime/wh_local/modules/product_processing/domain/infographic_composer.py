@@ -57,7 +57,7 @@ _ICON_PATHS: dict[str, str] = {
 }
 
 _CASE_ICONS = ("wrench", "home", "bike", "tree")
-_HERO_LAYOUTS = ("bottom", "left-bottom", "right-bottom")
+_HERO_LAYOUTS = ("vertical",)
 
 
 def icon_svg(name: str, color: str, size: int, stroke_width: float = 1.8) -> str:
@@ -461,28 +461,21 @@ def _hero_document(
     # 共通模板优先：工具也能选亮色，包袋也能选暗色；auto 才按品类回落。
     style = resolve_style_template(style_template, category_id)
     bright = style_is_bright(style)
-    if style == "white":
-        page = "#ffffff"
-        stage_bg = "linear-gradient(160deg,#ffffff 0%,#fbfbfb 55%,#f5f5f5 100%)"
-    elif bright:
-        page = "#f4efe6"
-        stage_bg = "linear-gradient(160deg,#faf6ef 0%,#f2ebdf 55%,#ece2d3 100%)"
-    else:
-        page = "#08090b"
-        stage_bg = "linear-gradient(160deg,#101216 0%,#0a0b0e 55%,#07080a 100%)"
-    ink = "#1f2328" if bright else "#fff"
-    sub_ink = "rgba(31,35,40,.78)" if bright else "rgba(255,255,255,.82)"
-    highlight_ink = "var(--acc2)" if bright else "var(--acc-light)"
-    grain = "rgba(31,35,40,.025)" if bright else "rgba(255,255,255,.018)"
-    h1_shadow = "0 6px 22px rgba(255,255,255,.30)" if bright else "0 10px 36px rgba(0,0,0,.6)"
-    case_bg = "#ffffff" if bright else "#111317"
-    cap_bg = "rgba(255,255,255,.95)" if bright else "rgba(0,0,0,.88)"
-    case_shadow = "0 14px 32px rgba(60,48,32,.16)" if bright else "0 14px 32px rgba(0,0,0,.46)"
-    chip_bg = "rgba(255,255,255,.55)" if bright else "rgba(255,255,255,.08)"
-    chip_border = "rgba(31,35,40,.16)" if bright else "rgba(255,255,255,.18)"
+    page = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#f7f5f1")
+    stage_bg = "linear-gradient(155deg,#ffffff 0%,#f8f7f4 62%,#f0eee9 100%)"
+    ink = "#1f2328"
+    sub_ink = "rgba(31,35,40,.78)"
+    highlight_ink = "var(--acc2)"
+    grain = "rgba(31,35,40,.025)"
+    h1_shadow = "0 6px 22px rgba(255,255,255,.30)"
+    case_bg = "#ffffff"
+    cap_bg = "rgba(255,255,255,.95)"
+    case_shadow = "0 14px 32px rgba(60,48,32,.16)"
+    chip_bg = "rgba(255,255,255,.72)"
+    chip_border = "rgba(31,35,40,.14)"
     from .html_composer import studio_product_cutout  # noqa: PLC0415
 
-    hero_bg = _edge_tint(hero, page)
+    hero_bg = "#f2f0eb"
     try:
         foreground = studio_product_cutout(hero)
     except (OSError, ValueError, RuntimeError):
@@ -505,14 +498,8 @@ def _hero_document(
         else ""
     )
     card_count = len(cards)
-    layout = "bottom"
-    if card_count >= 2:
-        layout = _HERO_LAYOUTS[int(variant_seed or 0) % len(_HERO_LAYOUTS)]
-    case_class = {
-        "bottom": "cases is-band is-single" if card_count == 1 else "cases is-band",
-        "left-bottom": "cases is-mosaic" + (" has-three" if card_count == 3 else ""),
-        "right-bottom": "cases is-stack",
-    }[layout]
+    layout = "vertical"
+    case_class = "cases is-band is-single" if card_count == 1 else "cases is-band"
     cases_html = (
         f'<div class="{case_class}">{_cards_html(cards, size)}</div>' if cards else ""
     )
@@ -525,84 +512,60 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   radial-gradient(70% 50% at 84% 8%,var(--acc-light),transparent 62%);opacity:{'.07' if bright else '.18'}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:1;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 30px)}}
-.hero-pane{{position:absolute;left:45%;right:3%;top:3%;bottom:{'29%' if cards else '3%'};
-  border-radius:{size * 0.014}px;padding:1.4%;overflow:hidden;
-  background:{hero_bg};box-shadow:{case_shadow}}}
+.hero-pane{{position:absolute;left:4%;right:4%;top:3%;height:55%;
+  border-radius:{size * 0.018}px;padding:1%;overflow:hidden;
+  background:{hero_bg};box-shadow:0 18px 42px rgba(60,48,32,.14)}}
 .hero-pane::before{{content:"";position:absolute;inset:0;
-  background:radial-gradient(ellipse at 43% 34%,{hero_bg},transparent 72%),
-    linear-gradient(148deg,{hero_bg},var(--acc));opacity:.62}}
+  background:radial-gradient(ellipse at 50% 38%,#ffffff 0%,#f7f5f0 65%,#eeece6 100%)}}
 .hero-pane img{{position:relative;display:block;width:100%;height:100%;object-fit:contain}}
-.hero-pane.has-cutout img{{filter:drop-shadow(0 {size * .022}px {size * .019}px #160e172f)}}
-.left{{position:absolute;left:4%;top:5.5%;width:40%;display:flex;flex-direction:column;z-index:2}}
-.kicker{{font-family:{body_font};font-size:{size * 0.015}px;letter-spacing:{size * 0.00375}px;
-  color:{highlight_ink};font-weight:700;text-transform:uppercase;margin-bottom:{size * 0.010}px}}
-h1{{font-size:{size * 0.042}px;line-height:.99;letter-spacing:-1px;text-transform:uppercase;
-  font-style:italic;text-shadow:{h1_shadow};overflow-wrap:anywhere}}
+.hero-pane.has-cutout img{{filter:drop-shadow(0 {size * .018}px {size * .018}px rgba(28,30,34,.20))}}
+.left{{position:absolute;left:5%;right:5%;top:58%;bottom:4%;display:flex;flex-direction:column;z-index:2}}
+.kicker{{font-family:{body_font};font-size:{size * 0.011}px;letter-spacing:{size * 0.0025}px;
+  color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * 0.004}px}}
+h1{{font-size:{size * 0.030}px;line-height:.98;letter-spacing:0;text-transform:uppercase;
+  font-style:italic;overflow-wrap:anywhere}}
 h1 span{{color:{highlight_ink}}}
-.sub{{margin-top:{size * 0.012}px;font-family:{body_font};font-size:{size * 0.017}px;
-  line-height:1.35;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
-.ribbon{{margin-top:{size * 0.020}px;width:78%;height:{size * 0.036}px;
+.sub{{margin-top:{size * 0.004}px;font-family:{body_font};font-size:{size * 0.0105}px;
+  line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
+.ribbon{{margin-top:{size * 0.008}px;width:100%;height:{size * 0.028}px;
   background:linear-gradient(90deg,var(--acc),var(--acc2));display:flex;align-items:center;
-  padding-left:{size * 0.018}px;transform:skewX(-9deg);
-  box-shadow:0 12px 30px rgba(0,0,0,.45)}}
-.ribbon b{{transform:skewX(9deg);font-family:{body_font};font-size:{size * 0.015}px;
-  letter-spacing:2px;text-transform:uppercase;color:#fff}}
+  padding-left:{size * 0.014}px;border-radius:{size * 0.004}px}}
+.ribbon b{{font-family:{body_font};font-size:{size * 0.012}px;
+  letter-spacing:1.5px;text-transform:uppercase;color:#fff}}
 /* 内容模块：按商品种子自动换（规格标签 / 场景标签），模板骨架不变。 */
-.mod{{margin-top:{size * 0.018:.0f}px;display:flex;flex-wrap:wrap;align-items:center;
-  gap:{size * 0.010:.0f}px;max-width:{size * 0.40:.0f}px}}
-.mod-cap{{font-family:{body_font};font-size:{size * 0.0125:.0f}px;font-weight:800;
-  letter-spacing:2px;text-transform:uppercase;color:var(--acc)}}
-.mod-chip{{font-family:{body_font};font-size:{size * 0.0125:.0f}px;font-weight:700;
-  letter-spacing:.6px;text-transform:uppercase;color:{ink};
-  padding:{size * 0.006:.0f}px {size * 0.013:.0f}px;border-radius:99px;
-  border:1.5px solid {chip_border};background:{chip_bg}}}
-.benefits{{margin-top:{size * 0.032}px;display:flex;flex-direction:column;gap:{size * 0.019}px}}
-.benefit{{display:flex;align-items:center;gap:{size * 0.012}px}}
-.bic{{width:{size * 0.040}px;height:{size * 0.040}px;flex:0 0 {size * 0.040}px;
-  border-radius:{size * 0.011}px;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(160deg,var(--acc),var(--acc2));
-  box-shadow:0 10px 24px rgba(0,0,0,.42)}}
-.benefit b{{font-size:{size * 0.017}px;line-height:1.12;text-transform:uppercase;
-  letter-spacing:.2px;max-width:{size * 0.36}px;overflow-wrap:anywhere}}
-.cases{{position:absolute;left:4%;right:4%;bottom:3%;height:24%;display:grid;
-  grid-template-columns:repeat({max(1, card_count)},1fr);grid-template-rows:minmax(0,1fr);
-  gap:{size * 0.018}px;z-index:2}}
-.cases.is-single{{left:33%;right:33%}}
-.case{{position:relative;min-width:0;border:2px solid var(--acc);border-radius:{size * 0.009}px;
+.mod{{position:absolute;right:0;top:0;display:flex;align-items:center;gap:{size * 0.006}px;
+  max-width:60%;overflow:hidden}}
+.mod-cap{{font-family:{body_font};font-size:{size * 0.009}px;font-weight:800;
+  letter-spacing:1px;text-transform:uppercase;color:var(--acc)}}
+.mod-chip{{font-family:{body_font};font-size:{size * 0.0085}px;font-weight:700;
+  letter-spacing:0;text-transform:uppercase;color:{ink};white-space:nowrap;overflow:hidden;
+  padding:{size * 0.004}px {size * 0.008}px;border-radius:99px;
+  border:1px solid {chip_border};background:{chip_bg}}}
+.benefits{{margin-top:{size * 0.009}px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:{size * 0.012}px;min-height:0}}
+.benefit{{display:flex;align-items:flex-start;gap:{size * 0.007}px;min-width:0}}
+.bic{{width:{size * 0.025}px;height:{size * 0.025}px;flex:0 0 {size * 0.025}px;
+  border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(160deg,var(--acc),var(--acc2))}}
+.bic svg{{width:68%;height:68%}}
+.benefit b{{font-size:{size * 0.0105}px;line-height:1.15;text-transform:uppercase;
+  letter-spacing:0;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;
+  overflow:hidden;overflow-wrap:anywhere}}
+.cases{{position:absolute;left:5%;right:5%;top:88%;height:9%;display:grid;
+  grid-template-columns:repeat({max(1, card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);
+  gap:{size * 0.012}px;z-index:2}}
+.cases.is-single{{grid-template-columns:minmax(0,1fr)}}
+.case{{position:relative;min-width:0;border:1.5px solid var(--acc);border-radius:{size * 0.008}px;
   overflow:hidden;background:{case_bg};box-shadow:{case_shadow}}}
 .case img{{width:100%;height:100%;object-fit:cover;display:block}}
-.case-badge{{position:absolute;left:{size * 0.008}px;top:{size * 0.008}px;
-  width:{size * 0.030}px;height:{size * 0.030}px;border-radius:50%;
-  background:var(--acc2);display:flex;align-items:center;justify-content:center;
-  box-shadow:0 8px 18px rgba(0,0,0,.45)}}
-.case-cap{{position:absolute;left:0;right:0;bottom:0;padding:{size * 0.011}px {size * 0.010}px;
+.case-badge{{position:absolute;left:{size * 0.006}px;top:{size * 0.006}px;
+  width:{size * 0.022}px;height:{size * 0.022}px;border-radius:50%;
+  background:var(--acc2);display:flex;align-items:center;justify-content:center}}
+.case-badge svg{{width:65%;height:65%}}
+.case-cap{{position:absolute;left:0;right:0;bottom:0;padding:{size * 0.006}px {size * 0.007}px;
   background:{cap_bg};color:{ink}}}
-.case-cap b,.case-cap span{{display:block;font-size:{size * 0.015}px;line-height:1.15;
-  text-transform:uppercase;letter-spacing:.3px;overflow-wrap:anywhere}}
-/* 侧下预设把照片与卡片放在各自列内，主图可用到画布底部。 */
-.layout-left-bottom .hero-pane,.layout-right-bottom .hero-pane{{bottom:3%}}
-.layout-right-bottom .hero-pane{{left:3%;right:45%}}
-.layout-right-bottom .left{{left:auto;right:4%}}
-.left.has-cases{{bottom:28%;gap:{size * 0.008}px}}
-.layout-left-bottom .left.has-cases,.layout-right-bottom .left.has-cases{{bottom:35%}}
-.left.has-cases .kicker,.left.has-cases .sub,.left.has-cases .ribbon,
-.left.has-cases .mod,.left.has-cases .benefits{{margin:0}}
-.left.has-cases .mod{{flex-wrap:nowrap;overflow:hidden}}
-.left.has-cases .mod-chip{{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.left.has-cases .ribbon,.left.has-cases .mod{{flex-shrink:0}}
-.left.has-cases .benefits{{flex:1;min-height:0;gap:{size * 0.006}px}}
-.left.has-cases .benefit{{flex:1;min-height:0}}
-.left.has-cases .benefit b{{font-size:{size * 0.014}px;display:-webkit-box;
-  -webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}}
-.left.has-cases .bic{{width:{size * 0.031}px;height:{size * 0.031}px;flex-basis:{size * 0.031}px}}
-.cases.is-mosaic,.cases.is-stack{{height:31%;gap:{size * 0.010}px}}
-.cases.is-mosaic{{right:56%;grid-template-columns:repeat(2,minmax(0,1fr))}}
-.cases.is-mosaic.has-three{{grid-template-rows:repeat(2,minmax(0,1fr))}}
-.is-mosaic.has-three .case:first-child{{grid-row:span 2}}
-.cases.is-stack{{left:56%;grid-template-columns:minmax(0,1fr);
-  grid-template-rows:repeat({max(1, card_count)},minmax(0,1fr))}}
-.is-stack .case{{display:grid;grid-template-columns:58% minmax(0,1fr);grid-template-rows:minmax(0,1fr)}}
-.is-stack .case-cap{{position:static;display:flex;flex-direction:column;justify-content:center}}
+.case-cap b,.case-cap span{{display:block;font-size:{size * 0.009}px;line-height:1.08;
+  text-transform:uppercase;letter-spacing:0;overflow-wrap:anywhere}}
 </style></head><body><div class="stage layout-{layout}">
 <div class="glow"></div>
 <div class="grain"></div>

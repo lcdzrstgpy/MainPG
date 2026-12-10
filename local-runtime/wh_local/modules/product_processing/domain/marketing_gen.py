@@ -252,9 +252,11 @@ _COMPOSITIONS: dict[str, str] = {
     ),
     # 信息图 A：商品在右半幅，左半幅留干净背景给文案与左下角小卡。
     "infographic_hero": (
-        "Square product photo of the exact product in the reference images, large and fully visible, "
-        "positioned slightly right of centre with a dark uncluttered background and a clean open area "
-        "on the left for a short headline. Soft studio key light, realistic materials."
+        "Square studio product photo of the exact product in the reference images, shown in a bold "
+        "vertical presentation and filling most of the canvas while remaining fully visible. Use a "
+        "bright soft white or pale neutral seamless studio background with a gentle contact shadow; "
+        "no dark brown or charcoal backdrop, no large empty side panel, no props. Soft even studio "
+        "light, natural colour, crisp realistic materials."
     ),
     # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜、优先不露脸。
     "infographic_details": (
@@ -280,10 +282,10 @@ _COMPOSITIONS: dict[str, str] = {
 _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     "bright": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is "
-            "clean bright uncluttered background with nothing in it; strong subject separation, "
-            "soft contact shadow, rich texture and colour, never washed out."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Bright "
+            "pale seamless studio background, gentle contact shadow, no side text panel or props; "
+            "strong subject separation, rich realistic texture and colour, never washed out."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
@@ -295,10 +297,10 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     },
     "white": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is "
-            "clean pure white background with nothing in it, soft shadowless studio light, "
-            "crisp edges and a soft contact shadow so the product separates from the white."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Pure "
+            "white seamless background, crisp edges and a gentle contact shadow; no side text "
+            "panel, props or large empty areas."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
@@ -309,9 +311,10 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     },
     "lifestyle": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is a "
-            "clean softly blurred home background, natural daylight, strong subject separation."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Use a "
+            "bright pale neutral studio background with soft natural daylight and a gentle contact "
+            "shadow; no side text panel, dark backdrop, props or large empty areas."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
@@ -644,7 +647,7 @@ def _apply_people_rule(text: str, people_ok: bool) -> str:
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 _TEMPLATE_JUDGE_HINTS = {
     "headline_hero": "a single large product on a seamless studio backdrop, with no room or environment",
-    "infographic_hero": "a large complete product on the right, with clean left-side space for the highlights; the photo layer has no lettering or inset cards",
+    "infographic_hero": "a large complete product filling most of a vertical photo area; the photo layer has no lettering, inset cards or large empty side panel",
     "infographic_details": "a believable real use or wearing scene with the product as focal point; prefer no visible face, but a face is allowed",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
     "material_macro": "clean commercial product photography with truthful material texture; material details are photographic evidence, not invented finish",
@@ -992,6 +995,11 @@ def build_prompt(
         frame_fit = ""
     elif key in _SCENE_TEMPLATES:
         frame_fit = _SCENE_FRAME_FIT
+    elif key == "infographic_hero":
+        frame_fit = (
+            "Keep the full product visible with a slim 3-5% safety margin; let it fill the "
+            "vertical photo area, never shrink it to make large empty text panels."
+        )
     else:
         frame_fit = _FRAME_FIT
     # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认

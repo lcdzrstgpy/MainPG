@@ -180,6 +180,12 @@ def test_infographic_headline_uses_product_color_over_scene_background() -> None
         html = build_infographic_html("infographic_hero", hero=hero, copy=MarketingCopy("Product View"))
         assert f'--acc2:{palette["dark"]}' in html
         assert "<span>Product View</span>" in html
+        for style in ("auto", "bright", "white", "lifestyle"):
+            prompt = build_prompt("infographic_hero", "hand_tools", style_template=style)
+            assert "bold vertical presentation" in prompt
+            assert "most of the canvas" in prompt
+            assert "side text panel" in prompt
+            assert "3-5% safety margin" in prompt
     red, green = [tuple(bytes.fromhex(value[1:])) for value in accents]
     assert red[0] > max(red[1:]) and green[1] > max(green[0], green[2])
 
