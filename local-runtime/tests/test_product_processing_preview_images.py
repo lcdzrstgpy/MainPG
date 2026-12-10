@@ -266,6 +266,32 @@ def test_source_detail_library_images_are_not_projected_as_detail_images(tmp_pat
     assert media_assets.get_asset(str(source["id"]), "workspace-a") is not None
 
 
+def test_finalize_snapshot_replay_tolerates_request_metadata_drift(tmp_path: Path) -> None:
+    """同一份导出快照换一个幂等键重试时必须返回已有 run。
+
+    请求哈希里含 expected_preview_revision 等 CAS 元数据，客户端或服务端字段升级后
+    同一份内容会算出不同哈希；如果据此 409，用户重新加载（重新算键）也会永远卡住。
+    """
+    service, task, draft_id = _finished_service(tmp_path)
+    repository = service.preview_images.repository
+    snapshot = [{"product_draft_id": draft_id}]
+    first = repository.create_finalize_run(
+        workspace_id="workspace-a",
+        task_id=task["id"],
+        snapshot=snapshot,
+        request_hash="a" * 64,
+        idempotency_key="finalize-drift-1",
+    )
+    repeated = repository.create_finalize_run(
+        workspace_id="workspace-a",
+        task_id=task["id"],
+        snapshot=snapshot,
+        request_hash="b" * 64,
+        idempotency_key="finalize-drift-2",
+    )
+    assert repeated["id"] == first["id"]
+
+
 def test_finalize_publishes_only_retained_assets_and_replays_idempotently(tmp_path: Path) -> None:
     service, task, draft_id = _finished_service(tmp_path)
     retained = service.register_preview_upload(

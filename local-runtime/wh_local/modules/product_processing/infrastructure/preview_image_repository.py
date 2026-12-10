@@ -1069,6 +1069,7 @@ class PreviewImageRepository:
                     PreviewFinalizeRunRow.idempotency_key == stored_key,
                 )
             )
+            matched_by_snapshot = False
             if row is None:
                 # A semantically identical snapshot may have won through the
                 # separate snapshot uniqueness boundary with another key.
@@ -1079,11 +1080,20 @@ class PreviewImageRepository:
                         PreviewFinalizeRunRow.snapshot_hash == digest,
                     )
                 )
+                matched_by_snapshot = row is not None
             if row is None:
                 raise PreviewPublicationConflict(
                     "preview finalization run could not be loaded"
                 )
-            if row.request_hash and row.request_hash != request_digest:
+            # 快照哈希一致说明导出内容完全相同，属于幂等重放，直接返回已有 run。
+            # request_hash 里含 expected_preview_revision 等 CAS 元数据，客户端或
+            # 服务端字段升级后，同一份内容也会算出不同哈希；据此拒绝会让用户换键
+            # 重试也永远卡在「重复提交」。
+            if (
+                not matched_by_snapshot
+                and row.request_hash
+                and row.request_hash != request_digest
+            ):
                 raise PreviewIdempotencyConflict(
                     "preview finalization request conflicts with the stored run"
                 )
