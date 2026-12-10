@@ -2489,6 +2489,73 @@ class PreviewImageService:
             )
             raise
 
+    def ensure_public_urls(
+        self, values: Sequence[Any], workspace_id: str
+    ) -> dict[str, str]:
+        """把最终保留图片发布到图床，返回「原地址 → 公网地址」映射。
+
+        严格口径：映射值为空串表示该图没有通过图床（资产已删、上传失败等），
+        调用方据此把商品标记为发布失败、不允许进入产品库展示。
+        已发布过的资产直接复用 ``public_url``；多张图并发发布，单张失败不影响其他张。
+        已经是可信公网地址的（如采集原图兜底）原样返回。
+        """
+        mapping: dict[str, str] = {}
+        pending: list[tuple[str, dict[str, Any]]] = []
+        for raw in values or []:
+            value = str(raw or "").strip()
+            if not value or value in mapping:
+                continue
+            mapping[value] = ""
+            lowered = value.lower()
+            if lowered.startswith(("http://", "https://")):
+                if self._trusted(value) or (lowered.startswith("https://") and is_safe_external_url(value)):
+                    mapping[value] = value
+                continue
+            asset_id = self._preview_asset_id(value)
+            if not asset_id:
+                continue
+            asset = self.repository.get_asset(asset_id, workspace_id)
+            if asset is None:
+                continue
+            existing = self._safe_public_value(asset.get("public_url"))
+            if existing and self._trusted(existing):
+                mapping[value] = existing
+                continue
+            pending.append((value, asset))
+        if not pending:
+            return mapping
+
+        def _publish_one(value: str, asset: dict[str, Any]) -> str:
+            materialized = self._materialize(asset, workspace_id)
+            digest = str(materialized.get("content_hash") or "")
+            if not digest:
+                raise ValueError("image asset has no content hash")
+            url = self._safe_public_value(
+                self._publish_hash(digest, materialized, workspace_id)
+            )
+            if not url:
+                raise ValueError("publisher returned an empty URL")
+            self.repository.mark_asset_reused_public_url(
+                str(asset.get("id") or ""), workspace_id, url, content_hash=digest
+            )
+            return url
+
+        with ThreadPoolExecutor(
+            max_workers=min(self.max_publish_workers, len(pending))
+        ) as pool:
+            futures = {
+                pool.submit(_publish_one, value, asset): value
+                for value, asset in pending
+            }
+            for future, value in futures.items():
+                try:
+                    mapping[value] = future.result()
+                except Exception:  # noqa: BLE001 - 单张失败只影响该图，由调用方判失败
+                    logger.warning(
+                        "final image publish failed value=%s", value[:80], exc_info=True
+                    )
+        return mapping
+
     def _publish_with_retry(
         self,
         content: bytes,

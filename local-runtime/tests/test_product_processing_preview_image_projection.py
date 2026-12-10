@@ -45,7 +45,7 @@ def test_preview_export_readiness_blocks_incomplete_manifest() -> None:
         assets,
     )
     assert incomplete["exportable"] is False
-    assert any("轮播图需 4 张" in item for item in incomplete["export_blockers"])
+    assert any("轮播图至少需 4 张" in item for item in incomplete["export_blockers"])
     assert any("详情图未生成" in item for item in incomplete["export_blockers"])
 
     complete_assets = [

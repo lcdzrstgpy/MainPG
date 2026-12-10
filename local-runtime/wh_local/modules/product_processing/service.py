@@ -18689,6 +18689,50 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             media_operator_hint = ""
             media_debug_hint = ""
             media_retryable = False
+        # 最终图片先过图床：产品库/货源台账只认公网地址，清草稿删本地资产也不受影响。
+        # 严格口径：轮播主图没有全部拿到公网地址时，标记发布失败，不进入产品库展示。
+        carousel_public_urls: list[str] = []
+        detail_public_urls: list[str] = []
+        publication_status = "empty"
+        publication_error = ""
+        if (
+            not preflight_only
+            and final_status == "completed"
+            and grid_image_paths
+            and getattr(self, "preview_images", None) is not None
+        ):
+            publish_config = self.engine_status()["diagnostics"]["config"]
+            if not bool(publish_config.get("media_publish_configured")):
+                publication_status = "unconfigured"
+                ai_notes.append("publication:unconfigured")
+            else:
+                try:
+                    published = self.preview_images.ensure_public_urls(
+                        [*grid_image_paths, *detail_image_paths], workspace_id
+                    )
+                    carousel_public_urls = [
+                        published.get(str(value or "").strip(), "")
+                        for value in grid_image_paths
+                    ]
+                    detail_public_urls = [
+                        published.get(str(value or "").strip(), "")
+                        for value in detail_image_paths
+                    ]
+                    missing = sum(1 for url in carousel_public_urls if not url)
+                    if missing:
+                        publication_status = "failed"
+                        publication_error = (
+                            f"carousel_publish_failed:{missing}/{len(carousel_public_urls)}"
+                        )
+                        ai_notes.append(
+                            f"publication:failed:{missing}/{len(carousel_public_urls)}"
+                        )
+                    else:
+                        publication_status = "published"
+                except Exception as exc:  # noqa: BLE001 - 发布失败按严格口径标记
+                    publication_status = "failed"
+                    publication_error = str(exc)[:200]
+                    ai_notes.append("publication:failed:exception")
         result = {
             "product_draft_id": draft["id"],
             "candidate_id": raw.get("candidate_id") or draft.get("candidate_id"),
@@ -18725,6 +18769,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "target_language": target_language,
             "target_language_label": language_profile(target_language)["label"],
             "carousel_image_paths": grid_image_paths,
+            "carousel_public_urls": carousel_public_urls,
+            "detail_public_urls": detail_public_urls,
+            "publication_status": publication_status,
+            "publication_error": publication_error,
             "image_manifest": image_manifest,
             "image_manifest_v2": image_manifest_v2,
             "media_contract_version": int(draft.get("media_contract_version") or 1),

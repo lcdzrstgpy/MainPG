@@ -377,11 +377,14 @@ class SourcingLedgerRepository:
                 rows = connection.execute(
                     "SELECT i.skc AS skc, "
                     "COALESCE(NULLIF(i.title, ''), json_extract(i.result_json, '$.optimized_title')) AS title, "
+                    "json_extract(i.result_json, '$.carousel_public_urls[0]') AS public_image, "
                     "json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed_image, "
                     "COALESCE(NULLIF(i.image_url, ''), json_extract(i.result_json, '$.image_url')) AS source_image "
                     "FROM product_processing_task_items i "
                     "JOIN product_processing_tasks t ON t.id = i.task_id "
                     "WHERE t.workspace_id = ? AND i.skc LIKE 'PP-%' AND i.status = 'completed' "
+                    # 严格口径：图床发布失败的成品不允许进入产品库展示。
+                    "AND COALESCE(json_extract(i.result_json, '$.publication_status'), 'legacy') <> 'failed' "
                     "ORDER BY i.id DESC LIMIT ?",
                     (workspace, limit),
                 ).fetchall()
@@ -393,8 +396,10 @@ class SourcingLedgerRepository:
                     continue
                 titles[skc] = {
                     "title": _text(row["title"]),
-                    # 处理后的主图（带新签名）；没有处理结果时回退采集原图。
-                    "image_url": _preview_url(connection, row["processed_image"])
+                    # 图床公网地址优先；历史数据没有图床地址时回退本地重签地址，
+                    # 再没有就回退采集原图。
+                    "image_url": _text(row["public_image"])
+                    or _preview_url(connection, row["processed_image"])
                     or _text(row["source_image"]),
                     # 采集原图（外链稳定），入产品库等需要长期有效的场景用它。
                     "source_image_url": _text(row["source_image"]),
