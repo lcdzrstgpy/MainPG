@@ -53,6 +53,259 @@ def test_marketing_image_budgets_are_independent_per_product_and_reset_per_run()
     assert image_budget.budget_for(91001, 91003) is other
 
 
+def test_image_budget_legacy_counter_and_note() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    budget = ImageBudget(2)
+    budget.release()
+    assert (budget.total, budget.used, budget.remaining) == (2, 0, 2)
+    assert budget.try_reserve() is True
+    assert budget.try_reserve() is True
+    assert budget.try_reserve() is False
+    assert budget.note() == "budget:2/2≈0.03"
+    budget.release()
+    assert (budget.used, budget.remaining) == (1, 1)
+    assert ImageBudget(0).total == 1
+
+
+def test_image_budget_scopes_protect_own_slots_and_share_free_capacity() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(6)
+    root.protect("detail", 2)
+    root.protect("person", 1)
+    detail = root.scope("detail")
+    person = root.scope("person")
+    assert detail is root.scope("detail")
+    assert (root.remaining, detail.remaining, person.remaining) == (3, 5, 4)
+    assert all(root.try_reserve() for _ in range(3))
+    assert root.try_reserve() is False
+    assert all(detail.try_reserve() for _ in range(2))
+    assert detail.try_reserve() is False
+    assert person.try_reserve() is True
+    assert person.try_reserve() is False
+    assert (root.used, detail.used, person.used) == (6, 2, 1)
+    assert detail.total == person.total == root.total == 6
+    assert detail.note() == "budget:2/6≈0.03"
+    assert root.note() == "budget:6/6≈0.09"
+
+    root.release()
+    assert detail.try_reserve() is True
+    assert (root.used, detail.used, detail.remaining) == (6, 3, 0)
+
+
+def test_image_budget_protect_replaces_remaining_and_clamps_without_stealing() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(5)
+    assert root.try_reserve() is True
+    root.protect("a", 2)
+    root.protect("a", 2)
+    assert root.remaining == 2
+    root.protect("b", 100)
+    assert root.remaining == 0
+    root.protect("a", 100)
+    assert root.scope("a").remaining == 2
+    assert root.scope("b").remaining == 2
+    root.protect("a", 1)
+    assert root.remaining == 1
+    root.protect("a", -10)
+    assert root.remaining == 2
+    root.protect("b", 0)
+    assert root.remaining == 4
+
+
+@pytest.mark.parametrize("release_order", [(0, 1), (1, 0)])
+def test_image_budget_out_of_order_refunds_restore_protection_conservatively(release_order) -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(3)
+    root.protect("detail", 1)
+    requests = [root.scope("detail"), root.scope("detail")]
+    assert all(request.try_reserve() for request in requests)
+    assert root.try_reserve() is True
+    requests[release_order[0]].release()
+    assert (root.used, root.remaining, requests[0].remaining) == (2, 0, 1)
+    assert root.try_reserve() is False
+    requests[release_order[1]].release()
+    assert (root.used, root.remaining, requests[0].remaining) == (1, 1, 2)
+    requests[0].release()
+    assert root.used == 1
+
+
+def test_image_budget_refunds_cannot_release_another_owners_usage() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(2)
+    a, b = root.scope("a"), root.scope("b")
+    assert a.try_reserve() is True
+    root.release()
+    b.release()
+    assert (root.used, a.used, root.remaining) == (1, 1, 1)
+    assert root.try_reserve() is True
+    a.release()
+    a.release()
+    assert (root.used, a.used, root.remaining) == (1, 0, 1)
+    root.release()
+    root.release()
+    assert root.used == 0
+
+
+def test_image_budget_unprotect_frees_remaining_and_late_refund_stays_shared() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(4)
+    root.protect("a", 3)
+    a = root.scope("a")
+    assert a.try_reserve() is True
+    root.unprotect("missing")
+    assert root.remaining == 1
+    root.unprotect("a")
+    root.unprotect("a")
+    assert (root.used, root.remaining, a.remaining) == (1, 3, 3)
+    a.release()
+    assert (root.used, root.remaining, a.remaining) == (0, 4, 4)
+    assert all(root.try_reserve() for _ in range(4))
+    assert a.try_reserve() is False
+
+
+def test_image_budget_reprotect_after_consumption_restores_without_exceeding_total() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(4)
+    root.protect("a", 2)
+    a = root.scope("a")
+    assert all(a.try_reserve() for _ in range(2))
+    root.protect("a", 2)
+    assert root.remaining == 0
+    a.release()
+    a.release()
+    assert (root.used, root.remaining, a.remaining) == (0, 0, 4)
+    assert all(a.try_reserve() for _ in range(4))
+    assert a.try_reserve() is False
+    assert root.used == root.total
+
+
+def test_image_budget_unprotect_then_reprotect_does_not_revive_old_protection() -> None:
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(3)
+    a = root.scope("a")
+    root.protect("a", 1)
+    assert a.try_reserve() is True
+    root.unprotect("a")
+    root.protect("a", 1)
+    a.release()
+    assert (root.used, root.remaining, a.remaining) == (0, 2, 3)
+
+
+@pytest.mark.parametrize("round_index", range(10))
+def test_image_budget_multiple_scopes_concurrently_never_exceed_total(round_index) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(20)
+    root.protect("detail", 4)
+    root.protect("person", 4)
+    owners = [root, root.scope("detail"), root.scope("person")]
+    barrier = threading.Barrier(24)
+
+    def reserve(index):
+        owner = owners[(index + round_index) % 3]
+        barrier.wait(timeout=10)
+        return owner, sum(owner.try_reserve() for _ in range(20))
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        results = list(pool.map(reserve, range(24)))
+    assert sum(count for _, count in results) == root.used == root.total
+    assert sum(count for owner, count in results if owner is root) <= 12
+    assert owners[1].used >= 4
+    assert owners[2].used >= 4
+    assert all(owner.remaining == 0 for owner in owners)
+
+
+def test_image_budget_concurrent_failure_refunds_preserve_other_protection() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(12)
+    root.protect("active", 8)
+    root.protect("waiting", 4)
+    active = root.scope("active")
+    assert all(active.try_reserve() for _ in range(8))
+    barrier = threading.Barrier(8)
+
+    def retry(_index):
+        barrier.wait(timeout=10)
+        for _ in range(100):
+            active.release()
+            assert root.try_reserve() is False
+            assert active.try_reserve() is True
+        active.release()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(retry, range(8)))
+    assert (root.used, active.used, root.remaining) == (0, 0, 0)
+    assert (active.remaining, root.scope("waiting").remaining) == (8, 4)
+    root.unprotect("active")
+    assert root.remaining == 8
+
+
+def test_image_budget_concurrent_protect_unprotect_reserve_and_refund_conserve_capacity() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
+    root = ImageBudget(11)
+    barrier = threading.Barrier(8)
+
+    def change_budget(index):
+        key = str(index % 3)
+        owner = root if index == 0 else root.scope(key)
+        barrier.wait(timeout=10)
+        for step in range(150):
+            root.protect(key, step % 5)
+            if owner.try_reserve():
+                owner.release()
+            if step % 3 == 0:
+                root.unprotect(key)
+            with root._lock:
+                assert root._used == root._direct_used + sum(s._used for s in root._scopes.values())
+                assert 0 <= root._used <= root.total
+                assert root._free_locked() >= 0
+                assert all(0 <= s._protected_used <= s._used for s in root._scopes.values())
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(change_budget, range(8)))
+    assert root.used == 0
+    for index in range(3):
+        root.unprotect(str(index))
+    assert root.remaining == root.total
+
+
+def test_image_budget_scopes_preserve_registry_identity_isolation_and_reset(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import image_budget
+
+    monkeypatch.setattr(image_budget, "_REGISTRY", {})
+    first = image_budget.budget_for(1, 2, total=5)
+    other_product = image_budget.budget_for(1, 3, total=5)
+    other_task = image_budget.budget_for(2, 2, total=5)
+    first.protect("detail", 2)
+    assert first.scope("detail").try_reserve() is True
+    assert first is image_budget.budget_for(1, 2, total=100)
+    assert first is image_budget.peek_budget(1, 2)
+    assert (first.used, first.remaining) == (1, 3)
+    assert other_product.used == other_task.used == 0
+    assert other_product.remaining == other_task.remaining == 5
+    assert image_budget.peek_budget(None, 2) is None
+    assert image_budget.peek_budget(1, None) is None
+    assert image_budget.peek_budget(1, 100) is None
+    image_budget.reset_budget(1, [2])
+    assert image_budget.peek_budget(1, 2) is None
+    assert image_budget.budget_for(1, 2) is not first
+    assert image_budget.peek_budget(1, 3) is other_product
+    assert image_budget.peek_budget(2, 2) is other_task
+
+
 def test_doubao_source_image_download_retries_transient_failure(monkeypatch) -> None:
     service = object.__new__(ProductProcessingService)
     service._source_data_url_cache = {}
@@ -1296,6 +1549,200 @@ def _settings() -> dict:
         "target_language": "en",
         "target_site": "US",
     }
+
+
+@pytest.fixture
+def _marketing_process(monkeypatch):
+    service = _process_service(monkeypatch)
+    monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+
+    def reject_network(*_args, **_kwargs):
+        pytest.fail("营销降级测试不得访问网络或真实模型")
+
+    monkeypatch.setattr(socket.socket, "connect", reject_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", reject_network)
+    completion = {
+        "requested": ["feature_cards", "material_macro"],
+        "completed": ["feature_cards"],
+        "skipped": {"material_macro": "resolution-insufficient"},
+        "material": {"status": "skipped", "reason": "resolution-insufficient"},
+        "warnings": ["材质素材不足，已跳过材质版式，其余图片正常保留"],
+    }
+    marketing_paths = ["/tmp/marketing-feature.jpg"]
+
+    def marketing(*_args, **kwargs):
+        kwargs["completion_out"].update(completion)
+        kwargs["locked_reference_out"].append("/tmp/marketing-reference.jpg")
+        return list(marketing_paths), ""
+
+    monkeypatch.setattr(service, "_generate_marketing_images", marketing)
+    monkeypatch.setattr(
+        service,
+        "_generate_detail_photo",
+        lambda *_args, **_kwargs: (["/tmp/marketing-detail.jpg"], True),
+    )
+    monkeypatch.setattr(
+        service,
+        "_generate_person_usage_photo",
+        lambda *_args, **_kwargs: (["/tmp/marketing-person.jpg"], True),
+    )
+    monkeypatch.setattr(service, "_generate_grid_images", reject_network)
+    return service, completion, marketing_paths
+
+
+@pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
+def test_process_marketing_material_skip_completes_with_other_images(
+    _marketing_process, reason,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    completion["material"]["reason"] = reason
+    completion["skipped"]["material_macro"] = reason
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert result["status"] == "completed"
+    payload = result["result"]
+    integrity = payload["media_integrity"]
+    assert integrity["ok"] is True
+    assert integrity["blockers"] == []
+    assert integrity["marketing"] == {**completion, "auto_detail": True, "auto_person": True}
+    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
+    assert payload["detail_image_paths"] == [
+        "/tmp/marketing-detail.jpg", "/tmp/marketing-person.jpg",
+    ]
+    assert "marketing:result:1/1" in payload["ai_notes"]
+    assert not any(note.startswith("marketing:incomplete:") for note in payload["ai_notes"])
+
+
+@pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
+def test_process_marketing_material_skip_keeps_other_template_failure_retryable(
+    _marketing_process, reason,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    completion["requested"].append("scene_hero")
+    completion["material"]["reason"] = reason
+    completion["skipped"]["material_macro"] = reason
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    draft = _draft()
+    draft["raw_payload"]["source_url"] = "https://example.com/original-product"
+    result = service._process_one({"id": 1}, draft, settings, False, task_id=12)
+
+    assert result["status"] == "completed"
+    payload = result["result"]
+    assert payload["source_url"] == "https://example.com/original-product"
+    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
+    assert payload["provider_status_classes"]["marketing_images"] == "partial"
+    assert payload["media_integrity"]["blockers"] == []
+    marketing = payload["media_integrity"]["marketing"]
+    assert marketing["partial"] is True
+    assert marketing["missing_templates"] == ["scene_hero"]
+    assert "精选版式未齐：scene_hero" in marketing["warnings"]
+    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is True
+    assert payload["media_integrity"]["marketing"]["auto_detail"] is True
+    assert payload["media_integrity"]["marketing"]["auto_person"] is True
+    assert marketing_paths[0] in payload["carousel_image_paths"]
+    assert "marketing:result:1/2" in payload["ai_notes"]
+    assert "marketing:incomplete:scene_hero" in payload["ai_notes"]
+
+
+@pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
+def test_process_marketing_all_templates_skipped_without_output_blocks_completion(
+    _marketing_process, reason,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    completion["requested"] = ["material_macro"]
+    completion["completed"] = []
+    completion["material"]["reason"] = reason
+    completion["skipped"]["material_macro"] = reason
+    marketing_paths.clear()
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert result["status"] == "attention_required"
+    payload = result["result"]
+    assert payload["media_integrity"]["ok"] is False
+    assert payload["media_integrity"]["blockers"] == [
+        "精选营销图未生成（无合格成图，本次不扣积分）",
+    ]
+    assert payload["carousel_image_paths"] == []
+    assert payload["detail_image_paths"] == []
+    assert "marketing:result:0/0" in payload["ai_notes"]
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [("failed", "resolution-insufficient"), ("failed", "qc_failed"), ("skipped", "qc_failed")],
+)
+def test_process_marketing_material_qc_failure_is_not_exempted(
+    _marketing_process, status, reason,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    completion["material"] = {"status": status, "reason": reason}
+    completion["skipped"]["material_macro"] = reason
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert result["status"] == "completed"
+    payload = result["result"]
+    assert payload["media_integrity"]["blockers"] == []
+    assert payload["media_integrity"]["marketing"]["missing_templates"] == ["material_macro"]
+    assert "精选版式未齐：material_macro" in payload["media_integrity"]["marketing"]["warnings"]
+    assert marketing_paths[0] in payload["carousel_image_paths"]
+    assert "marketing:result:1/2" in payload["ai_notes"]
+    assert "marketing:incomplete:material_macro" in payload["ai_notes"]
+
+
+@pytest.mark.parametrize(
+    ("method", "field", "blocker"),
+    [
+        ("_generate_detail_photo", "auto_detail", "精选普通详情图未生成"),
+        ("_generate_person_usage_photo", "auto_person", "精选人物使用图未生成"),
+    ],
+)
+def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
+    monkeypatch, _marketing_process, method, field, blocker,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    monkeypatch.setattr(service, method, lambda *_args, **_kwargs: ([], False))
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert result["status"] == "attention_required"
+    payload = result["result"]
+    assert payload["failure_class"] == "technical_retryable"
+    assert payload["error_type"] == "marketing_images_incomplete"
+    assert payload["retryable"] is True
+    assert payload["media_integrity"]["blockers"] == [blocker]
+    assert payload["media_integrity"]["marketing"][field] is False
+    assert marketing_paths[0] in payload["carousel_image_paths"]
+    assert "marketing:result:1/1" in payload["ai_notes"]
 
 
 def test_explicit_image_weight_reaches_final_dimensions_and_beats_ai_estimate(

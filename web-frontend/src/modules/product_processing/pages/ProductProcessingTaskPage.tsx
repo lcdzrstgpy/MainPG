@@ -478,6 +478,19 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const taskPaused = batch?.task.status === 'paused';
   const taskCancelled = batch?.task.status === 'cancelled';
   const taskActive = batchProcessing || taskPaused;
+  const marketingWarnings = useMemo(() => {
+    if (!batch || taskActive) return [];
+    return batch.items.flatMap((item) => {
+      const mediaIntegrity = item.result?.media_integrity as {
+        marketing?: { warnings?: unknown };
+      } | undefined;
+      const rawWarnings = mediaIntegrity?.marketing?.warnings;
+      const warnings = Array.isArray(rawWarnings)
+        ? rawWarnings.filter((warning): warning is string => typeof warning === 'string' && warning.trim().length > 0)
+        : [];
+      return warnings.length > 0 ? [{ item, warnings }] : [];
+    });
+  }, [batch, taskActive]);
   const batchTotal = batch?.total_count || 0;
   const batchProcessed = batch?.processed_count ?? 0;
   // 进行中条数与最长已持续时长：从轮询返回的 items 里 status=running 的条目
@@ -1190,7 +1203,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               <h2>处理设置</h2>
               <span className="verify-sub">
                 {options.marketingImages
-                  ? '基础参数 · 出图风格 · 精选版式（选 3 个）'
+                  ? '基础参数 · 出图风格 · 精选版式（选 3–4 个）'
                   : '基础参数 · 出图风格 · 生图组合'}
               </span>
             </div>
@@ -1206,13 +1219,14 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               {options.marketingImages ? (
                 <div className="verify-form-row" style={{ flexBasis: '100%' }}>
                   <span className="verify-form-label" style={{ minWidth: 72 }}>
-                    精选版式（选 3 个）
+                    精选版式（选 3–4 个）
                   </span>
                   {[
                     ['infographic_hero', '信息图·卖点场景'],
                     ['infographic_details', '使用场景图'],
                     ['headline_hero', '大字卖点'],
                     ['feature_cards', '细节标注'],
+                    ['material_macro', '材质微距 / 工艺特写'],
                   ].map(([key, label]) => {
                     const picked = (options.marketingTemplates || []).includes(key);
                     return (
@@ -1226,7 +1240,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                             const current = p.marketingTemplates || [];
                             const next = current.includes(key)
                               ? current.filter((item) => item !== key)
-                              : current.length >= 3
+                              : current.length >= 4
                                 ? current
                                 : [...current, key];
                             return { ...p, marketingTemplates: next };
@@ -1690,6 +1704,22 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <div className="verify-count">技术可重试 <b>{batch.technical_retryable_count}</b></div>
                   <div className="verify-count">配置阻断 <b>{batch.configuration_blocked_count}</b></div>
                 </div>
+                )}
+                {!taskActive && marketingWarnings.length > 0 && (
+                  <div className="verify-ai-config-hint" role="status">
+                    <i className="iconfont icon-infomation" aria-hidden="true" />
+                    <div>
+                      <strong>营销图降级提示</strong>
+                      <ul>
+                        {marketingWarnings.map(({ item, warnings }) => (
+                          <li key={item.item_id}>
+                            <b>SKC：{item.skc || '未提供'} · {item.title || '未命名商品'}</b>
+                            <span>：{warnings.join('；')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
                 )}
                 {taskCancelled && (
                   <div className="verify-repull-banner paused" role="status">

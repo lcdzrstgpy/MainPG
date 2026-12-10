@@ -289,6 +289,33 @@ def test_v2_projection_keeps_qc_failed_review_flag(tmp_path: Path) -> None:
     )
 
 
+def test_same_image_passed_recheck_clears_previous_qc_failure(tmp_path: Path) -> None:
+    """同任务同字节复用资产时，明确通过的复检清除旧红标和轮播拦截。"""
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    args = dict(
+        stage="detail_image", content=_jpeg("blue"), content_type="image/jpeg",
+        suffix=".jpg", provider="ai-photo", model="test-model", reference_count=1,
+    )
+    failed = service.preview_images.register_generated(
+        task_id=task_id, product_draft_id=draft_id, workspace_id="ws",
+        media=GeneratedMedia(**args, review_status="qc_failed", review_reason="结构不一致"),
+    )
+    # 未重新质检的重复注册不能清除失败状态。
+    unchanged = service.preview_images.register_generated(
+        task_id=task_id, product_draft_id=draft_id, workspace_id="ws",
+        media=GeneratedMedia(**args),
+    )
+    assert unchanged["text_review_status"] == "qc_failed"
+    passed = service.preview_images.register_generated(
+        task_id=task_id, product_draft_id=draft_id, workspace_id="ws",
+        media=GeneratedMedia(**args, review_status="clear"),
+    )
+    assert passed["id"] == failed["id"]
+    assert passed["text_review_status"] == "clear"
+    assert passed["text_review_reason"] == ""
+    assert service._approved_detail_paths([passed["preview_url"]], "ws") == [passed["preview_url"]]
+
+
 def test_v2_projection_pending_source_has_no_preview_url(tmp_path: Path) -> None:
     service, task_id, _draft_id = _seeded_v2_product(tmp_path, materialize=False)
     preview = service.task_preview(task_id, workspace_id="ws")

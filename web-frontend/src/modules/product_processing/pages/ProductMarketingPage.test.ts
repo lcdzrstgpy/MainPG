@@ -54,10 +54,13 @@ test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", ()
     "infographic_details",
     "headline_hero",
     "feature_cards",
+    "material_macro",
   ]) {
     assert.ok(page.includes(key), `${key} 应保留`);
   }
   assert.match(page, /细节标注/);
+  // 精选页标签已收敛成「材质工艺」；AI 处理页仍用旧长标签，两处各自核对。
+  assert.match(page, /label: '材质工艺'/);
   assert.ok(!page.includes("callout_ring"), "编号标注应并入细节标注，不能单独出现");
   // AI 处理页的精选版式与默认值必须同步，不能还能选到已下架版式
   const task = readFileSync(new URL("./ProductProcessingTaskPage.tsx", import.meta.url), "utf8");
@@ -65,6 +68,8 @@ test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", ()
   assert.ok(!task.includes("'material_strip'"));
   assert.ok(!task.includes("'icon_grid'"));
   assert.ok(task.includes("['infographic_hero', 'infographic_details', 'headline_hero']"));
+  assert.ok(task.includes("'material_macro', '材质微距 / 工艺特写'"));
+  assert.ok(task.includes("current.length >= 4"), "单件可选择第 4 个可选版式");
 });
 
 test("套装专属版式只在套装模式提供（6 个各司其职）", () => {
@@ -101,6 +106,21 @@ test("精选选品支持多方案与批次筛选（一个方案一个任务）",
   assert.match(page, /for \(const entry of entries\)/);
   assert.match(page, /marketing_templates: entry\.scheme\.templates/);
   assert.match(page, /'Idempotency-Key':/);
+});
+
+test("精选处理所有方案合计最多 50 个商品，选择和提交均有守卫", () => {
+  const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /const MAX_MARKETING_PRODUCTS = 50;/);
+  assert.match(page, /!assignments\[id\] && totalSelected >= MAX_MARKETING_PRODUCTS/);
+  assert.match(page, /next\[id\] \|\| Object\.keys\(next\)\.length < MAX_MARKETING_PRODUCTS/);
+  assert.match(page, /const remaining = Math\.max\(0, MAX_MARKETING_PRODUCTS - totalSelected\)/);
+  assert.match(page, /candidates\.slice\(0, remaining\)/);
+  assert.match(page, /const selectedCount = entries\.reduce\(/);
+  assert.ok(page.indexOf('if (selectedCount > MAX_MARKETING_PRODUCTS)') < page.indexOf('for (const entry of entries)'));
+  assert.match(page, /disabled=\{!totalSelected \|\| totalSelected > MAX_MARKETING_PRODUCTS \|\| submitting\}/);
+  assert.match(page, /已选 \/ 上限/);
+  assert.match(page, /所有方案合计/);
+  assert.ok(!page.includes('addable.length > 100'));
 });
 
 test("精选处理默认多角度出图（朝向不再让用户二选一）", () => {

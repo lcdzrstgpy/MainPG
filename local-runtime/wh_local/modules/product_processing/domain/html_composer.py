@@ -317,226 +317,63 @@ def _headline_html(headline: str) -> str:
     )
 
 
-_TEMPLATE = """<!doctype html>
+_FEATURE_TEMPLATE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
-  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:#07090c; }
-  .stage { position:relative; width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden;
-           font-family:@@HEAD_FONT@@; }
-  .hero { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
-  /* 分区版式：主图模糊提亮做整页底（照片背景自然延伸，无方块接缝），
-     清晰照片为圆角卡片，细节卡落在下方浅色留白里。 */
-  .stage.light { background:#f5f2ec; }
-  .bg { position:absolute; inset:-14%; width:128%; height:128%; object-fit:cover;
-        filter:blur(56px) saturate(1.12) brightness(1.04); }
-  .veil { position:absolute; inset:0;
-          background:linear-gradient(165deg, rgba(255,255,255,.80), rgba(255,255,255,.68)); }
-  .hero.card { top:22%; left:12%; width:76%; height:42%; border-radius:28px;
-               box-shadow:0 24px 56px rgba(38,30,20,.18); object-fit:contain; }
-  .callout-lines { position:absolute; left:0; top:0; width:100%; height:100%;
-                   pointer-events:none; z-index:3; }
-  .callout-label { position:absolute; display:flex; align-items:center; gap:10px;
-                   max-width:19%; padding:8px 12px; border-radius:999px;
-                   background:rgba(255,255,255,.94); border:1px solid rgba(28,30,34,.12);
-                   box-shadow:0 8px 22px rgba(38,30,20,.14); color:#1c1e22;
-                   font:700 20px @@BODY_FONT@@; text-transform:uppercase;
-                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; z-index:4; }
-  .callout-label .num { display:flex; align-items:center; justify-content:center;
-                        width:34px; height:34px; flex:0 0 34px; border-radius:50%;
-                        background:@@ACCENT@@; color:#fff; font-weight:800; }
-  .callout-label.left { left:2%; transform:translateY(-50%); }
-  .callout-label.right { right:2%; transform:translateY(-50%); }
-  .card-num { position:absolute; left:12px; top:12px; z-index:2; width:42px; height:42px;
-              border-radius:50%; display:flex; align-items:center; justify-content:center;
-              background:@@ACCENT@@; color:#fff; border:3px solid #fff;
-              font:800 25px @@BODY_FONT@@; box-shadow:0 5px 14px rgba(0,0,0,.24); }
-  .stage.dark h1 { color:#ffffff; text-shadow:0 6px 24px rgba(0,0,0,.35); }
-  .stage.dark .sub { color:rgba(255,255,255,.82); }
-  .scrim { position:absolute; inset:0;
-           background:
-             radial-gradient(1200px 620px at 18% 8%, rgba(255,106,0,.14), transparent 62%),
-             linear-gradient(180deg, rgba(8,10,14,.62) 0%, rgba(8,10,14,.12) 34%,
-                             rgba(8,10,14,.30) 62%, rgba(8,10,14,.70) 100%); }
-  .top { position:absolute; top:72px; left:76px; right:76px; }
-  .kicker { font-size:22px; letter-spacing:9px; color:@@ACCENT_LIGHT@@;
-            font-family:@@BODY_FONT@@; font-weight:700;
-            text-transform:uppercase; margin-bottom:18px; }
-  h1 { font-size:118px; line-height:.92; letter-spacing:-2.5px; color:#fff;
-       text-shadow:0 8px 30px rgba(0,0,0,.65); text-transform:uppercase; }
-  h1 span { color:@@ACCENT@@; }
-  .stage.light h1 { color:#1c1e22; text-shadow:none; }
-  .stage.light .sub { color:rgba(28,30,34,.66); text-shadow:none; }
-  .stage.light .kicker { color:#b4470a; }
-  .sub { margin-top:22px; font-size:30px; font-weight:400; line-height:1.35;
-         color:rgba(255,255,255,.80); font-family:@@BODY_FONT@@;
-         max-width:900px; }
-  .accent { width:132px; height:7px; margin-top:28px; border-radius:99px;
-            background:linear-gradient(90deg,@@ACCENT_LIGHT@@,@@ACCENT@@); }
-  .cards { position:absolute; left:64px; right:64px; top:66%; bottom:44px;
-           display:grid; grid-template-columns:repeat(@@COLUMNS@@,1fr);
-           grid-template-rows:repeat(@@ROWS@@,1fr); gap:22px; }
-  .card { display:flex; align-items:stretch; overflow:hidden; padding:0;
-          border-radius:24px; border:1px solid rgba(28,30,34,.06);
-          background:#ffffff;
-          box-shadow:0 14px 32px rgba(66,54,38,.10); }
-  .thumb { width:44%; flex:0 0 44%; object-fit:contain; display:block; background:#f4f2ee; padding:10px; }
-  .card-copy { flex:1; display:flex; flex-direction:column; justify-content:center;
-               padding:0 30px; }
-  .card-copy h3 { font-size:34px; line-height:1.08; color:#1c1e22; letter-spacing:.2px;
-                  text-transform:uppercase; }
-  .callout-lines { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }
-  .callout-label { position:absolute; display:flex; align-items:center; gap:10px; max-width:19%;
-                   padding:8px 12px; border-radius:999px; background:rgba(255,255,255,.96);
-                   border:1px solid rgba(28,30,34,.12); box-shadow:0 8px 22px rgba(38,30,20,.14);
-                   color:#1c1e22; font:700 20px @@BODY_FONT@@; text-transform:uppercase;
-                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; z-index:4; }
-  .callout-label.left { left:2%; transform:translateY(-50%); }
-  .callout-label.right { right:2%; transform:translateY(-50%); }
-  .callout-label .num { display:flex; align-items:center; justify-content:center; width:34px; height:34px;
-                        flex:0 0 34px; border-radius:50%; background:@@ACCENT@@; color:#fff; }
-  .card-num { position:absolute; left:12px; top:12px; z-index:2; width:42px; height:42px; border-radius:50%;
-              display:flex; align-items:center; justify-content:center; background:@@ACCENT@@; color:#fff;
-              border:3px solid #fff; font:800 25px @@BODY_FONT@@; box-shadow:0 5px 14px rgba(0,0,0,.24); }
-  .rule { margin-top:14px; width:64px; height:5px; border-radius:99px;
-          background:linear-gradient(90deg,@@ACCENT@@,rgba(255,106,0,.15)); }
+  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:#f2eeea; }
+  .stage { position:relative; width:100%; height:100%; color:#1c1e22;
+           font-family:@@BODY_FONT@@; --caption:@@CAPTION@@px; --accent:@@ACCENT@@;
+           --accent-dark:@@ACCENT_DARK@@;
+           background:radial-gradient(ellipse at 86% 74%,@@ACCENT_SOFT@@,transparent 65%),
+                      linear-gradient(144deg,#faf6ef 20%,#eee7dc); }
+  .top { position:absolute; display:flex; flex-direction:column; justify-content:center; overflow:hidden; }
+  h1 { flex:none; font:italic 800 4.7vw/1 @@HEAD_FONT@@; text-transform:uppercase; overflow-wrap:anywhere; }
+  h1 span { color:var(--accent-dark); }
+  .kicker, .sub { flex:none; font-size:1.65vw; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sub { color:#4d4542; }
+  .kicker { color:var(--accent-dark); font-weight:700; text-transform:uppercase; }
+  .hero, .detail-card { position:absolute; overflow:hidden; border-radius:1.35vw;
+                        box-shadow:0 .7vw 2.2vw #37272225; }
+  .hero img { position:absolute; image-orientation:none; }
+  .thumb { display:block; width:100%; height:calc(100% - var(--caption)); object-fit:cover; }
+  .single-detail.side-rail .thumb { object-fit:contain; background:#e8ded3; }
+  .card-copy { display:grid; height:var(--caption); place-items:center; background:#f7f6f4; }
+  .card-copy h3 { max-width:90%; font-size:2.3vw; text-transform:uppercase;
+                  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card-num { position:absolute; left:.9vw; top:.9vw; width:3.4vw; height:3.4vw;
+              display:grid; place-items:center; border:.3vw solid #fff; border-radius:50%;
+              background:var(--accent); color:#fff; font-size:2.1vw; font-weight:800; }
 </style></head>
-<body><div class="stage @@STAGE_CLASS@@"@@STAGE_STYLE@@>
-  <img class="bg" src="@@HERO@@" alt=""><div class="veil"></div>
-  <img class="hero card" src="@@HERO@@" alt="">
-  <div class="top">
+<body><div class="stage @@MODE@@@@DETAIL_COUNT_CLASS@@">
+  <div class="top" style="@@HEADER_BOX@@">
     @@KICKER@@
-    <h1 data-max-height="200">@@HEADLINE@@</h1>
+    <h1 data-max-height="@@TITLE_HEIGHT@@" data-min-height="@@TITLE_MIN@@">@@HEADLINE@@</h1>
     @@SUB@@
-    <div class="accent"></div>
   </div>
-  @@CALLOUT_SVG@@
-  @@CALLOUT_LABELS@@
-  <div class="cards">@@CARDS@@</div>
+  <div class="hero" style="@@HERO_BOX@@"><img src="@@HERO@@" alt="" style="@@PHOTO_BOX@@"></div>
+  @@CARDS@@
+  @@MARKERS@@
 </div></body></html>"""
 
-_CARD_TEMPLATE = """
-    <div class="card">
-      <img class="thumb" src="@@IMAGE@@" alt="">
-      <span class="card-num">@@NUMBER@@</span>
-      <div class="card-copy"><h3>@@LABEL@@</h3><p class="rule"></p></div>
-    </div>"""
+def _feature_box_css(box: tuple[float, float, float, float]) -> str:
+    return ";".join(f"{prop}:{value:g}px" for prop, value in zip(("left", "top", "width", "height"), box, strict=True))
 
 
-def _feature_callout_svg(
-    parts: Sequence[dict], *, size: int, accent: str, accent_light: str,
-    hero: bytes = b"",
-) -> str:
-    """只在真实部位落编号点，不画跨图引线，避免线条交叉和错误指向。"""
-    marks: list[str] = []
-    left, top, width, height = _contain_rect(hero, (0.12, 0.22, 0.76, 0.42))
-    for index, part in enumerate(parts[:4]):
-        try:
-            x, y = float(part["x"]) / 1000.0, float(part["y"]) / 1000.0
-        except (KeyError, TypeError, ValueError):
-            continue
-        px, py = (left + x * width) * size, (top + y * height) * size
-        radius = max(12, size * 0.018)
-        marks.append(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{radius:.1f}" '
-            f'fill="{accent}" stroke="#fff" stroke-width="{max(2, size * .004):.1f}"/>'
-            f'<text x="{px:.1f}" y="{py:.1f}" text-anchor="middle" '
-            f'dominant-baseline="central" font-size="{size * .022:.1f}" font-weight="800" '
-            f'fill="#fff">{index + 1}</text>'
-        )
-    return (
-        f'<svg viewBox="0 0 {int(size)} {int(size)}" width="{int(size)}" height="{int(size)}" '
-        f'style="position:absolute;inset:0;pointer-events:none;z-index:3">{"".join(marks)}</svg>'
+def _feature_callout_svg(markers: Sequence[tuple[int, float, float]], size: int) -> str:
+    radius = max(3, round(size * .017))
+    stroke = max(1, round(size * .003))
+    marks = "".join(
+        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" '
+        f'fill="var(--accent)" stroke="#fff" stroke-width="{stroke}"/>'
+        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" '
+        f'dominant-baseline="central" font-size="{size * .021:.1f}" font-weight="800" '
+        f'fill="#fff">{number}</text>'
+        for number, x, y in markers
     )
-
-
-def _contain_rect(
-    hero: bytes, card: tuple[float, float, float, float]
-) -> tuple[float, float, float, float]:
-    """object-fit: contain 后图片在卡片内的可见矩形（画布比例 0-1）。
-
-    S2 的照片卡是竖卡、hero 多为方图：contain 会按宽度铺满、上下留白。
-    标注点必须落在可见图内，不能按整张卡的比例算。
-    """
-
-    card_left, card_top, card_w, card_h = (float(value) for value in card)
-    try:
-        from io import BytesIO  # noqa: PLC0415
-
-        from PIL import Image  # noqa: PLC0415
-
-        with Image.open(BytesIO(hero)) as opened:
-            image_w, image_h = opened.size
-    except Exception:  # noqa: BLE001 - 读不出尺寸按方图处理
-        image_w = image_h = 1
-    aspect = float(image_w or 1) / float(image_h or 1)
-    if aspect <= 0:
-        aspect = 1.0
-    if aspect >= card_w / max(0.01, card_h):
-        width = card_w
-        height = card_w / aspect
-    else:
-        height = card_h
-        width = card_h * aspect
-    left = card_left + (card_w - width) / 2
-    top = card_top + (card_h - height) / 2
-    return left, top, width, height
-
-
-def _rail_markers(
-    hero: bytes,
-    count: int,
-    *,
-    accent: str,
-    size: int,
-) -> str:
-    """S2 侧栏编号对应的图上标注点。
-
-    右侧 1/2/3 原来只是列表编号，商品图上没有任何对应标记（用户口径：图上
-    必须有编号标注）。这里按商品包围盒长轴均匀放点，保证点落在商品上；它是
-    版式标注，不冒充视觉识别出的精确部位坐标。
-    """
-
-    count = max(0, min(5, int(count or 0)))
-    if count <= 0 or not hero:
-        return ""
-    try:
-        from .premium_composer import content_bbox_ratios  # noqa: PLC0415
-
-        bbox = content_bbox_ratios(hero)
-    except Exception:  # noqa: BLE001
-        bbox = None
-    if not bbox:
-        # 浅色商品配浅底时识别不到主体：退回画面中心的竖向区域，仍在商品附近。
-        bbox = (0.28, 0.14, 0.72, 0.86)
-    left, top, width, height = _contain_rect(hero, (0.04, 0.05, 0.56, 0.90))
-    x0, y0, x1, y1 = (float(value) for value in bbox)
-    center_x = (x0 + x1) / 2
-    span_y = max(0.04, y1 - y0)
-    dot = max(26, int(size * 0.034))
-    font_size = max(14, int(dot * 0.46))
-    marks: list[str] = []
-    for index in range(count):
-        fraction = (index + 1) / (count + 1)
-        # 左右轻微错开，避免编号连成一条直线；仍夹在商品包围盒内。
-        offset = (-1 if index % 2 == 0 else 1) * 0.10 * (x1 - x0)
-        marker_x = min(max(center_x + offset, x0), x1)
-        marker_y = y0 + fraction * span_y
-        x_pct = (left + marker_x * width) * 100
-        y_pct = (top + marker_y * height) * 100
-        marks.append(
-            f'<span style="position:absolute;left:{x_pct:.2f}%;top:{y_pct:.2f}%;'
-            f'width:{dot}px;height:{dot}px;transform:translate(-50%,-50%);'
-            f'border-radius:50%;background:{accent};border:3px solid #fff;'
-            f'box-shadow:0 6px 18px rgba(20,16,10,.28);color:#fff;'
-            f'font-size:{font_size}px;font-weight:800;line-height:1;display:flex;'
-            f'align-items:center;justify-content:center;font-family:Segoe UI,Arial,sans-serif;'
-            f'z-index:4">{index + 1}</span>'
-        )
     return (
-        '<div style="position:absolute;inset:0;pointer-events:none;z-index:4">'
-        + "".join(marks)
-        + "</div>"
+        f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" '
+        f'style="position:absolute;inset:0;pointer-events:none">{marks}</svg>'
     )
 
 
@@ -551,48 +388,49 @@ def build_feature_cards_html(
     size: int = DEFAULT_SIZE,
     category_id: str = "",
 ) -> str:
-    """拼出合并版细节标注 HTML：位置点、引线、小图和说明共享同一顺序。"""
-    items = [(content, label) for content, label in cards if content][:4]
-    parts = list(callout_parts or [])[: len(items)]
-    if not items or len(parts) != len(items):
-        raise ValueError("feature_cards needs matching real detail crops and callout locations")
-    columns = 2
-    rows = max(1, -(-len(items) // columns))
+    """使用与 PIL 一致的主图、特写和编号位置。"""
+    import re
+    from io import BytesIO
+
+    from PIL import Image
+
+    from .premium_composer import feature_card_items, feature_cards_layout, filter_copy
+
+    items = feature_card_items(cards, callout_parts)
+    lines = [line for raw in str(headline or "").splitlines() if (line := filter_copy(raw))]
+    subline, kicker = str(subline or "").strip(), str(kicker or "").strip()
+    with Image.open(BytesIO(hero)) as opened:
+        source = opened.convert("RGB")
+    layout = feature_cards_layout(
+        source, [part for _, _, part in items], size, title_lines=len(lines),
+        subline=bool(subline), kicker=bool(kicker),
+    )
+    x0, y0, x1, y1 = layout.source_box
+    sx, sy = layout.hero[2] / (x1 - x0), layout.hero[3] / (y1 - y0)
     cards_html = "".join(
-        _CARD_TEMPLATE.replace("@@IMAGE@@", _data_url(content))
-        .replace("@@LABEL@@", _escape(str(part.get("label") or label)))
-        .replace("@@NUMBER@@", str(index + 1))
-        for index, ((content, label), part) in enumerate(zip(items, parts, strict=True))
+        f'<div class="card detail-card" style="{_feature_box_css(box)}">'
+        f'<img class="thumb" src="{_data_url(content)}" alt="">'
+        f'<span class="card-num">{index}</span>'
+        f'<div class="card-copy"><h3>{_escape(label)}</h3></div></div>'
+        for index, ((content, label, _), box) in enumerate(zip(items, layout.tiles, strict=True), 1)
     )
-    page_color, _tone = _backdrop(hero)
-    accent, accent_light = _palette(hero, page_color)
-    marker_svg = _feature_callout_svg(
-        parts, size=size, accent=accent, accent_light=accent_light, hero=hero
-    )
-    label_badges = ""
-    subline_html = f'<p class="sub" data-max-height="140">{_escape(subline)}</p>' if str(subline or "").strip() else ""
-    kicker_html = f'<div class="kicker">{_escape(kicker)}</div>' if str(kicker or "").strip() else ""
     head_font, body_font = font_pair(category_id)
-    page, _tone = _backdrop(hero)
-    accent, accent_light = _palette(hero, page)
-    return (
-        _TEMPLATE.replace("@@SIZE@@", str(int(size)))
-        .replace("@@CALLOUT_SVG@@", marker_svg)
-        .replace("@@CALLOUT_LABELS@@", label_badges)
-        .replace("@@COLUMNS@@", str(columns))
-        .replace("@@ROWS@@", str(rows))
-        .replace("@@STAGE_CLASS@@", "light")
-        .replace("@@STAGE_STYLE@@", "")
-        .replace("@@HEAD_FONT@@", head_font)
-        .replace("@@BODY_FONT@@", body_font)
-        .replace("@@HERO@@", _data_url(hero))
-        .replace("@@HEADLINE@@", _headline_html(headline))
-        .replace("@@SUB@@", subline_html)
-        .replace("@@KICKER@@", kicker_html)
-        .replace("@@CARDS@@", cards_html)
-        .replace("@@ACCENT_LIGHT@@", accent_light)
-        .replace("@@ACCENT@@", accent)
-    )
+    palette = _promo_palette(category_id, hero)
+    title_height = layout.header[3] - size * .023 * (bool(kicker) + bool(subline))
+    fields = {
+        "SIZE": size, "MODE": layout.mode, "CAPTION": layout.caption_height, "ACCENT": palette["accent"],
+        "ACCENT_DARK": palette["dark"], "ACCENT_SOFT": palette["soft"],
+        "DETAIL_COUNT_CLASS": " single-detail" if len(items) == 1 else "",
+        "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": _data_url(hero),
+        "HEADER_BOX": _feature_box_css(layout.header), "HERO_BOX": _feature_box_css(layout.hero),
+        "PHOTO_BOX": _feature_box_css((-x0 * sx, -y0 * sy, source.width * sx, source.height * sy)),
+        "HEADLINE": _headline_html("\n".join(lines[:2])), "TITLE_HEIGHT": round(title_height),
+        "TITLE_MIN": max(1, round(size * .019)), "CARDS": cards_html,
+        "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",
+        "KICKER": f'<div class="kicker">{_escape(kicker)}</div>' if kicker else "",
+        "MARKERS": _feature_callout_svg(layout.markers, size),
+    }
+    return re.sub(r"@@([A-Z_]+)@@", lambda match: str(fields[match[1]]), _FEATURE_TEMPLATE)
 
 
 def render_feature_cards(
@@ -772,6 +610,7 @@ _LAYOUT_TEMPLATE = """<!doctype html>
   .stage { position:relative; width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden;
            font-family:@@HEAD_FONT@@; }
   .hero { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .stage.headline .hero { object-fit:contain; }
   /* 分区版式的底：主图自身的高斯模糊 + 提亮，作为「照片背景向整页延伸」。
      比取一个纯色更可靠——任何照片、任何光线都不会露出方块接缝。
      照片本体另以圆角卡片呈现（.hero.card），边界是刻意的设计，而不是糊掉的切口。 */
@@ -1016,18 +855,36 @@ def _palette(hero: bytes, page: tuple[int, int, int]) -> tuple[str, str]:
 
     with Image.open(BytesIO(hero)) as image:
         small = image.convert("RGB").resize((48, 48), Image.LANCZOS)
-        pixels = [small.getpixel((x, y)) for y in range(48) for x in range(48)]
-    best: tuple[float, float, float, float] | None = None
-    for r, g, b in pixels:
-        hue, sat, val = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-        if val < 0.15 or val > 0.98 or sat < 0.18:
-            continue
-        score = sat * (1 - abs(val - 0.55))
-        if best is None or score > best[0]:
-            best = (score, hue, sat, val)
-    if best is None:
+    def chroma(x: int, y: int) -> tuple[float, float, float]:
+        return colorsys.rgb_to_hsv(*(value / 255 for value in small.getpixel((x, y))))
+
+    # 用边缘颜色估计布景，按成片的颜色面积取色，避免被单个高饱和像素带偏。
+    border = [chroma(x, y) for y in range(48) for x in range(48)
+              if min(x, y, 47 - x, 47 - y) < 3]
+    buckets: dict[int, list[tuple[float, float]]] = {}
+    for y in range(3, 45):
+        for x in range(3, 45):
+            hue, sat, val = chroma(x, y)
+            if val < 0.15 or sat < 0.24:
+                continue
+            key = round(hue * 24) % 24
+            buckets.setdefault(key, []).append((hue, sat))
+    edge_counts: dict[int, int] = {}
+    for hue, sat, val in border:
+        if sat >= 0.24 and val >= 0.15:
+            key = round(hue * 24) % 24
+            edge_counts[key] = edge_counts.get(key, 0) + 1
+    scores = {key: sum(sat for _, sat in samples) - 2.5 * edge_counts.get(key, 0)
+              for key, samples in buckets.items()}
+    if not scores:
         return ACCENT, ACCENT_LIGHT
-    _, hue, sat, _ = best
+    key = max(scores, key=scores.__getitem__)
+    if scores[key] < 4:
+        # 商品铺满画面时，边缘与中心都会被同一色覆盖。
+        if len(buckets[key]) < 0.85 * 42 * 42:
+            return ACCENT, ACCENT_LIGHT
+    hue = key / 24
+    sat = sum(sat for _, sat in buckets[key]) / len(buckets[key])
     page_lum = (0.299 * page[0] + 0.587 * page[1] + 0.114 * page[2]) / 255
     value = 0.62 if page_lum > 0.55 else 0.95
     sat = max(0.62, min(0.92, sat))
@@ -1079,7 +936,17 @@ def build_marketing_html(
     accent, accent_light = _palette(hero, page)
     headline_html = _headline_html(headline)
     card = spec.get("card")
-    if card:
+    if key == "headline_hero":
+        stage_class = "headline"
+        stage_style = ""
+        bg_block = ""
+        hero_block = f'<img class="hero" src="{hero_url}" alt=""><div class="scrim"></div>'
+        top_block = (
+            f'<div class="top {spec["align"]}">'
+            f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40">{headline_html}</h1>'
+            f'<div class="accent"></div></div>'
+        )
+    elif card:
         top_ratio, left_ratio, width_ratio, height_ratio = (float(v) for v in card)
         # 整页 = 主图模糊提亮底；照片为圆角卡片。底色永远是浅色，标题一律深色。
         stage_class = "light"
@@ -1905,9 +1772,11 @@ def _promo_document(
                 top=int(size * top_pct / 100),
                 side=side,
             )
+        hero_fit, hero_backdrop = _promo_hero_fit(hero_url, contain)
         body = (
+            f'{hero_backdrop}'
             f'<img src="{hero_url}" style="position:absolute;inset:0;width:100%;'
-            f'height:100%;object-fit:cover;display:block">'
+            f'height:100%;object-fit:{hero_fit};display:block">'
             f'<div style="position:absolute;inset:0;{photo_veil}"></div>'
             f"{markers}{header}{callouts}"
             f'<div style="position:absolute;left:0;right:0;bottom:0;height:78px;'
@@ -1981,6 +1850,8 @@ def build_skeleton_html(
     if not str(headline or "").strip():
         raise ValueError("skeleton layout needs a headline")
 
+    # 标题图 S4 的横向窗口默认完整显示；无内容改走 S3 时仍保留此约束。
+    contain = contain or (key == "headline_hero" and sk == "S4")
     if key != "white_main" and promo_theme(
         category_id, f"{headline} {subline}", style_template=style_template
     ):
@@ -2050,15 +1921,6 @@ def build_skeleton_html(
     if key == "callout_ring":
         markers = _sk_callout_markers(
             callout_parts, visible, accent=accent, accent_light=accent_light
-        )
-    elif sk == "S2" and key == "headline_hero":
-        # 侧栏 1/2/3 只是列表编号时，商品图上没有任何对应标记（用户口径：
-        # 图上必须有编号标注）。按商品包围盒放同样数量的编号点。
-        markers = _rail_markers(
-            hero,
-            len(_rail_rows(benefits, items)),
-            accent=accent,
-            size=int(size),
         )
     # 商品包围盒参与 S2/S4 的 cover 裁切定位：按商品真实中心对齐，
     # 而不是一律居中（否则商品偏一侧时会被裁掉边缘）。
@@ -2156,6 +2018,7 @@ def build_skeleton_html(
             if items
             else ""
         )
+        hero_fit = "contain" if contain else "cover"
         # 纯标题版式（大字卖点）不加「Key Features」眉题：海报只要标题，眉题是噪音。
         kicker = (
             f'<div style="font-size:22px;letter-spacing:8px;font-weight:700;color:#ffb27a;'
@@ -2164,7 +2027,7 @@ def build_skeleton_html(
             else ""
         )
         body = (
-            f'<img src="{hero_url}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">'
+            f'<img src="{hero_url}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:{hero_fit}">'
             f'<div style="position:absolute;inset:0;background:linear-gradient(180deg,'
             f'rgba(8,10,14,.70) 0%,rgba(8,10,14,.12) 30%,rgba(8,10,14,.18) 62%,rgba(8,10,14,.76) 100%),'
             f'radial-gradient(90% 62% at 50% 42%, transparent 55%, rgba(8,10,14,.30) 100%)"></div>'
@@ -2179,6 +2042,7 @@ def build_skeleton_html(
             f'<div style="position:absolute;left:48px;right:48px;bottom:48px">{content}</div>'
         )
     else:  # S4
+        hero_fit = "contain" if contain else "cover"
         content = (
             f'<div style="display:flex;gap:{spec["gap"]}px">{render_items()}</div>'
             if items
@@ -2188,7 +2052,7 @@ def build_skeleton_html(
             f'<div style="position:absolute;inset:0;background:#f4f0e8"></div>'
             f'<div style="position:absolute;left:7%;top:4%;width:86%;height:62%;border-radius:44px;'
             f'overflow:hidden;box-shadow:0 34px 80px rgba(60,48,32,.16)">'
-            f'<img src="{hero_url}" style="width:100%;height:100%;object-fit:cover;'
+            f'<img src="{hero_url}" style="width:100%;height:100%;object-fit:{hero_fit};'
             f'object-position:{s4_position}">'
             f"{markers}</div>"
             f'<div style="position:absolute;left:7%;right:7%;top:69%">'
@@ -2214,6 +2078,148 @@ def build_skeleton_html(
         f'background:#fff;font-family:{head_font};color:#1c1e22}}'
         f"</style></head><body><div class=\"stage\">{body}{badge_html}</div></body></html>"
     )
+
+
+def build_studio_html(
+    *,
+    hero: bytes,
+    headline: str,
+    subline: str = "",
+    layout: str = "caption_below",
+    backdrop: str = "porcelain_sweep",
+    size: int = DEFAULT_SIZE,
+) -> str:
+    """生成可离线打开的影棚海报；商品原图完整内嵌，背景和文案独立排版。"""
+    from .layout_variants import STUDIO_BACKDROPS, STUDIO_LAYOUTS  # noqa: PLC0415
+
+    if not hero:
+        raise ValueError("studio layout requires a product photo")
+    if layout not in STUDIO_LAYOUTS or backdrop not in STUDIO_BACKDROPS:
+        raise ValueError("unknown studio layout or backdrop")
+    size = int(size)
+    if size <= 0:
+        raise ValueError("studio size must be positive")
+    title = _headline_html(headline)
+    photo_url = _data_url(hero)
+    if hero.startswith(b"\x89PNG\r\n\x1a\n"):
+        photo_url = photo_url.replace("image/jpeg", "image/png", 1)
+    caption = _escape(subline)
+    sub = (
+        f'<p class="studio-subline" data-max-height="{size * .055:g}" '
+        f'data-min-height="{size * .014:g}">{caption}</p>'
+        if caption else ""
+    )
+    title_height = .21 if layout == "caption_right" else .105
+    from pathlib import Path  # noqa: PLC0415
+
+    background = STUDIO_BACKDROPS[backdrop]
+    plate_path = Path(__file__).resolve().parents[3] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
+    try:
+        plate = plate_path.read_bytes()
+    except OSError:
+        plate = b""
+    if plate:
+        background = f'center / cover no-repeat url("{_data_url(plate)}"), {background}'
+    dark = backdrop in {"charcoal_spotlight", "blue_hour", "green_velvet"}
+    ink = "#fffaf0" if dark else "#242321"
+    secondary_ink = "#eee9df" if dark else "#514b46"
+    # 浏览器可在生产中自动适配字号，直接打开 HTML 时也有完整布局。
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+* {{ box-sizing:border-box; margin:0; }}
+html,body {{ width:{size}px; height:{size}px; }}
+.studio {{ --u:{size / 100:g}px; width:100%; height:100%; display:grid; padding:5%; gap:2.5%;
+  position:relative;background:{background}; }}
+.studio-figure {{ position:relative;min-width:0;min-height:0;display:grid;isolation:isolate; }}
+.studio-figure::before {{content:"";position:absolute;left:20%;right:20%;bottom:1%;height:6%;z-index:-1;
+  background:radial-gradient(ellipse closest-side,#1f171e70,transparent);filter:blur(calc(.65 * var(--u)));}}
+.studio-photo {{ width:100%; height:100%; min-height:0; min-width:0;
+  object-fit:contain;object-position:center bottom;display:block;
+  filter:drop-shadow(calc(.6 * var(--u)) calc(.8 * var(--u)) calc(.8 * var(--u)) #19161340); }}
+.studio-copy {{ min-width:0; align-self:center; color:{ink}; }}
+.studio-copy::before {{ content:""; display:block; width:calc(5.8 * var(--u));
+  height:max(1px,calc(.16 * var(--u))); margin-bottom:calc(1.5 * var(--u)); background:currentColor; }}
+.studio-title {{ font:700 calc(6.6 * var(--u))/.98 Georgia,"Times New Roman",serif;
+  letter-spacing:-.045em; overflow-wrap:anywhere; text-wrap:balance; }}
+.studio-title span {{font-weight:500;font-style:italic}}
+.studio-subline {{ margin-top:calc(1.2 * var(--u));
+  font:500 calc(2.5 * var(--u))/1.2 "Segoe UI",Arial,sans-serif;
+  color:{secondary_ink}; overflow-wrap:anywhere; }}
+.caption_below,.headline_above {{display:block}}
+.caption_below .studio-figure {{position:absolute;inset:4% 8% 12% 19%}}
+.caption_below .studio-copy {{position:absolute;left:5%;right:24%;bottom:4%}}
+.caption_right {{grid-template:minmax(0,1fr) / minmax(0,1fr) 35%;padding-bottom:11%}}
+.caption_right .studio-title {{ font-size:calc(6.1 * var(--u)); }}
+.headline_above .studio-copy {{position:absolute;top:5%;left:8%;right:8%;text-align:center}}
+.headline_above .studio-copy::before {{ margin-inline:auto; }}
+.headline_above .studio-figure {{position:absolute;inset:23% 8% 10%}}
+</style></head><body>
+<main class="studio {layout}" data-backdrop="{backdrop}">
+  <div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>
+  <header class="studio-copy">
+    <h1 class="studio-title" data-max-height="{size * title_height:g}"
+        data-min-height="{size * .026:g}">{title}</h1>{sub}
+  </header>
+</main></body></html>'''
+
+
+def studio_product_cutout(hero: bytes) -> bytes | None:
+    """准备透明前景。蒙版不可用或触边时保留原图交给完整照片兜底。"""
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    from .dimension_source_reuse import _bundled_rembg_home, _subject_mask  # noqa: PLC0415
+
+    with Image.open(BytesIO(hero)) as source:
+        product = ImageOps.exif_transpose(source).convert("RGBA")
+    product.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+    alpha = product.getchannel("A")
+    if alpha.getextrema() == (255, 255):
+        # 模型缺失时直接兜底，影棚路径不触发下载。
+        bundled = _bundled_rembg_home()
+        if bundled is None or not (bundled / "models" / "u2netp" / "u2netp.onnx").is_file():
+            return None
+        mask = _subject_mask(product.convert("RGB"), model_name="u2netp")
+        if mask is None or mask.size != product.size:
+            return None
+        alpha = mask.convert("L")
+        binary = alpha.point(lambda value: 255 if value >= 128 else 0)
+        bounds = binary.getbbox()
+        width, height = product.size
+        if not bounds or not .015 <= binary.histogram()[255] / (width * height) <= .87:
+            return None
+        left, top, right, bottom = bounds
+        if left == 0 or top == 0 or right == width or bottom == height:
+            return None
+        # 略微压掉低值背景噪声，保留主体周边的半透明细节。
+        alpha = alpha.point(lambda value: 0 if value < 20 else min(255, round(value * 1.08)))
+        product.putalpha(alpha)
+    bounds = alpha.getbbox()
+    if not bounds:
+        return None
+    result = BytesIO()
+    product.crop(bounds).save(result, format="PNG")
+    return result.getvalue()
+
+
+def render_studio(
+    *,
+    hero: bytes,
+    headline: str,
+    subline: str = "",
+    layout: str = "caption_below",
+    backdrop: str = "porcelain_sweep",
+    size: int = DEFAULT_SIZE,
+) -> bytes:
+    """将本地影棚 HTML 截图为与生产落盘契约一致的 JPEG。"""
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    document = build_studio_html(
+        hero=hero, headline=headline, subline=subline, layout=layout,
+        backdrop=backdrop, size=size,
+    )
+    return render_html(document, width=size, height=size)
 
 
 def render_skeleton(

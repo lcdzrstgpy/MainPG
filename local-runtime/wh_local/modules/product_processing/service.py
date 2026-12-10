@@ -82,7 +82,7 @@ from .domain.scene_props import (
     scene_text,
     split_prop_shares,
 )
-from .domain.variant_axes import normalize_variant_attributes
+from .domain.variant_axes import COLOR_AXIS_NAMES, axis_key, normalize_variant_attributes
 from .domain.photo_card_library import (
     CARD_LIBRARIES,
     LAYER_KEYS,
@@ -109,7 +109,7 @@ from .domain.dimension_templates import (
     template_signature,
 )
 from .domain.image_slots import DEFAULT_SLOT_IDS, apply_slot_overrides
-from .domain.models import DEFAULT_PROMPTS, DailySelectionHandoffEnvelope, DailySelectionRun
+from .domain.models import DEFAULT_PROMPTS, MAX_MARKETING_PRODUCTS, DailySelectionHandoffEnvelope, DailySelectionRun
 from .domain.physical_dimensions import PhysicalDimensions, extract_physical_dimensions
 from .domain.policy import (
     FAILED_LINK_OPERATOR_HINT,
@@ -1016,7 +1016,31 @@ def _white_frame_ok(content: bytes) -> bool:
                 image.getpixel((2, height - 3)),
                 image.getpixel((width - 3, height - 3)),
             ]
-        return all(min(pixel) >= 250 for pixel in corners)
+        if not all(min(pixel) >= 250 for pixel in corners):
+            return False
+
+        import numpy as np  # noqa: PLC0415
+
+        pixels = np.asarray(image.resize((256, 256), Image.Resampling.BILINEAR))
+        light = pixels.min(axis=2)
+        paper = light >= 250
+        pale = (light >= 175) & (light <= 240) & ((pixels.max(axis=2) - light) <= 36)
+        # 原照片的浅色直角边界会穿过留白区，四角取样无法识别。
+        # 仅检测一侧接近纯白、另一侧浅色且连续延伸的直角，避开一般商品轮廓。
+        length, offset = 20, 5
+        span = 256 - length - offset + 1
+        for rows in (slice(None), slice(None, None, -1)):
+            for columns in (slice(None), slice(None, None, -1)):
+                white = paper[rows, columns]
+                tinted = pale[rows, columns]
+                vertical = white[:, :-4] & tinted[:, 4:]
+                horizontal = white[:-4, :] & tinted[4:, :]
+                down = np.lib.stride_tricks.sliding_window_view(vertical, length, axis=0).sum(axis=-1)
+                right = np.lib.stride_tricks.sliding_window_view(horizontal, length, axis=1).sum(axis=-1)
+                if np.any((down[offset:offset + span, :span] >= length - 2)
+                          & (right[:span, offset:offset + span] >= length - 2)):
+                    return False
+        return True
     except Exception:  # noqa: BLE001
         return False
 
@@ -1474,12 +1498,12 @@ def _qc_issues_look_cropped(issues: list[str]) -> bool:
 # 信息图候选的择优判据：和 S1-S4 的留白要求不同，按信息图自己的构图打分。
 _INFOGRAPHIC_HINTS: dict[str, str] = {
     "infographic_hero": (
-        "the product sits in the right half of the frame; the left half must stay clean empty "
-        "background for the headline, benefits and the small card grid"
+        "a studio product hero with simple clean negative space; the product is dominant, "
+        "not a lifestyle scene or a finished poster"
     ),
     "infographic_details": (
-        "a full-bleed lifestyle scene with the product as the clear focal point; the "
-        "bottom area stays visually calm for a one-line caption"
+        "a believable real use or wearing scene with the product as the clear focal point; "
+        "prefer no visible face, but a face is allowed"
     ),
 }
 
@@ -3549,6 +3573,73 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             pass
         return fallback_copy(title)
 
+    def _approved_detail_paths(self, paths: Sequence[str], workspace_id: str) -> list[str]:
+        """失败候选仍供人工复核，但不能算合格产物或进入轮播。"""
+        preview_images = getattr(self, "preview_images", None)
+        if preview_images is None:
+            return list(paths)
+        approved: list[str] = []
+        for value in paths:
+            try:
+                status = preview_images.review_status_for_preview_url(value, workspace_id)
+            except Exception:  # noqa: BLE001 - 无法读取审核状态不自动当作合格
+                continue
+            if status != "qc_failed":
+                approved.append(value)
+        return approved
+
+    @staticmethod
+    def _marketing_required_templates(completion: Mapping[str, Any]) -> list[str]:
+        """仅豁免经过明确素材检查的材质跳过；质检/技术失败不能混入。"""
+        skipped = completion.get("skipped") or {}
+        material = completion.get("material") or {}
+        may_skip_material = (
+            isinstance(skipped, Mapping) and isinstance(material, Mapping)
+            and material.get("status") == "skipped"
+            and material.get("reason") in {"resolution-insufficient", "no-visible-evidence", "crop-insufficient"}
+            and skipped.get("material_macro") == material.get("reason")
+        )
+        return [
+            key for key in (completion.get("requested") or [])
+            if not (key == "material_macro" and may_skip_material)
+        ]
+
+    @staticmethod
+    def _marketing_incomplete_failure(
+        completion: Mapping[str, Any], ai_notes: Sequence[str],
+    ) -> dict[str, Any]:
+        """区分缺素材和生成失败，不把版式/质检问题误报为厂家链接失效。"""
+        requested = list(completion.get("requested") or [])
+        completed = list(completion.get("completed") or [])
+        missing = [key for key in requested if key not in completed]
+        no_material_evidence = (
+            "material_macro" in missing
+            and "marketing:material_macro:skipped:no-evidence" in ai_notes
+        )
+        if (
+            no_material_evidence and missing == ["material_macro"]
+            and completion.get("auto_detail") is not False
+            and completion.get("auto_person") is not False
+        ):
+            return {
+                "failure_class": "source_material_insufficient",
+                "error_type": "marketing_material_evidence_missing",
+                "operator_hint": (
+                    "材质微距缺少可验证的清晰素材，不能编造材质。已保留现有图片；"
+                    "请补充同款材质特写，或取消该版式后重新处理。不会自动整套重画。"
+                ),
+                "retryable": False,
+            }
+        return {
+            "failure_class": "technical_retryable",
+            "error_type": "marketing_images_incomplete",
+            "operator_hint": (
+                "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。"
+                "请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。"
+            ),
+            "retryable": True,
+        }
+
     def _marketing_copy_set(
         self,
         title: str,
@@ -3561,6 +3652,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         bullet_count: int = 6,
         set_count: int = 1,
         set_pieces: Sequence[str] = (),
+        ai_notes: list[str] | None = None,
     ) -> dict[str, Any]:
         """同一商品多张轮播图的差异化文案：一次调用出多份，标题/卖点互不复读。
 
@@ -3580,12 +3672,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not keys:
             return {}
         result: dict[str, Any] = {}
-        try:
-            text = DoubaoArkClient().complete(
-                build_copy_set_messages(
+        # 文案失败不能直接把空卖点排成成品；仅对缺失/不完整的文案补一次文本请求。
+        # 这不消耗图片额度，也不重复生成已合格的版式。
+        pending = list(keys)
+        for attempt in range(2):
+            try:
+                messages = build_copy_set_messages(
                     title,
                     category,
-                    keys,
+                    pending,
                     subject=subject,
                     caution=caution,
                     key_info=key_info,
@@ -3593,13 +3688,57 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     set_count=set_count,
                     set_pieces=set_pieces,
                 )
-            )
-            result.update(parse_copy_set_response(text, keys))
-        except Exception:  # noqa: BLE001
-            pass
+                text = DoubaoArkClient().complete(messages)
+                parsed = parse_copy_set_response(text, pending)
+                for key, copy in parsed.items():
+                    if int(set_count or 1) == 1:
+                        copy_text = " ".join([copy.headline, copy.subline, *copy.bullets])
+                        if re.search(
+                            r"\b(?:two|three|four|five|six|[2-9])[- ]+(?:sizes?|pieces?|pairs?)\b"
+                            r"|\b(?:set|pack)\s+of\s+(?:two|three|four|five|six|[2-9])\b",
+                            copy_text, re.IGNORECASE,
+                        ):
+                            if ai_notes is not None:
+                                ai_notes.append(f"marketing:copy:rejected-count:{key}")
+                            continue
+                    current = result.get(key)
+                    def quality(value: Any) -> tuple[int, bool, int]:
+                        full_sentences = (
+                            sum(len(str(bullet).split()) >= 5 for bullet in value.bullets[:3])
+                            if key == "infographic_hero" else 0
+                        )
+                        return full_sentences, bool(value.subline), len(value.bullets)
+
+                    if current is None or quality(copy) > quality(current):
+                        result[key] = copy
+            except Exception as exc:  # noqa: BLE001 - 只留错误分类，不记录凭据或模型原文
+                if ai_notes is not None:
+                    kind = getattr(exc, "error_kind", type(exc).__name__)
+                    ai_notes.append(f"marketing:copy:error:{kind}:attempt{attempt + 1}")
+                if getattr(exc, "retryable", True) is False:
+                    break
+            pending = [
+                key for key in keys
+                if key not in result
+                or not str(result[key].subline or "").strip()
+                or len(result[key].bullets or []) < 3
+                or (
+                    key == "infographic_hero"
+                    and any(len(str(bullet).split()) < 5 for bullet in result[key].bullets[:3])
+                )
+            ]
+            if not pending:
+                break
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:copy:incomplete:{'|'.join(pending)}:attempt{attempt + 1}")
         for index, key in enumerate(keys):
             # 兜底按版式取不同词窗：同一商品多版式同时走兜底时标题不复读。
-            result.setdefault(key, fallback_copy(title, variant=index))
+            if key not in result:
+                result[key] = fallback_copy(title, variant=index)
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:copy:fallback:{key}")
+            elif ai_notes is not None and key in pending:
+                ai_notes.append(f"marketing:copy:partial:{key}")
         return result
 
     def _marketing_render(
@@ -3701,16 +3840,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if mode == "standard":
             return _generate(fallback_model)
 
-        if pro_state is not None and not pro_state.get("enabled", True):
+        circuit_state = (
+            pro_state.get("_circuit_state", pro_state)
+            if pro_state is not None else None
+        )
+        if circuit_state is not None and not circuit_state.get("enabled", True):
             return _generate(fallback_model)
         # Pro 是否可用不预判、直接试：服务端链路只列默认模型，不代表密钥没有
         # Pro 权限（方舟侧开通后就能调）。失败由下方 404 熔断兜底——每个商品
         # 最多白试 1 次，换来 Pro 一开通就自动生效，不用改配置。
         try:
             return _generate(pro_model)
+        except ImageBudgetExhausted:
+            # 阶段名额不足不是模型不可用，不降级模型重复撞配额。
+            raise
         except Exception as exc:  # noqa: BLE001
-            if pro_state is not None and _pro_unavailable_error(exc):
-                pro_state["enabled"] = False
+            if circuit_state is not None and _pro_unavailable_error(exc):
+                circuit_state["enabled"] = False
                 if ai_notes is not None:
                     ai_notes.append("marketing:pro-circuit-open")
             if ai_notes is not None:
@@ -4044,7 +4190,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         与 ``_marketing_callout_parts`` 的区别：那套提示词写死了工具件
         （jaws/ratchet…），帽子/包会被标出不存在的部位；细节块只要「这张图里
         真实可见的部位 + 中心坐标」，所以单独用一套通用提示词。
-        失败返回空表，管道会退回按商品包围盒切段兜底，不会整张不出。
+        失败返回空表；严格 AI 特写不能用包围盒切段冒充真实部位。
         """
         from .domain.marketing_gen import (  # noqa: PLC0415
             build_detail_parts_messages,
@@ -4094,7 +4240,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return parts
         from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
-        from .domain.detail_specs import crop_reference_bytes  # noqa: PLC0415
+        from .domain.detail_specs import _crop_around, crop_reference_bytes  # noqa: PLC0415
         from .domain.marketing_gen import (  # noqa: PLC0415
             build_callout_refine_messages,
             parse_callout_refine_response,
@@ -4134,10 +4280,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if refined is None:
                 return item
             rx, ry = refined
+            precise_x = round((x0 + (rx / 1000.0) * side) * 1000, 1)
+            precise_y = round((y0 + (ry / 1000.0) * side) * 1000, 1)
             return {
                 **item,
-                "x": round((x0 + (rx / 1000.0) * side) * 1000, 1),
-                "y": round((y0 + (ry / 1000.0) * side) * 1000, 1),
+                "x": precise_x,
+                "y": precise_y,
+                # 粗 bbox 不能覆盖精修点；否则转换 DetailSpec 时会把点重置到旧框中心。
+                "crop": _crop_around(precise_x, precise_y),
                 # 精修成功才允许画引线；粗锚点（3×3 网格）会乱指，宁可不画。
                 "precise": True,
             }
@@ -4380,6 +4530,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_count: int = 1,
         people_ok: bool = False,
         issue_sink: list[str] | None = None,
+        usage_action: str = "",
     ) -> bool:
         """候选 hero 终检：对比参考图，商品变形/缺件直接淘汰。"""
 
@@ -4391,7 +4542,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
         if not candidate or not reference_urls:
-            return True
+            return not usage_action
         try:
             text = DoubaoArkClient(usage_kind="vision").complete(
                 verify_candidate_messages(
@@ -4400,14 +4551,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     skeleton,
                     set_count,
                     people_ok=people_ok,
+                    usage_action=usage_action,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
-            passed, issues = parse_qc_response(text)
-        except Exception as exc:  # noqa: BLE001 - 质检故障不阻断出图
+            passed, issues = parse_qc_response(text, strict=bool(usage_action))
+        except Exception as exc:  # noqa: BLE001
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-error:{str(exc)[:120]}")
-            return True
+            return not usage_action
         if not passed:
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-failed:{'|'.join(issues)[:180]}")
@@ -4483,6 +4635,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_count: int = 1,
         people_ok: bool = False,
         issue_sink: list[str] | None = None,
+        usage_action: str = "",
     ) -> bool:
         """hero 候选硬门：先过本地中文 OCR，再过视觉保真终检。
 
@@ -4503,6 +4656,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             set_count=set_count,
             people_ok=people_ok,
             issue_sink=issue_sink,
+            usage_action=usage_action,
         )
 
     def _marketing_qc_composed(
@@ -4514,11 +4668,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ai_notes: list[str] | None = None,
         set_count: int = 1,
         people_ok: bool = False,
+        usage_action: str = "",
     ) -> tuple[bool, list[str]]:
         """成图终检：商品保真 + 文字不压商品 + 可读性。
 
-        返回 ``(是否通过, 问题列表)``；问题列表用于决定「换结构」还是
-        「同结构 contain 重排」。质检故障按通过处理（不因质检丢图）。
+        返回 ``(是否通过, 问题列表)``；仅排版问题允许本地重排后复检。
+        商品错误和无法得到有效结论均不作为合格营销成品保存。
         """
 
         from .domain.marketing_gen import (  # noqa: PLC0415
@@ -4530,27 +4685,87 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         if not composed:
             return False, []
-        try:
-            text = DoubaoArkClient(usage_kind="vision").complete(
-                verify_composed_messages(
-                    reference_urls,
-                    self._marketing_vision_data_url(composed),
-                    skeleton,
-                    set_count,
-                    people_ok=people_ok,
-                ),
-                timeout=VISION_TIMEOUT_SECONDS,
-            )
-            passed, issues = parse_qc_response(text)
-        except Exception as exc:  # noqa: BLE001
+        messages = verify_composed_messages(
+            reference_urls, self._marketing_vision_data_url(composed), skeleton,
+            set_count, people_ok=people_ok, template=template, usage_action=usage_action,
+        )
+        for attempt in range(2):
+            try:
+                text = DoubaoArkClient(usage_kind="vision").complete(
+                    messages, timeout=VISION_TIMEOUT_SECONDS,
+                )
+                passed, issues = parse_qc_response(text, strict=True)
+                if issues != ["invalid quality check response"]:
+                    break
+            except Exception as exc:  # noqa: BLE001
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:qc:composed-error:{str(exc)[:120]}")
             if ai_notes is not None:
-                ai_notes.append(f"marketing:qc:composed-error:{str(exc)[:120]}")
-            return True, []
+                ai_notes.append(f"marketing:qc:composed-verification-retry:{attempt + 1}")
+        else:
+            return False, ["composed quality check unavailable"]
         if not passed and ai_notes is not None:
             ai_notes.append(
                 f"marketing:{template}:qc-failed:{'|'.join(issues)[:180]}"
             )
         return passed, issues
+
+    def _marketing_validate_composed(
+        self, composed: bytes, refs: list[str], template: str, skeleton: str,
+        *, recompose: Any, alternatives: list[str], set_count: int = 1,
+        people_ok: bool = False, ai_notes: list[str] | None = None,
+        usage_action: str = "",
+        recompose_without_detail: Callable[[int], bytes] | None = None,
+        detail_count: int = 0,
+    ) -> bytes:
+        """Recheck layout repairs and infographic variants with a rejected thumbnail omitted."""
+        def check(image: bytes, layout: str) -> tuple[bool, list[str]]:
+            return self._marketing_qc_composed(
+                image, refs, template, layout, ai_notes,
+                set_count=set_count, people_ok=people_ok, usage_action=usage_action,
+            )
+
+        passed, issues = check(composed, skeleton)
+        if passed:
+            return composed
+        # Require every issue to be a known layout-only defect. Mixed/unknown
+        # product errors must not be laundered by merely changing the skeleton.
+        layout_hints = (*_QC_CROP_HINTS, "overflow", "overlap", "unreadable", "legibility", "layout")
+        identity_hints = (
+            "wrong", "mismatch", "different model", "model error", "redesign",
+            "deform", "proportion", "shorter", "shape", "missing part", "extra part",
+            "colour", "color", "inconsistent", "merged", "non-reference", "required use action",
+        )
+        layout_only = bool(issues) and all(
+            any(hint in str(issue).lower() for hint in layout_hints)
+            and not any(hint in str(issue).lower() for hint in identity_hints)
+            for issue in issues
+        )
+        if layout_only:
+            contain = _qc_issues_look_cropped(issues)
+            replacement_layout = skeleton if contain else next(iter(alternatives), "")
+            if replacement_layout:
+                replacement = recompose(replacement_layout, contain)
+                if replacement:
+                    verified, _ = check(replacement, replacement_layout)
+                    if verified:
+                        if ai_notes is not None:
+                            kind = "contain:" if contain else ""
+                            ai_notes.append(f"marketing:{template}:qc-fallback:{kind}{replacement_layout}:verified")
+                        return replacement
+        if template == "infographic_hero" and recompose_without_detail is not None and detail_count > 1 and issues:
+            matches = [re.match(r"detail (?:card|panel)\s+(\d+)\b", issue, re.I) for issue in issues]
+            if all(matches):
+                indices = {int(match.group(1)) for match in matches if match}
+                if len(indices) == 1 and 1 <= (number := indices.pop()) <= detail_count:
+                    replacement = recompose_without_detail(number - 1)
+                    if replacement and check(replacement, skeleton)[0]:
+                        if ai_notes is not None:
+                            ai_notes.append(f"marketing:{template}:qc-fallback:omit-detail:{number}:verified")
+                        return replacement
+        if ai_notes is not None:
+            ai_notes.append(f"marketing:{template}:hard-reject:composed-qc")
+        return b""
 
     def _marketing_category_id(
         self,
@@ -4667,6 +4882,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         distinct_items: list[dict[str, Any]] | None = None,
         item_source_url: str = "",
         sku_variants: list[dict[str, Any]] | None = None,
+        locked_reference_out: list[str] | None = None,
+        completion_out: dict[str, Any] | None = None,
+        candidate_context_out: dict[str, Any] | None = None,
+        sku_showcase_out: list[str] | None = None,
+        sku_main_source_url: str = "",
     ) -> tuple[list[str], str]:
         """营销图生成（分块 → 拼版）：hero 与细节块各自走 Pro，再确定性拼版。
 
@@ -4681,7 +4901,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         返回 ``(营销图路径列表, 白底主图路径)``；模板只是「块组合 + 排版函数」，
         任何块失败都不拖垮整张图（版式自动降级）。
         """
-        from .domain.marketing_gen import generate_best  # noqa: PLC0415
+        from .domain.marketing_gen import (  # noqa: PLC0415
+            append_usage_action,
+            generate_best,
+            marketing_usage_action,
+        )
         from .domain.marketing_pipeline import (  # noqa: PLC0415
             PLANS,
             compose as compose_plan,
@@ -4725,6 +4949,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         anchor_bytes = b""
         anchor_value = str(item_source_url or "").strip()
         if anchor_value:
+            anchor_value = self._marketing_cached_anchor(anchor_value, draft_id, workspace_id)
             anchor_bytes = self._marketing_reference_bytes(anchor_value)
             if anchor_bytes:
                 reference_cache[anchor_value] = anchor_bytes
@@ -4764,9 +4989,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ]
                 if ai_notes is not None:
                     ai_notes.append("marketing:reference:color-sku-majority")
-        refs = self._marketing_pick_references(
-            preferred_candidates, ai_notes=ai_notes, bytes_cache=reference_cache, limit=4
-        )
+        if anchor_value and str(mode or "single").lower() != "set":
+            identity_refs = self._marketing_lock_references(
+                anchor_value,
+                [*preferred_candidates, *list(detail_reference_urls or [])],
+                bytes_cache=reference_cache,
+                ai_notes=ai_notes,
+            )
+            # Rank only already verified matches; keep the authoritative main photo first.
+            others = self._marketing_pick_references(
+                identity_refs[1:], ai_notes=ai_notes, bytes_cache=reference_cache, limit=3
+            ) if len(identity_refs) > 1 else []
+            refs = [identity_refs[0], *others] if identity_refs else []
+            detail_reference_urls = identity_refs
+        else:
+            refs = self._marketing_pick_references(
+                preferred_candidates, ai_notes=ai_notes, bytes_cache=reference_cache, limit=4
+            )
+        if locked_reference_out is not None:
+            locked_reference_out[:] = refs
         if not refs:
             if ai_notes is not None:
                 ai_notes.append("marketing:skipped:no_reference")
@@ -4825,7 +5066,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         from .domain.image_budget import budget_for  # noqa: PLC0415
 
-        # 生图配额（成本硬上限 ≈¥0.30/商品）：本商品的 hero / 细节块 / 套装场景 /
+        # 生图配额（18张/商品）：本商品的 hero / 细节块 / 套装场景 /
         # 白底主图 / 逐件白底 / 自动详情图全部共用这一份；同任务其他商品各有独立额度。
         image_budget = budget_for(task_id, draft_id)
         pro_state: dict[str, Any] = {"enabled": True, "image_budget": image_budget}
@@ -4950,6 +5191,31 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         selected, dedupe_notes = _dedupe_card_grid_templates(selected)
         if ai_notes is not None and dedupe_notes:
             ai_notes.append("marketing:layout-mix:" + "|".join(dedupe_notes))
+        # 真正锁住后续必需额度，而非只在候选数量计划里减掉它们。
+        # 每版式至少一张照片；普通详情/人物各保留一次失败重试机会。
+        scoped_budgets = not is_set_mode
+        if scoped_budgets:
+            if image_budget.used == 0:
+                image_budget.protect("auto-detail", 2)
+                image_budget.protect("auto-person", 2)
+            image_budget.protect("white-main", 1)
+            for template in selected:
+                if template != "material_macro":
+                    image_budget.protect("hero:" + template, 1)
+            if "feature_cards" in selected:
+                image_budget.protect("feature-details", 4)
+            if "infographic_hero" in selected:
+                image_budget.protect("source-details", 3)
+
+        def scoped_state(key: str) -> dict[str, Any]:
+            if not scoped_budgets:
+                return pro_state
+            return {
+                **pro_state,
+                "image_budget": image_budget.scope(key),
+                "_circuit_state": pro_state,
+            }
+
         # 细节卡用原始商品图的真实近景做锚（视觉挑图 + 按图给标签），再重绘成与
         # hero 同风格的特写：主图一旦被模型改件，从主图裁的「细节」必然也是错的。
         # 只有选中的版式真的需要细节卡时才挑图，纯 hero 版式不花这次视觉调用。
@@ -4958,8 +5224,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 停掉后细节卡整块消失、成品变空。恢复为主源；按部位生成只作兜底
         # （视觉没挑到净近景时才会触发）。
         detail_images: list[tuple[bytes, str]] = []
+        material_cards: list[tuple[bytes, str]] = []
+        material_outcome: dict[str, Any] = {}
+        material_templates = [item for item in selected if item == "material_macro"]
+        if material_templates:
+            material_cards = self._marketing_material_images(
+                list(detail_reference_urls or []),
+                reference_bytes=reference_bytes,
+                ai_notes=ai_notes,
+                bytes_cache=reference_cache,
+                limit=3,
+                outcome=material_outcome,
+            )
         if any(
-            item != "feature_cards" and plan_for(item).details
+            item != "feature_cards" and item != "material_macro" and plan_for(item).details
             for item in selected
         ):
             detail_images = self._marketing_detail_images(
@@ -4967,14 +5245,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 reference_bytes=reference_bytes,
                 ai_notes=ai_notes,
                 bytes_cache=reference_cache,
-                limit=(4 if "feature_cards" in selected else _marketing_detail_limit(selected, is_set_mode=is_set_mode)),
+                limit=(3 if scoped_budgets else (4 if "feature_cards" in selected else _marketing_detail_limit(selected, is_set_mode=is_set_mode))),
                 category_id=category_id,
                 style_template=style_template,
                 image_tier=image_tier,
                 set_count=set_count,
-                pro_state=pro_state,
+                pro_state=scoped_state("source-details"),
                 allow_people=not is_set_mode,
+                require_generated=not is_set_mode,
             )
+        if scoped_budgets and len(detail_images) >= 3:
+            image_budget.unprotect("source-details")
         # 商品维度种子：同品类不同商品轮换场景变体、强调色也跟着商品走，避免撞款。
         category_seed = zlib.crc32(str(title or "").encode("utf-8"))
         # 注意点先译成英文再进生图提示词：中文直接拼入英文提示词会被模型复写成
@@ -5001,11 +5282,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         else:
             skeleton_order = variant_order(variant_seed)
         layout_fragment = str(layout_plan.get("prompt_fragment") or "").strip()
-        if layout_fragment:
-            # 风格片段只描述背景氛围/卡片形状，原图文案与 logo 永远不会进入提示词。
-            instruction_text = " ".join(
-                part for part in (instruction_text, layout_fragment) if part
-            )
+        if layout_fragment and ai_notes is not None:
+            ai_notes.append("marketing:layout-prompt-fragment:available")
         # 用户填写的「重要信息」：翻译后只取场景/氛围线索落到画面；功能卖点归文案层，
         # 明确禁止改商品结构、也禁止把任何文字画进图里。白底主图不传 instructions，
         # 所以不会被这段影响；纯白模板（white）也不注入场景句——「纯白背景」和
@@ -5038,6 +5316,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         skeletons: dict[str, str] = {}
         skeleton_index = 0
         for template in selected:
+            if template == "material_macro":
+                # 独立真实证据合成，不占用 S1-S4 照片构图槽位。
+                continue
             if template == _SET_FAMILY_TEMPLATE:
                 # 全家福固定「满版叠加」：照片铺满 + 大标题 + 件数角标，像海报。
                 skeletons[template] = "S3"
@@ -5050,7 +5331,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 continue
             skeletons[template] = pick_variant(template, skeleton_order, skeleton_index)
             skeleton_index += 1
-        # ── 生图配额分配（成本硬上限 ≈¥0.30/商品）─────────────────────────
+        # ── 生图配额分配（每商品18张硬上限）────────────────────────────
         # 先保「每张图都出得来」的刚性支出：每版式 1 张 hero + 细节块 + 白底主图
         # + 自动详情图（普通 + 人物使用）+ 多件逐件白底；剩下的名额才拿去给 hero
         # 出第 2 张候选择优（按版式重要性从高到低发）。名额真用完时生图层会抛配额
@@ -5068,20 +5349,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             + 1  # 白底主图（本地抠图成功时这 1 张不花）
             + (0 if is_set_mode else 2)  # 自动详情图（普通 + 人物使用）
             + extra_whites
+            + (4 if "feature_cards" in selected else 0)  # 真实部位 AI 特写保底名额
+            + (3 if not is_set_mode and "infographic_hero" in selected and not detail_images else 0)
         )
-        spare = max(0, image_budget.remaining - committed)
-        essential_cost = image_budget.used + committed  # 日志口径：已花 + 还要保
+        spare = max(0, image_budget.remaining if scoped_budgets else image_budget.remaining - committed)
+        essential_cost = image_budget.total - spare if scoped_budgets else image_budget.used + committed
         # hero 候选（2026-12-05 用户口径：改回 2 张择优）。先给每个版式保 1 张
         # 「出得来」，剩下的名额按版式重要性发第 2 张——单候选一旦被终检毙掉，
         # 这个版式整张没图（任务 147 就是 4 个 hero 全灭 → 0/4）；2 候选至少多
         # 一次过检机会。名额不够时靠后的版式仍只出 1 张，白底/详情图的名额先扣。
         hero_candidates: dict[str, int] = {template: 1 for template in selected}
-        hero_spare = spare
+        # 至少留两张共享余量用于定向修复；不能全部提前分配成第二候选。
+        hero_spare = max(0, spare - 2) if scoped_budgets else spare
         for template in _hero_candidate_priority(selected):
             if hero_spare <= 0:
                 break
             hero_candidates[template] = 2
             hero_spare -= 1
+        if scoped_budgets:
+            for template, count in hero_candidates.items():
+                if template != "material_macro":
+                    image_budget.protect("hero:" + template, count)
         if ai_notes is not None:
             doubled = sum(1 for value in hero_candidates.values() if int(value) > 1)
             ai_notes.append(
@@ -5091,13 +5379,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 f"marketing:budget-plan:essential{essential_cost}"
                 f"+spare{spare}/cap{image_budget.total}"
             )
-        # 文案按实际渲染上限出量：只有用到 S2（竖排 6 条）时才要 6 个短词，
-        # 其余结构最多 4 个——多出的标签永远不会出现在图上。
-        # 套装例外：件清单要求「一件一条短词」，4 个短词装不下 5-6 件套，
-        # 会与提示词自相矛盾——按件数抬到上限 6。
-        bullet_count = 6 if "S2" in skeletons.values() else 4
-        if set_count > 1:
-            bullet_count = max(bullet_count, min(6, set_count))
+        # 恢复完整文案素材：每版式 6 条真实卖点，含标题、副标题；
+        # 渲染层按原版式容量选择，不因照片骨架不同减少文案生成量。
+        bullet_count = 6
         # 每张轮播图一份差异化文案：一次调用出多份，标题/卖点互不复读，
         # 轮播才像在讲不同的事（而不是同一段文案贴 4 遍）。
         copies = self._marketing_copy_set(
@@ -5110,16 +5394,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             bullet_count=bullet_count,
             set_count=set_count,
             set_pieces=set_pieces,
+            ai_notes=ai_notes,
         )
+        if completion_out is not None:
+            completion_out.update(requested=list(selected), completed=[], skipped={}, warnings=[])
+            if material_templates:
+                completion_out["material"] = material_outcome
+                if material_outcome.get("status") == "skipped":
+                    completion_out["skipped"]["material_macro"] = material_outcome["reason"]
+                    completion_out["warnings"].append("材质素材不足，已跳过材质版式，其余图片正常保留")
         # 白底主图不渲染文案，任意一份即可；不依赖循环残留变量。
         white_copy = copies.get(selected[0]) if selected else None
         values: list[str] = []
         white_main_path = ""
+        approved_white_hero = b""
         # 白底主图派生源优先用套装本地合成图：循环里第一张若是场景实拍（带环境
         # 道具），抠出来的「白底主图」会夹带背景物；本地合成图是干净商品。
         derived_hero = set_hero
         # 终检用的真实商品参考图（最多 1 张，压到视觉尺寸）。
         judge_refs = self._marketing_judge_reference_urls(refs)
+        usage_actions = {
+            template: marketing_usage_action(template, title, vision_subject, category, set_mode=is_set_mode)
+            for template in selected
+        }
 
         def _make_render(
             structure_hint: str,
@@ -5132,6 +5429,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             set_count_override: int | None = None,
             allow_pro_upgrade: bool = False,
             people_ok: bool = False,
+            budget_key: str = "",
+            retry_allowed: bool = True,
+            usage_action: str = "",
         ):
             """hero 候选生成 + 参考图排序 + 终检；打分时带上结构留白要求。
 
@@ -5146,13 +5446,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 生图配额：从 pro_state 显式取，别依赖外层变量名（2026-12-05 事故：
             # 重画兜底引用了未定义的 ``budget`` → NameError → 被上层 except 吞掉，
             # 每次 hero 渲染都返回空，连烧 3 轮才发现）。
+            render_state = scoped_state(budget_key) if budget_key else pro_state
             budget = None
-            if isinstance(pro_state, Mapping):
-                candidate_budget = pro_state.get("image_budget")
+            if isinstance(render_state, Mapping):
+                candidate_budget = render_state.get("image_budget")
                 if candidate_budget is not None and hasattr(candidate_budget, "remaining"):
                     budget = candidate_budget
 
             def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
+                prompt = append_usage_action(prompt, usage_action)
                 effective_refs = (
                     list(refs_override) if refs_override is not None else list(block_refs)
                 )
@@ -5184,7 +5486,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             text_in,
                             refs_in,
                             ai_notes,
-                            pro_state,
+                            render_state,
                             tier=tier_value,
                         )
                         return bytes(getattr(photo, "content", b"") or b"")
@@ -5213,6 +5515,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             else set_count
                         ),
                         people_ok=people_ok,
+                        usage_action=usage_action,
                     )
                     # 没配置视觉终检时，生成成功即视为可用，避免白底图等无需终检的
                     # 阶段被误判失败并触发一张内容相同的额外生图。
@@ -5227,6 +5530,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     and allow_pro_upgrade
                     and str(tier) == "standard"
                     and not passed
+                    and not scoped_budgets
                 ):
                     try:
                         upgraded, upgraded_passed = _attempt("highest", 1)
@@ -5245,7 +5549,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 #   ① 生成为空（模型没返回图 / 上游中断）：这张版式否则直接没了；
                 #   ② 有图但质检没过：把 QC 报错拼进提示词点名纠正（禁止加配件/变色）。
                 # 重画是「额外」开销：至少给白底主图与自动详情图各留 1 个名额。
-                if (budget is None or budget.remaining > 2) and (
+                if retry_allowed and (budget is None or budget.remaining > (0 if scoped_budgets else 2)) and (
                     not content or not passed
                 ):
                     correction = ""
@@ -5261,9 +5565,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         retry = self._marketing_render(
                             processor,
                             retry_prompt,
-                            block_refs,
+                            effective_refs,
                             ai_notes,
-                            pro_state,
+                            render_state,
                             tier=tier,
                         )
                     except Exception:  # noqa: BLE001 - 配额用完保留现有候选
@@ -5284,6 +5588,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             if correction
                             else "marketing:empty-retry:failed"
                         )
+                # 明确未通过终检的照片不能靠换排版变成合格商品图。
+                if content and not passed:
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:hard-reject:hero-qc")
+                    return b""
                 # 硬门：终选 hero 仍有中文就先本地擦字；擦不干净才不出这张图。
                 if content and self._marketing_has_chinese(content):
                     cleaned, removed = self._marketing_erase_chinese(content)
@@ -5384,6 +5693,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             gate=lambda candidate: self._marketing_hero_margins_ok(
                                 candidate, "white_main"
                             ),
+                            budget_key="white-main",
                         ),
                         category_id=category_id,
                         category_seed=category_seed,
@@ -5413,10 +5723,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         prefetched_heroes: dict[int, bytes] = {}
         prefetch_attempted: set[int] = set()
-        if not is_set_mode and len(selected) > 1:
+        prefetchable = [
+            (index, template)
+            for index, template in enumerate(selected)
+            if not (template == "material_macro" and not material_cards)
+        ]
+        if not is_set_mode and len(prefetchable) > 1:
             def _prefetch_hero(pair: tuple[int, str]) -> tuple[int, bytes]:
                 index, template = pair
                 self._raise_if_task_stopped(task_id, workspace_id)
+                prefetch_attempted.add(index)
                 # 与循环内 setup 保持一致（同一份 plan/copy/pose/render 口径）
                 skeleton = skeletons.get(template) or "S1"
                 volumetric = looks_volumetric(
@@ -5437,8 +5753,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 plan = _plan_with_candidates(
                     base_plan, template, image_tier, hero_candidates
                 )
-                structure_hint = _INFOGRAPHIC_HINTS.get(template) or judge_hint(skeleton)
+                from .domain.marketing_gen import template_judge_hint  # noqa: PLC0415
+                structure_hint = template_judge_hint(template, skeleton)
                 prefetch_qc_sink: list[str] = []
+                usage_action = usage_actions[template]
                 render = _make_render(
                     structure_hint,
                     qc_issues=prefetch_qc_sink,
@@ -5450,11 +5768,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         set_count=set_count,
                         people_ok=True,
                         issue_sink=prefetch_qc_sink,
+                        usage_action=usage_action,
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
                     allow_pro_upgrade=plan.candidates > 1,
                     people_ok=True,
+                    budget_key="hero:" + template,
+                    usage_action=usage_action,
                 )
                 content = render_hero_block(
                     plan,
@@ -5478,15 +5799,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         f"marketing:hero-prefetch:{template}:"
                         f"{'ok' if content else 'empty'}"
                     )
+                if scoped_budgets:
+                    image_budget.unprotect("hero:" + template)
                 return index, content
 
             try:
                 with ThreadPoolExecutor(
-                    max_workers=max(1, min(6, len(selected))),
+                    max_workers=max(1, min(6, len(prefetchable))),
                     thread_name_prefix="marketing-hero",
                 ) as pool:
                     for hero_index, hero_bytes in pool.map(
-                        _prefetch_hero, list(enumerate(selected))
+                        _prefetch_hero, prefetchable
                     ):
                         # 无论成功与否都记「已尝试」：失败也绝不重复生图（白花钱）
                         prefetch_attempted.add(hero_index)
@@ -5504,19 +5827,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # plan.details 全是 0、成品图上没有细节卡（任务 146 就是 detail0）。
         from .domain.detail_specs import specs_from_callout_parts  # noqa: PLC0415
 
-        def _detail_specs_for(hero: bytes, limit: int):
+        def _detail_specs_for(hero: bytes, limit: int, *, callout: bool = False):
             if not hero or limit <= 0:
                 return []
             parts = (
                 self._marketing_callout_parts(hero, ai_notes, limit=limit)
-                if "feature_cards" in selected
+                if callout
                 else self._marketing_detail_parts(hero, ai_notes)[:limit]
             )
+            if not callout and len(parts) < limit:
+                # 记录可用部位数，不把其他图片的坐标或包围盒切段套到当前主图。
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:detail-parts:insufficient:{len(parts)}/{limit}")
             specs = specs_from_callout_parts(parts, limit=limit)
             if ai_notes is not None:
                 ai_notes.append(f"marketing:detail-specs:{len(specs)}/{limit}")
             return specs
 
+        candidate_recipes: dict[str, dict[str, Any]] = {}
+        candidate_winners: dict[str, tuple[bytes, str]] = {}
         for index, template in enumerate(selected):
             self._raise_if_task_stopped(task_id, workspace_id)
             if template == _SET_SCENE_TEMPLATE and not (
@@ -5557,12 +5886,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     base_plan, template, image_tier, hero_candidates
                 )
                 copy = copies.get(template)
-                structure_hint = _INFOGRAPHIC_HINTS.get(template) or judge_hint(skeleton)
+                from .domain.marketing_gen import template_judge_hint  # noqa: PLC0415
+                structure_hint = template_judge_hint(template, skeleton)
                 # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
                 # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
                 # 套装仍禁人物（套装精选不能有模特）。
                 people_ok = not is_set_mode
                 qc_sink: list[str] = []
+                usage_action = usage_actions[template]
                 render = _make_render(
                     structure_hint,
                     qc_issues=qc_sink,
@@ -5574,13 +5905,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         set_count=set_count,
                         people_ok=people_ok,
                         issue_sink=qc_sink,
+                        usage_action=usage_action,
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
                     allow_pro_upgrade=allow_pro_upgrade,
                     people_ok=people_ok,
+                    budget_key="hero:" + template,
+                    usage_action=usage_action,
                 )
 
+                if not is_set_mode and template != "material_macro":
+                    candidate_recipes[template] = dict(
+                        plan=replace(plan, candidates=1), copy=copy, refs=template_refs,
+                        skeleton=skeleton, pose=pose, structure_hint=structure_hint,
+                        usage_action=usage_action,
+                    )
                 set_template_hero = b""
                 if template in _SET_TEMPLATES:
                     set_template_hero = (
@@ -5593,9 +5933,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     index in prefetch_attempted
                     and index not in prefetched_heroes
                     and template not in _SET_TEMPLATES
-                    and ai_notes is not None
                 ):
-                    ai_notes.append(f"marketing:hero-serial-fallback:{template}")
+                    # 预取内部已执行候选择优和定向修复；不能把另一模板的照片当作本模板场景。
+                    # 缺图明确留痕并跳过，避免影棚 hero 被误作生活场景或完成海报。
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:hero-missing-fallback-unavailable:{template}")
+                    if scoped_budgets and template == "feature_cards":
+                        image_budget.unprotect("feature-details")
+                    continue
+                if template == "material_macro" and not material_cards:
+                    if ai_notes is not None:
+                        material_status = material_outcome.get("status") or "failed"
+                        material_reason = material_outcome.get("reason") or "evidence-unavailable"
+                        ai_notes.append(f"marketing:material_macro:{material_status}:{material_reason}")
+                    continue
                 blocks = render_blocks(
                     plan=plan,
                     copy=copy,
@@ -5613,13 +5964,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         if template in _SET_TEMPLATES and set_piece_cards
                         else (list(detail_images) if detail_images else None)
                     ),
+                    verified_detail_images=not is_set_mode and template == "infographic_hero",
                     detail_mode=(
                         "crop"
                         if template in _SET_TEMPLATES and set_piece_cards
                         else "generate"
                     ),
+                    material_cards=(list(material_cards) if template == "material_macro" else None),
+                    detail_render=(
+                        lambda crop, label: self._marketing_style_detail(
+                            crop, label,
+                            category_id=category_id,
+                            style_template=style_template,
+                            image_tier=image_tier,
+                            reference_data_url=self._marketing_reference_data_url(reference_bytes) if reference_bytes else "",
+                            ai_notes=ai_notes,
+                            pro_state=scoped_state("feature-details" if template == "feature_cards" else "source-details"),
+                            allow_people=not is_set_mode,
+                        )
+                    ) if template == "feature_cards" or (not is_set_mode and template == "infographic_hero" and len(detail_images) < plan.details) else None,
                     specs_factory=(
-                        (lambda hero, _limit=int(plan.details): _detail_specs_for(hero, _limit))
+                        (lambda hero, _limit=int(plan.details), _callout=template == "feature_cards": _detail_specs_for(hero, _limit, callout=_callout))
                         if int(plan.details) > 0 and template not in _SET_TEMPLATES
                         else None
                     ),
@@ -5629,14 +5994,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         if template in _SET_TEMPLATES
                         else (prefetched_heroes.get(index) or set_scene_hero or set_hero)
                     ) or None,
-                    # 预渲染没拿到图就当场再画一次，绝不 skip：2026-12-05 任务 147/148
-                    # 都是预渲染返回空后 skip_hero=True 直接跳过，整个版式一张图都没有
-                    # （8 次生图 → heroes0 → 0/4）。hero_override 已经保证预渲染成功时
-                    # 不会重复生图，所以这里放开只会多花「预渲染失败」那一次的钱。
-                    skip_hero=False,
+                    # 预取失败已在上面复用合格照片或退出，禁止整轮重复补画。
+                    skip_hero=index in prefetch_attempted,
                     ai_notes=ai_notes,
                 )
                 blocks["set_count"] = set_count
+                if template == "material_macro":
+                    blocks["material_level"] = material_outcome.get("level") or "macro"
+                if not is_set_mode and template == "infographic_hero":
+                    blocks["strict_details"] = True
+                    if detail_images and blocks.get("detail_source") == "source":
+                        # 本入口素材经过 require_generated=True；仍须完整三卡才可落成品。
+                        blocks["detail_source"] = "generated"
                 if blocks.get("hero"):
                     blocks["hero"] = _marketing_lift_hero(blocks["hero"])
                 if not derived_hero and blocks.get("hero"):
@@ -5690,76 +6059,33 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     composed
                     and judge_refs
                     and template not in _SET_TEMPLATES
-                    and not str(template).startswith("infographic_")
+                    and template != "material_macro"
                 ):
                     # 套装版式是本地位图（全家福/清单/件卡/价值），版式判据（S1-S4）
                     # 与它们结构无关，终检必然报 layout 不符后又被 qc-keep 保留——
                     # 纯浪费视觉调用。hero 的保真已由场景语义校验/本地合成把关。
-                    qc_ok, qc_issues = self._marketing_qc_composed(
-                        composed, judge_refs, template, skeleton, ai_notes,
-                        set_count=set_count,
-                        people_ok=people_ok,
+                    planned = set(skeletons.values())
+                    spare = [
+                        item for item in dict.fromkeys([*skeleton_order, "S1", "S3", "S2", "S4"])
+                        if item not in planned and item != skeleton
+                    ]
+                    details = list(blocks.get("details") or [])
+                    composed = self._marketing_validate_composed(
+                        composed, judge_refs, template, skeleton,
+                        recompose=lambda layout, contain: compose_plan(
+                            plan=plan, copy=copy, blocks=blocks,
+                            callout_parts=callout_parts, skeleton=layout,
+                            contain=contain, style_template=style_template,
+                        ),
+                        alternatives=spare, set_count=set_count,
+                        people_ok=people_ok, ai_notes=ai_notes, usage_action=usage_action,
+                        detail_count=len(details),
+                        recompose_without_detail=lambda index: compose_plan(
+                            plan=plan, copy=copy,
+                            blocks={**blocks, "details": details[:index] + details[index + 1:]},
+                            skeleton=skeleton, style_template=style_template,
+                        ),
                     )
-                    if not qc_ok:
-                        is_infographic = template.startswith("infographic_") or (
-                            template in _SET_TEMPLATES
-                        )
-                        contained = None
-                        if _qc_issues_look_cropped(qc_issues) and not is_infographic:
-                            # 商品被裁：同一结构用 contain 重排（整图完整缩放），
-                            # 不换骨架，避免占用别的版式的结构排出重复图。
-                            contained = compose_plan(
-                                plan=plan,
-                                copy=copy,
-                                blocks=blocks,
-                                callout_parts=callout_parts,
-                                skeleton=skeleton,
-                                contain=True,
-                                style_template=style_template,
-                            )
-                        if contained:
-                            composed = contained
-                            if ai_notes is not None:
-                                ai_notes.append(
-                                    f"marketing:{template}:qc-fallback:contain:{skeleton}"
-                                )
-                        elif is_infographic:
-                            # 信息图不用 S1-S4，换骨架是空操作，还会白占别的版式的
-                            # 结构名额；保留当前成图并留痕即可。
-                            if ai_notes is not None:
-                                ai_notes.append(f"marketing:{template}:qc-keep:{skeleton}")
-                        else:
-                            # 其它问题：只换「本次没有分配给任何版式」的空闲结构
-                            # 重排（纯本地，不重新生图）。没有空闲结构时保留当前
-                            # 成图，交给浏览器端人工判断。
-                            planned = set(skeletons.values())
-                            spare = [
-                                item
-                                for item in dict.fromkeys(
-                                    [*skeleton_order, "S1", "S3", "S2", "S4"]
-                                )
-                                if item in {"S1", "S2", "S3", "S4"}
-                                and item not in planned
-                                and item != skeleton
-                            ]
-                            for alternative in spare[:2]:
-                                fallback = compose_plan(
-                                    plan=plan,
-                                    copy=copy,
-                                    blocks=blocks,
-                                    callout_parts=callout_parts,
-                                    skeleton=alternative,
-                                    style_template=style_template,
-                                )
-                                if not fallback:
-                                    continue
-                                composed = fallback
-                                skeleton = alternative
-                                if ai_notes is not None:
-                                    ai_notes.append(
-                                        f"marketing:{template}:qc-fallback:{alternative}"
-                                    )
-                                break
                 if not composed:
                     if ai_notes is not None:
                         ai_notes.append(f"marketing:{template}:empty")
@@ -5774,37 +6100,118 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     reference_count=len(refs),
                     attempt_count=1,
                 )
+                if template == "infographic_hero":
+                    approved_white_hero = bytes(blocks.get("hero") or b"")
                 urls = self._persist_media_for_preview([part], task_id, draft_id, workspace_id)
                 if urls:
-                    values.append(urls[0])
+                    candidate_winners[template] = (bytes(blocks.get("hero") or b""), urls[0])
+                    if completion_out is not None:
+                        completion_out["completed"].append(template)
+                        if template == "material_macro" and material_outcome.get("level") == "closeup":
+                            completion_out["warnings"].append("材质微距已降级为真实材质近景")
+                    # 仅调整最终轮播顺序，不改变结构/视角种子和信息图内容。
+                    if template == "infographic_hero" and not is_set_mode:
+                        values.insert(0, urls[0])
+                    else:
+                        values.append(urls[0])
             except Exception as exc:  # noqa: BLE001
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:{template}:failed:{exc}")
+            finally:
+                if scoped_budgets:
+                    image_budget.unprotect("hero:" + template)
+                    if template == "feature_cards":
+                        image_budget.unprotect("feature-details")
+                    if template == "infographic_hero":
+                        image_budget.unprotect("source-details")
+
+        if candidate_context_out is not None:
+            candidate_context_out.update(
+                enabled=not is_set_mode,
+                image_budget=image_budget,
+                values=values,
+                selected=selected,
+                candidates=candidate_recipes,
+                winners=candidate_winners,
+                refs=list(refs),
+                judge_refs=list(judge_refs),
+                processor=processor,
+                judge=judge,
+                pro_state=pro_state,
+                tier=image_tier,
+                category_id=category_id,
+                category_seed=category_seed,
+                subject=str(vision_subject or ""),
+                instructions=instruction_text,
+                style_template=style_template,
+                reference_bytes=reference_bytes,
+                ai_notes=ai_notes,
+                task_id=task_id,
+                draft_id=draft_id,
+                workspace_id=workspace_id,
+                copy_factory=lambda template: copies.get(template),
+                detail_images=list(detail_images),
+                is_set_mode=is_set_mode,
+                make_render=_make_render,
+                detail_specs_for=_detail_specs_for,
+            )
 
         # ── 白底主图（第 4 格 / 尺寸画布底图）────────────────────────────
         # 优先用「最干净的原始商品图」直接抠白底：AI 重绘的 hero 一旦变形，
         # 白底主图会跟着变形；原始图抠图是像素级保真，且 0 次生图。
         from .domain.premium_composer import CANVAS_SIZE  # noqa: PLC0415
+        from .domain.white_main import white_background_main  # noqa: PLC0415
 
-        # 版式循环里已经为了干净 hero 生成过 AI 白底图：直接复用，不重复生图。
+        def white_cutout_verified(content: bytes) -> bool:
+            if not content:
+                return False
+            if is_set_mode or not judge_refs:
+                return True
+            from .domain.marketing_gen import parse_qc_response, verify_candidate_messages
+
+            try:
+                messages = verify_candidate_messages(judge_refs, self._marketing_vision_data_url(content), "S4")
+                messages[1]["content"][-1]["text"] += (
+                    "\nWHITE BACKGROUND: Inspect the entire background between the product and frame edges. "
+                    "Reject gray patches, gradients, cutout halos or a visible rectangular photo boundary "
+                    "even if the four corners are white. A faint contact shadow directly below the product is allowed. "
+                    "Reject real people or body parts. Check the entire product outline, including all real "
+                    "accessories and thin or pale edges, for cropping and erasure."
+                )
+                verdict = judge.complete(messages, timeout=VISION_TIMEOUT_SECONDS)
+                passed, _ = parse_qc_response(verdict, strict=True)
+            except Exception:  # noqa: BLE001 - 审核不可用时尝试专用白底图
+                passed = False
+            if passed and not self._marketing_has_chinese(content):
+                return True
+            if ai_notes is not None:
+                ai_notes.append("marketing:white-main:cutout-fidelity-rejected")
+            return False
+
+        def verified_white_cutout(content: bytes) -> bytes:
+            if not content:
+                return b""
+            framed = white_background_main(content, side=CANVAS_SIZE) if not is_set_mode else None
+            if framed and framed != content and _white_frame_ok(framed) and white_cutout_verified(framed):
+                return framed
+            return content if _white_frame_ok(content) and white_cutout_verified(content) else b""
+
+        if candidate_context_out is not None:
+            candidate_context_out["verify_white"] = verified_white_cutout
+
         if not white_main_path and white_ai_hero:
-            part = GeneratedMedia(
-                stage="marketing_white_main",
-                content=white_ai_hero,
-                content_type="image/jpeg",
-                suffix=".jpg",
-                provider="local-synthesis",
-                model="premium_composer",
-                reference_count=len(refs),
-                attempt_count=1,
-            )
-            urls = self._persist_media_for_preview(
-                [part], task_id, draft_id, workspace_id
-            )
-            if urls:
-                white_main_path = urls[0]
-                if ai_notes is not None:
-                    ai_notes.append("marketing:white-main:ai-reuse")
+            reused_white = verified_white_cutout(white_ai_hero)
+            if reused_white:
+                part = GeneratedMedia(
+                    stage="marketing_white_main", content=reused_white,
+                    content_type="image/jpeg", suffix=".jpg", provider="local-synthesis",
+                    model="premium_composer", reference_count=len(refs), attempt_count=1,
+                )
+                urls = self._persist_media_for_preview([part], task_id, draft_id, workspace_id)
+                if urls:
+                    white_main_path = urls[0]
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:white-main:ai-reuse")
 
         if not white_main_path and not (
             is_set_mode and set_scene_hero and set_source_had_text
@@ -5823,6 +6230,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 white_bytes = self._marketing_white_main_from_reference(refs[0])
             else:
                 white_bytes = b""
+            white_bytes = verified_white_cutout(white_bytes)
             if white_bytes:
                 part = GeneratedMedia(
                     stage="marketing_white_main",
@@ -5866,39 +6274,31 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if derived_hero and not white_main_path and allow_derived_white:
             white_bytes = b""
             white_source = ""
+            white_source_image = approved_white_hero or derived_hero
+            if approved_white_hero and ai_notes is not None:
+                ai_notes.append("marketing:white-main:fallback-source:approved-hero")
             try:
                 from .domain.dimension_source_reuse import clean_product_canvas  # noqa: PLC0415
 
                 white_bytes = clean_product_canvas(
-                    derived_hero, side=CANVAS_SIZE, model_name="u2netp"
+                    white_source_image, side=CANVAS_SIZE, model_name="u2netp"
                 ) or b""
+                white_bytes = verified_white_cutout(white_bytes)
                 white_source = "local-cutout" if white_bytes else ""
             except Exception as exc:  # noqa: BLE001 - 本地抠图失败不能阻断出图
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:white-main:cutout-failed:{str(exc)[:120]}")
-            if white_bytes and not _white_frame_ok(white_bytes):
-                if ai_notes is not None:
-                    ai_notes.append("marketing:white-main:not-pure-white")
-                white_bytes = b""
-                white_source = ""
             if not white_bytes:
                 try:
-                    from .domain.white_main import white_background_main  # noqa: PLC0415
-
-                    white_bytes = white_background_main(
-                        derived_hero, side=CANVAS_SIZE
-                    ) or b""
-                    white_source = "local-normalized" if white_bytes else ""
+                    normalized = white_background_main(white_source_image, side=CANVAS_SIZE) or b""
+                    if _white_frame_ok(normalized) and white_cutout_verified(normalized):
+                        white_bytes = normalized
+                        white_source = "local-normalized"
                 except Exception as exc:  # noqa: BLE001
                     if ai_notes is not None:
                         ai_notes.append(
                             f"marketing:white-main:normalize-failed:{str(exc)[:120]}"
                         )
-            if white_bytes and not _white_frame_ok(white_bytes):
-                if ai_notes is not None:
-                    ai_notes.append("marketing:white-main:normalize-not-white")
-                white_bytes = b""
-                white_source = ""
             if white_bytes:
                 part = GeneratedMedia(
                     stage="marketing_white_main",
@@ -5931,6 +6331,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         gate=lambda candidate: self._marketing_hero_margins_ok(
                             candidate, "white_main"
                         ),
+                        budget_key="white-main",
                     ),
                     category_id=category_id,
                     category_seed=category_seed,
@@ -5939,6 +6340,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 composed_white = compose_plan(
                     plan=white_plan, copy=white_copy, blocks=white_blocks
                 )
+                composed_white = verified_white_cutout(composed_white)
                 if composed_white:
                     part = GeneratedMedia(
                         stage="marketing_white_main",
@@ -5960,6 +6362,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             except Exception as exc:  # noqa: BLE001
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:white-main:failed:{exc}")
+        if scoped_budgets:
+            image_budget.unprotect("white-main")
         # 主图识别到多件可售物品：为主物品之外的每件各生成一张白底图，追加进
         # values（调用方随后把 white_main 插到第 4 格，额外图自然落在轮播其余位置）。
         values.extend(
@@ -5977,7 +6381,269 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 mode=mode,
             )
         )
+        if sku_showcase_out is not None and not is_set_mode and sku_variants:
+            try:
+                # 色款以原主图为准，其他主色参考图不作为排除异色的依据。
+                main_source = sku_main_source_url or item_source_url
+                main_photo = (
+                    reference_cache.get(main_source) or self._marketing_reference_bytes(main_source)
+                    if main_source else reference_bytes
+                )
+                showcase = self._marketing_sku_showcase(
+                    sku_variants,
+                    default_photo=main_photo,
+                    default_sources=[main_source] if main_source else refs[:1],
+                    bytes_cache=reference_cache,
+                    draft_id=draft_id,
+                    workspace_id=workspace_id,
+                    ai_notes=ai_notes,
+                )
+                if showcase:
+                    paths = self._persist_media_for_preview(
+                        [GeneratedMedia(
+                            stage="marketing_sku_showcase",
+                            content=showcase,
+                            content_type="image/jpeg",
+                            suffix=".jpg",
+                            provider="local-synthesis",
+                            model="premium_composer",
+                            reference_count=1,
+                            attempt_count=1,
+                        ), GeneratedMedia(
+                            stage="marketing_sku_original_main",
+                            content=main_photo,
+                            content_type="",
+                            suffix="",
+                            provider="source-photo",
+                            model="original",
+                            reference_count=1,
+                        )],
+                        task_id, draft_id, workspace_id,
+                    )
+                    if len(paths) == 2 and all(paths) and paths[0] not in values:
+                        sku_showcase_out.extend(paths)
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:sku-showcase:local")
+                elif ai_notes is not None:
+                    ai_notes.append("marketing:sku-showcase:no-verified-alternate")
+            except Exception as exc:  # noqa: BLE001 - 可选展示图失败时保留已有轮播
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:sku-showcase:failed:{type(exc).__name__}")
         return values, white_main_path
+
+    def _marketing_candidate_attempt(
+        self, context: dict[str, Any], template: str, *, studio_hero: bytes = b"",
+    ) -> str:
+        """重新制作一个版式；只有成图通过终检才持久化。"""
+        from .domain.marketing_gen import pick_best
+        from .domain.marketing_pipeline import compose, render_blocks, render_hero_block
+        from .infrastructure.media import GeneratedMedia
+        from .doubao_vision import VISION_TIMEOUT_SECONDS
+
+        recipe = context["candidates"][template]
+        plan, skeleton = recipe["plan"], recipe["skeleton"]
+        usage_action = recipe["usage_action"]
+        notes = context["ai_notes"]
+        judge_refs = context["judge_refs"]
+        render = context["make_render"](
+            recipe["structure_hint"], tier=context["tier"],
+            verify=lambda candidate: self._marketing_candidate_is_clean(
+                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                usage_action=usage_action,
+            ),
+            gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
+            people_ok=True, retry_allowed=False, usage_action=usage_action,
+        )
+        hero = studio_hero or render_hero_block(
+            plan, copy=recipe["copy"], refs=recipe["refs"], render=render,
+            category_id=context["category_id"], category_seed=context["category_seed"],
+            subject=context["subject"], instructions=context["instructions"],
+            skeleton=skeleton, set_count=1, pose=recipe["pose"],
+            style_template=context["style_template"], ai_notes=notes,
+        )
+        if not hero:
+            return ""
+        if not studio_hero:
+            hero = _marketing_lift_hero(hero)
+        previous = context["winners"].get(template)
+        if previous and pick_best(
+            [previous[0], hero],
+            complete=lambda messages: context["judge"].complete(messages, timeout=VISION_TIMEOUT_SECONDS),
+            structure_hint=recipe["structure_hint"], reference_data_urls=judge_refs,
+            set_count=1, people_ok=True, usage_action=usage_action,
+        ) != 1:
+            return ""
+        # 额度紧张时，细节卡可用同一张合格主视觉的真实部位裁片。
+        use_verified_crops = (
+            template == "feature_cards" and previous is None
+            and (bool(studio_hero) or context["image_budget"].remaining <= 1)
+        )
+        blocks = render_blocks(
+            plan=plan, copy=recipe["copy"], refs=recipe["refs"], render=render,
+            category_id=context["category_id"], category_seed=context["category_seed"],
+            subject=context["subject"], instructions=context["instructions"],
+            skeleton=skeleton, set_count=1, pose=recipe["pose"],
+            detail_images=context["detail_images"] or None,
+            verified_detail_images=template == "infographic_hero",
+            detail_render=(lambda crop, label: self._marketing_style_detail(
+                crop, label, category_id=context["category_id"],
+                style_template=context["style_template"], image_tier=context["tier"],
+                reference_data_url=self._marketing_reference_data_url(context["reference_bytes"])
+                if context["reference_bytes"] else "",
+                ai_notes=notes, pro_state=context["pro_state"], allow_people=True,
+            )) if (template == "feature_cards" and not use_verified_crops) or (
+                template == "infographic_hero" and len(context["detail_images"]) < plan.details
+            ) else None,
+            specs_factory=(lambda candidate: context["detail_specs_for"](
+                candidate, int(plan.details), callout=template == "feature_cards",
+            )) if int(plan.details) > 0 else None,
+            style_template=context["style_template"], hero_override=hero,
+            skip_hero=True, ai_notes=notes,
+        )
+        blocks["set_count"] = 1
+        if template == "infographic_hero":
+            blocks["strict_details"] = True
+            if context["detail_images"] and blocks.get("detail_source") == "source":
+                blocks["detail_source"] = "generated"
+        callouts = list(blocks.get("callout_parts") or []) or None
+        if callouts and blocks.get("details"):
+            callouts = callouts[:len(blocks["details"])]
+        def recompose(layout: str, contain: bool = False) -> bytes:
+            return compose(
+                plan=plan, copy=recipe["copy"], blocks=blocks, callout_parts=callouts,
+                skeleton=layout, contain=contain, style_template=context["style_template"],
+            )
+        composed = recompose(skeleton)
+        if composed and judge_refs:
+            details = list(blocks.get("details") or [])
+            composed = self._marketing_validate_composed(
+                composed, judge_refs, template, skeleton, recompose=recompose,
+                alternatives=[], set_count=1, people_ok=True, ai_notes=notes,
+                usage_action=usage_action, detail_count=len(details),
+                recompose_without_detail=lambda index: compose(
+                    plan=plan, copy=recipe["copy"],
+                    blocks={**blocks, "details": details[:index] + details[index + 1:]},
+                    skeleton=skeleton, style_template=context["style_template"],
+                ),
+            )
+        if not composed:
+            return ""
+        urls = self._persist_media_for_preview([GeneratedMedia(
+            stage=f"marketing_{template}", content=composed, content_type="image/jpeg",
+            suffix=".jpg", provider="local-synthesis", model="premium_composer",
+            reference_count=len(context["refs"]), attempt_count=1,
+        )], context["task_id"], context["draft_id"], context["workspace_id"])
+        if not urls:
+            return ""
+        context["winners"][template] = (hero, urls[0])
+        return urls[0]
+
+    def _finish_marketing_candidates(
+        self, context: dict[str, Any], carousel: list[str], completion: dict[str, Any],
+        repairs: dict[str, Callable[[], bool]] | None = None,
+    ) -> None:
+        """普通详情/人物结束后释放保护额，同一预算先补缺，再补至最低候选数。"""
+        if not context.get("enabled"):
+            return
+        from .domain.image_budget import SINGLE_MARKETING_IMAGE_TARGET
+
+        budget = context["image_budget"]
+        notes = context["ai_notes"]
+        for key in ["auto-detail", "auto-person", "white-main", "feature-details", "source-details",
+                    *("hero:" + item for item in context["selected"])]:
+            budget.unprotect(key)
+        failures = requests = 0
+        def attempt(label: str, action: Callable[[], Any]) -> Any:
+            nonlocal failures, requests
+            self._raise_if_task_stopped(context["task_id"], context["workspace_id"])
+            before = budget.used
+            requests += 1
+            try:
+                result = action()
+            except _TaskControlStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 保留所有已有合格图
+                result = None
+                if notes is not None:
+                    notes.append(f"marketing:topup:{label}:failed:{str(exc)[:100]}")
+            failures = failures + 1 if budget.used == before else 0
+            return result
+
+        # 每种必需图片只做一次收尾修复，后续常规候选不会抢占其机会。
+        for label, action in (repairs or {}).items():
+            if budget.remaining <= 0 or failures >= 3 or requests >= 18:
+                break
+            attempt(label, action)
+        priority = _hero_candidate_priority(list(context["candidates"]))
+        missing = [item for item in priority if item not in context["winners"]]
+        # 常规补量优先不带坐标裁片的版式；必需缺图仍按原优先级补全。
+        safe = sorted(priority, key=lambda item: int(context["candidates"][item]["plan"].details) > 0)
+        queue = missing
+        tried_studio: set[tuple[str, str]] = set()
+
+        def reuse_studio() -> None:
+            for template in ("headline_hero", "feature_cards"):
+                if template not in queue:
+                    continue
+                winners = context["winners"]
+                source = winners.get("infographic_hero")
+                if template == "feature_cards" and not source:
+                    source = winners.get("headline_hero")
+                if not source or not source[0] or (template, source[1]) in tried_studio:
+                    continue
+                studio_hero, source_url = source
+                tried_studio.add((template, source_url))
+                self._raise_if_task_stopped(context["task_id"], context["workspace_id"])
+                try:
+                    reused_url = self._marketing_candidate_attempt(
+                        context, template, studio_hero=studio_hero,
+                    )
+                except _TaskControlStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 复用失败仍可正常补画
+                    reused_url = ""
+                    if notes is not None:
+                        notes.append(f"marketing:topup:{template}:reuse-failed:{str(exc)[:100]}")
+                if reused_url:
+                    carousel.append(reused_url)
+                    completion.setdefault("completed", []).append(template)
+                    queue.remove(template)
+                    if notes is not None:
+                        notes.append(f"marketing:topup:{template}:reused-studio")
+        reuse_studio()
+        cursor = 0
+        while budget.remaining > 0 and requests < 18 and failures < 3:
+            repair = bool(queue)
+            if repair:
+                template = queue.pop(0)
+            elif budget.used < SINGLE_MARKETING_IMAGE_TARGET and safe:
+                template = safe[cursor % len(safe)]
+                cursor += 1
+            else:
+                break
+            previous = context["winners"].get(template)
+            url = attempt(template, lambda: self._marketing_candidate_attempt(context, template))
+            if not url:
+                if repair:
+                    queue.append(template)
+                continue
+            if previous:
+                carousel[:] = [url if value == previous[1] else value for value in carousel]
+            else:
+                carousel.insert(0 if template == "infographic_hero" else len(carousel), url)
+                if template not in completion.setdefault("completed", []):
+                    completion["completed"].append(template)
+            if notes is not None:
+                notes.append(f"marketing:topup:{template}:{'repaired' if repair else 'selected'}")
+            if template in {"infographic_hero", "headline_hero"}:
+                reuse_studio()
+        if notes is not None:
+            reason = (
+                "empty-limit" if failures >= 3 else "request-limit" if requests >= 18 else
+                "budget" if budget.remaining <= 0 else
+                "target" if budget.used >= SINGLE_MARKETING_IMAGE_TARGET else "no-candidate"
+            )
+            notes.append(f"marketing:topup:stop:{reason}:{budget.used}/{SINGLE_MARKETING_IMAGE_TARGET}")
 
     def _marketing_extra_white_mains(
         self,
@@ -6120,6 +6786,102 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append(f"marketing:white-main:extra:count:{len(paths)}")
         return paths
 
+    def _marketing_cached_anchor(self, anchor: str, draft_id: int, workspace_id: str) -> str:
+        """Use a managed cache only when its source URL exactly matches the main image."""
+        try:
+            rows = self.repository.list_source_images(
+                product_draft_id=int(draft_id), workspace_id=workspace_id,
+            )
+            for image in rows:
+                if image.get("url") != anchor or image.get("sync_status") != "ready":
+                    continue
+                try:
+                    path = str(self.assets.require_managed_file(str(image.get("local_path") or "")))
+                    if self._marketing_reference_bytes(path):
+                        return path
+                except (ValueError, OSError):
+                    continue
+        except Exception:  # noqa: BLE001 - keep the authoritative URL, never switch variants
+            pass
+        return anchor
+
+    def _marketing_lock_references(
+        self,
+        anchor: str,
+        values: list[str],
+        *,
+        bytes_cache: dict[str, bytes],
+        ai_notes: list[str] | None = None,
+    ) -> list[str]:
+        """Anchor identity to the main photo; uncertain variants never enter generation.
+
+        One bounded vision request checks model, geometry and colour together. A
+        missing/invalid verdict falls back to the main photo, not the mixed gallery.
+        Only content hashes are logged; signed URLs and image payloads stay private.
+        """
+        anchor_data = bytes_cache.get(anchor) or self._marketing_reference_bytes(anchor)
+        if not anchor_data:
+            if ai_notes is not None:
+                ai_notes.append("marketing:reference:identity-unavailable")
+            return []
+        bytes_cache[anchor] = anchor_data
+        candidates: list[tuple[str, bytes]] = []
+        for value in list(dict.fromkeys(value for value in values if value and value != anchor))[:8]:
+            if not value or value == anchor:
+                continue
+            data = bytes_cache.get(value) or self._marketing_reference_bytes(value)
+            if data:
+                bytes_cache[value] = data
+                if data != anchor_data:
+                    candidates.append((value, data))
+            if len(candidates) >= 8:
+                break
+        accepted = [anchor]
+        if candidates:
+            try:
+                from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+                content = [
+                    {"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(data)}}
+                    for data in [anchor_data, *[data for _, data in candidates]]
+                ]
+                content.append({"type": "text", "text": (
+                    "Image 0 is the authoritative product identity. Compare each later image "
+                    "to image 0, not to the listing title. Accept only the SAME model/variant, "
+                    "part geometry, proportions, material and colour. Different camera angles "
+                    "and close-ups of identifiable matching parts are allowed. Reject another "
+                    "model number (e.g. S002A vs S003A), mixed-model collages, different handle "
+                    "colours and uncertain matches. Do not assume gallery images match. "
+                    "Return ONLY JSON {\"matches\":[{\"index\":1,\"same_product\":true,"
+                    "\"confidence\":\"high\"}]}; indices start at 1 after the anchor."
+                )})
+                response = DoubaoArkClient(usage_kind="vision").complete(
+                    [{"role": "user", "content": content}], timeout=VISION_TIMEOUT_SECONDS
+                )
+                match = re.search(r"\{.*\}", str(response or ""), re.DOTALL)
+                parsed = json.loads(match.group(0)) if match else {}
+                verdicts = parsed.get("matches", []) if isinstance(parsed, dict) else []
+                for item in verdicts if isinstance(verdicts, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    index = item.get("index")
+                    if (
+                        type(index) is int and 1 <= index <= len(candidates)
+                        and item.get("same_product") is True
+                        and item.get("confidence") == "high"
+                    ):
+                        value = candidates[index - 1][0]
+                        if value not in accepted:
+                            accepted.append(value)
+            except Exception:  # noqa: BLE001 - identity uncertainty must fail closed
+                if ai_notes is not None:
+                    ai_notes.append("marketing:reference:identity-check-unavailable")
+        if ai_notes is not None:
+            fingerprints = [hashlib.sha256(bytes_cache[value]).hexdigest()[:12] for value in accepted]
+            ai_notes.append(f"marketing:reference:identity-locked:{len(accepted)}/{1 + len(candidates)}")
+            ai_notes.append("marketing:reference:sha256:" + "|".join(fingerprints))
+        return accepted
+
     def _marketing_reference_values(self, draft: dict[str, Any], *, workspace_id: str) -> list[str]:
         """精选处理的参考图：组合来源图优先，其次原图 URL（http 校验）。"""
         try:
@@ -6234,6 +6996,219 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append(f"marketing:reference:heuristic:{len(selected)}/{len(usable)}")
         return selected
 
+    def _marketing_material_images(
+        self,
+        values: list[str],
+        *,
+        reference_bytes: bytes | None = None,
+        ai_notes: list[str] | None = None,
+        bytes_cache: dict[str, bytes] | None = None,
+        limit: int = 3,
+        outcome: dict[str, Any] | None = None,
+    ) -> list[tuple[bytes, str]]:
+        """优先真实微距；普通清晰原图降为近景，绝不重绘或补造纹理。"""
+        from io import BytesIO  # noqa: PLC0415
+
+        from PIL import Image  # noqa: PLC0415
+
+        from .domain.detail_specs import material_crop_reference_bytes, material_crop_usable  # noqa: PLC0415
+        from .domain.marketing_gen import (  # noqa: PLC0415
+            build_material_pick_messages,
+            parse_material_pick_response,
+        )
+        from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
+        from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+        from .infrastructure.ocr_gate import detect_chinese_boxes, recognize_text  # noqa: PLC0415
+
+        material_outcome = outcome if outcome is not None else {}
+        material_outcome.update(status="failed", reason="check-unavailable", level="macro")
+        unique = list(dict.fromkeys(
+            str(value or "").strip() for value in (values or []) if str(value or "").strip()
+        ))
+        loaded: list[bytes] = []
+        usable_urls: list[str] = []
+        source_edges: list[int] = []
+        source_values: list[str] = []
+        load_failed = False
+        for value in unique[:12]:
+            content = (bytes_cache or {}).get(value, b"")
+            if not content:
+                try:
+                    content = self._marketing_reference_bytes(value)
+                except Exception:  # noqa: BLE001 - 单图失效时继续检查其余源图
+                    content = b""
+            if not content:
+                load_failed = True
+                continue
+            try:
+                with Image.open(BytesIO(content)) as opened:
+                    width, height = opened.size
+            except Exception:  # noqa: BLE001
+                load_failed = True
+                continue
+            if max(width, height) < 640 or min(width, height) < 320:
+                continue
+            try:
+                data_url = self._marketing_reference_data_url(content)
+            except Exception:  # noqa: BLE001
+                load_failed = True
+                continue
+            if not data_url:
+                load_failed = True
+                continue
+            if bytes_cache is not None:
+                bytes_cache[value] = content
+            loaded.append(content)
+            usable_urls.append(data_url)
+            source_edges.append(max(width, height))
+            source_values.append(value)
+
+        if not loaded:
+            material_outcome.update(
+                status="failed" if load_failed else "skipped",
+                reason="source-unavailable" if load_failed else "resolution-insufficient",
+            )
+            if ai_notes is not None:
+                ai_notes.append("marketing:material:" + material_outcome["reason"])
+            return []
+        reference_blocks = (
+            self._marketing_subject_rgb_blocks(reference_bytes)
+            if reference_bytes
+            else []
+        )
+        if not reference_blocks:
+            material_outcome.update(reason="no-color-anchor")
+            if ai_notes is not None:
+                ai_notes.append("marketing:material:no-color-anchor")
+            return []
+        if reference_blocks and loaded:
+            same_color = [
+                index
+                for index, content in enumerate(loaded)
+                if (blocks := self._marketing_subject_rgb_blocks(content))
+                and not self._marketing_palette_mismatch(
+                    blocks,
+                    reference_blocks,
+                    _REFERENCE_COLOR_MAX_DISTANCE,
+                    require_all=False,
+                )
+            ]
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:material:color-filter:{len(same_color)}/{len(loaded)}")
+            loaded = [loaded[index] for index in same_color]
+            usable_urls = [usable_urls[index] for index in same_color]
+            source_edges = [source_edges[index] for index in same_color]
+            source_values = [source_values[index] for index in same_color]
+        if not loaded:
+            material_outcome.update(reason="color-rejected")
+            return []
+        # 高清源优先，普通清晰图仍参与同一次识别，不额外发起一轮模型请求。
+        order = sorted(range(len(loaded)), key=lambda index: source_edges[index], reverse=True)
+        loaded = [loaded[index] for index in order]
+        usable_urls = [usable_urls[index] for index in order]
+        source_edges = [source_edges[index] for index in order]
+        source_values = [source_values[index] for index in order]
+
+        reference_url = ""
+        if reference_bytes:
+            try:
+                reference_url = self._marketing_reference_data_url(reference_bytes)
+            except Exception:  # noqa: BLE001
+                reference_url = ""
+        messages = build_material_pick_messages(
+            usable_urls, reference_data_url=reference_url, limit=limit,
+            allow_closeup=True,
+        )
+        for attempt in range(2):
+            try:
+                text = DoubaoArkClient(usage_kind="vision").complete(
+                    messages, timeout=VISION_TIMEOUT_SECONDS,
+                )
+                picked = parse_material_pick_response(text, len(loaded), limit=limit, strict=True)
+                break
+            except Exception as exc:  # noqa: BLE001 - 同图重试一次，技术错误不可冒充无素材
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:material:vision-error:{str(exc)[:100]}")
+                if attempt == 1:
+                    material_outcome.update(reason="verification-unavailable")
+                    return []
+                if ai_notes is not None:
+                    ai_notes.append("marketing:material:vision-retry")
+        if not picked:
+            # 合法空列表才是模型确认无素材；无效候选不能当成素材不足放行。
+            import json  # noqa: PLC0415
+            import re  # noqa: PLC0415
+
+            payload = json.loads(re.search(r"\{.*\}", str(text), re.DOTALL).group(0))
+            no_evidence = payload["items"] == []
+            material_outcome.update(
+                status="skipped" if no_evidence else "failed",
+                reason="no-visible-evidence" if no_evidence else "candidates-rejected",
+            )
+            return []
+
+        images: list[tuple[bytes, str]] = []
+        evidence: list[dict[str, Any]] = []
+        rejections: list[str] = []
+        for item in picked:
+            source = loaded[item["index"]]
+            bbox = tuple(float(value) / 1000.0 for value in item["bbox"])
+            crop = material_crop_reference_bytes(source, bbox, pad_ratio=0.08)
+            level = "macro"
+            if not crop:
+                crop = material_crop_reference_bytes(
+                    source, bbox, pad_ratio=0.08, min_source_edge=640, min_crop_side=240,
+                )
+                level = "closeup"
+            if not crop:
+                rejections.append("crop-insufficient")
+                continue
+            if not material_crop_usable(crop, min_side=240 if level == "closeup" else 320):
+                rejections.append("crop-quality")
+                continue
+            # 视觉已确认真实材质，OCR 仅记录原生标识，不以文字存在否决裁片。
+            try:
+                if detect_chinese_boxes(crop) or (recognize_text(crop) or []):
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:material:text-present")
+            except Exception:  # noqa: BLE001 - OCR 不可用不推翻视觉材质证据
+                if ai_notes is not None:
+                    ai_notes.append("marketing:material:ocr-unavailable")
+            # 微距纹理可能无法抠出主体；有明确框时仍保留主体面积门槛。
+            try:
+                from .domain.dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
+
+                subject_box = subject_bbox_ratios(crop)
+            except Exception:  # noqa: BLE001 - 检测无结果时以已确认的视觉证据为准
+                subject_box = None
+            if not subject_box:
+                if ai_notes is not None:
+                    ai_notes.append("marketing:material:subject-unverified")
+            else:
+                sx0, sy0, sx1, sy1 = subject_box
+                if max(0.0, sx1 - sx0) * max(0.0, sy1 - sy0) < 0.14:
+                    rejections.append("subject-rejected")
+                    continue
+            images.append((crop, str(item["label"]).strip()))
+            evidence.append({
+                "source_index": unique.index(source_values[item["index"]]),
+                "bbox": list(bbox), "level": level,
+            })
+            if len(images) >= max(1, min(3, int(limit))):
+                break
+        crop_insufficient = not images and bool(rejections) and set(rejections) == {"crop-insufficient"}
+        material_outcome.update(
+            status="completed" if images else ("skipped" if crop_insufficient else "failed"),
+            reason="" if images else ("crop-insufficient" if crop_insufficient else "evidence-rejected"),
+            level="closeup" if any(item["level"] == "closeup" for item in evidence) else "macro",
+            evidence=evidence, rejections=list(dict.fromkeys(rejections)),
+        )
+        if ai_notes is not None:
+            ai_notes.append(f"marketing:material:evidence:{len(images)}/{max(1, min(3, int(limit)))}")
+            if images and material_outcome["level"] == "closeup":
+                ai_notes.append("marketing:material:degraded:closeup")
+        return images
+
     def _marketing_detail_images(
         self,
         values: list[str],
@@ -6248,6 +7223,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_count: int = 1,
         pro_state: dict[str, Any] | None = None,
         allow_people: bool = False,
+        require_generated: bool = False,
     ) -> list[tuple[bytes, str]]:
         """从原始商品图里挑净局部近景做细节卡：真实像素做锚 + AI 重绘同风格特写。
 
@@ -6257,14 +7233,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         原图裁切是白底/灰底供应商棚拍，直接塞进暗色卡框很丑；裁切过检后用
         ``_marketing_style_detail`` 重绘成与主图同场景/光线的微距特写，不合格
-        自动回退原图裁切。挑不到干净近景就返回空：宁可不放细节卡，也不放错图。
+        默认回退原图裁切。``require_generated`` 模式只接受合格的 AI 特写，失败
+        就跳过该卡。挑不到干净近景就返回空：宁可不放细节卡，也不放错图。
 
         ``set_count`` > 1（套装）：挑图提示词要求覆盖不同的件，避免四张细节卡
         全是同一把钳子的不同角度。
 
-        ``allow_people``：单件精选允许细节卡出现模特/人物（佩戴、手持等真实
+        ``allow_people``：普通单件精选允许细节卡出现模特/人物（佩戴、手持等真实
         近景，用户确认「可以有」）——带人的裁切直接保留真实像素、不重绘；
         套装精选不允许画面出现模特，带人裁切只能 AI 去人重绘，重绘仍带人就弃卡。
+        ``require_generated``：单件 AI 特写模式也必须重绘带人裁切，并禁止所有裁切兜底。
         """
         from .domain.detail_specs import (  # noqa: PLC0415
             crop_reference_bytes,
@@ -6374,6 +7352,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         styled_count = 0
         style_fallback = 0
+        generated_skipped = 0
         prepared: list[tuple[bytes, str, bool, str]] = []
         prepared_keys: set[str] = set()
         for index, label in picked:
@@ -6478,10 +7457,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
             def _style_one(item: tuple[bytes, str, bool, str]) -> bytes:
                 cropped, label_text, had_person, _label_key = item
-                # 单件的带人裁切直接保留原像素：重绘容易被模型改脸/改商品，
-                # 也没必要为了「干净」把可用细节图重画一遍。
+                # 普通单件允许带人裁切保留真实像素；严格 AI 模式必须重绘。
                 # 套装仍要求画面无模特，带人裁切走 AI 去人重绘。
-                if had_person and allow_people:
+                if had_person and allow_people and not require_generated:
                     return b""
                 return self._marketing_style_detail(
                     cropped,
@@ -6501,23 +7479,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         for (cropped, label_text, had_person, label_key), styled in zip(
             prepared, styled_results
         ):
-            # 不合格（换色/换件/画出字/重绘失败）自动回退这张原图裁切。
-            # 单件带人裁切保留原图；套装只认「重绘后无人」的结果，回退也不用带人原图。
-            if had_person and allow_people:
+            # 严格 AI 模式只认合格的重绘结果；普通单件带人裁切保留原图，
+            # 套装只认「重绘后无人」的结果，回退也不用带人原图。
+            if had_person and allow_people and not require_generated:
                 images.append((lift_detail_exposure(cropped), label_text))
                 style_fallback += 1
             elif had_person:
-                if styled and not self._marketing_has_person_vision(
-                    styled, ai_notes=ai_notes
+                if styled and (
+                    allow_people
+                    or not self._marketing_has_person_vision(styled, ai_notes=ai_notes)
                 ):
                     images.append((styled, label_text))
                     styled_count += 1
                 else:
                     skin_skipped += 1
+                    if require_generated:
+                        generated_skipped += 1
                     continue
             elif styled:
                 images.append((styled, label_text))
                 styled_count += 1
+            elif require_generated:
+                generated_skipped += 1
+                continue
             else:
                 images.append((lift_detail_exposure(cropped), label_text))
                 style_fallback += 1
@@ -6538,17 +7522,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:detail:crop-skip:{crop_skipped}")
             if skin_skipped:
                 ai_notes.append(f"marketing:detail:skin-skip:{skin_skipped}")
+            if generated_skipped:
+                ai_notes.append(f"marketing:detail:generated-skip:{generated_skipped}")
             if label_skipped:
                 ai_notes.append(f"marketing:detail:label-skip:{label_skipped}")
             if chinese_erased:
                 ai_notes.append(f"marketing:detail:chinese-erased:{chinese_erased}")
             if chinese_skipped:
                 ai_notes.append(f"marketing:detail:chinese-skip:{chinese_skipped}")
-        # 全部候选被闸门拦掉（多色款颜色闸/文字图/裁切不合格）时不能一张小图都不给：
-        # 从参考图商品区域沿长轴切段兜底。单件把兜底裁切重绘成同风格微距（细节卡
-        # 必须是 AI 图）；套装保留真实像素、只有切到模特时才重绘去人。标签是中性
-        # 「Detail N」，不编造部位名。
-        if not images and reference_bytes:
+        # 普通模式在全部候选被闸门拦掉时，从参考图商品区域沿长轴切段兜底。
+        # 严格 AI 模式禁止用没有视觉部位依据的切段猜部位；没有 bbox 直接无卡。
+        if not images and reference_bytes and require_generated and ai_notes is not None:
+            if not _product_bbox_ratios(reference_bytes):
+                ai_notes.append("marketing:detail:generated-skip:no-reference-bbox")
+            ai_notes.append("marketing:detail:generated-skip:fallback-disabled")
+        if not images and reference_bytes and not require_generated:
             try:
                 from io import BytesIO  # noqa: PLC0415
 
@@ -6696,7 +7684,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
     @staticmethod
     def _marketing_subject_rgb_blocks(
-        content: bytes,
+        content: bytes, *, use_mask: bool = True,
     ) -> list[tuple[float, float, float]]:
         """主体框内 3×3 网格块的均色列表；解不开/过小返回 []（不参与颜色比对）。
 
@@ -6716,13 +7704,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return []
         x0, y0, x1, y1 = 0.0, 0.0, 1.0, 1.0
         try:
-            from .domain.marketing_pipeline import _product_bbox_ratios  # noqa: PLC0415
+            if use_mask:
+                from .domain.marketing_pipeline import _product_bbox_ratios  # noqa: PLC0415
 
-            box = _product_bbox_ratios(content)
+                box = _product_bbox_ratios(content)
+            else:
+                from .domain.premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+                box = content_bbox_ratios(content)
         except Exception:  # noqa: BLE001
             box = None
         if box:
             x0, y0, x1, y1 = box
+        elif not use_mask:
+            return []
         left = max(0, min(width - 1, int(x0 * width)))
         top = max(0, min(height - 1, int(y0 * height)))
         right = max(left + 1, min(width, int(x1 * width)))
@@ -6814,6 +7809,287 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ):
                 kept.append(value)
         return kept
+
+    def _marketing_sku_showcase(
+        self,
+        variants: Sequence[dict[str, Any]],
+        *,
+        default_photo: bytes,
+        default_sources: Sequence[str],
+        bytes_cache: dict[str, bytes],
+        draft_id: int,
+        workspace_id: str,
+        ai_notes: list[str] | None = None,
+    ) -> bytes:
+        """用采集时绑定到 SKU 的原图做一张本地副图，颜色不明确就跳过。"""
+        from io import BytesIO  # noqa: PLC0415
+
+        from PIL import Image, ImageOps  # noqa: PLC0415
+
+        from .domain.dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
+        from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
+        from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+        rejections: dict[str, int] = {}
+
+        def reject(reason: str) -> bytes:
+            rejections[reason] = rejections.get(reason, 0) + 1
+            return b""
+
+        def render_and_verify(photo: bytes) -> bytes:
+            text_check = inspect_sku_text(photo)
+            if text_check is not None and text_check.get("has_chinese"):
+                return reject("ocr")
+            # 本机 OCR 不可用时，仍要求视觉对原图和最终画面独立判定文字。
+            with Image.open(BytesIO(photo)) as source:
+                upright = ImageOps.exif_transpose(source).convert("RGB")
+                fitted = ImageOps.contain(upright, (976, 976), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (1024, 1024), "#efede9")
+            canvas.paste(fitted, ((1024 - fitted.width) // 2, (1024 - fitted.height) // 2))
+            output = BytesIO()
+            canvas.save(output, format="JPEG", quality=92, optimize=True)
+            result = output.getvalue()
+            verdict = DoubaoArkClient(usage_kind="vision").complete([{"role": "user", "content": [
+                *({"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(image)}}
+                  for image in (default_photo, photo, result)),
+                {"type": "text", "text": (
+                    "Image 1 is the main SKU, image 2 is the candidate photograph without added margins, "
+                    "and image 3 is the final carousel. Evaluate the candidate edges on image 2. "
+                    "Check that shape, construction, and proportions match the main SKU, and that the product "
+                    "color differs visibly after ignoring lighting and background. Compare accessories and coverage "
+                    "as part of the construction: full hanging mesh veils, neck flaps, face covers, brim shapes "
+                    "and chin cords must match in both photos. A short mesh ventilation panel in the crown is "
+                    "distinct from a veil hanging below the brim. Reject any added or missing component. "
+                    "Check all four borders: "
+                    "any strap, hanging tag, charm, buckle, brim or hair end touching or crossing a photo border "
+                    "makes complete false. Set person_free false for any real person, even with sunglasses or "
+                    "partial face. An unmistakable display mannequin is allowed. Set clean false for neighboring "
+                    "panels, overlaid text or an unreadable composition. Return the outermost bounding box of "
+                    "the whole product including attached parts in image 2, as integers from 0 to 1000 in "
+                    "left, top, right, bottom order. If a part ends at the edge, the corresponding coordinate "
+                    "must be 0 or 1000. Any uncertainty is false. Return only JSON "
+                    '{"same_design":true,"different_color":true,"complete":true,"person_free":true,"clean":true,'
+                    '"text_free":true,"product_box":[40,40,960,960]}. Evaluate each field independently. '
+                    'Set text_free false if Chinese characters or marketing overlays are visible in image 2 or 3.'
+                )},
+            ]}], timeout=VISION_TIMEOUT_SECONDS)
+            match = re.search(r"\{.*\}", verdict, re.S)
+            try:
+                checks = json.loads(match.group()) if match else {}
+            except ValueError:
+                return reject("invalid-review")
+            required = ("same_design", "different_color", "complete", "person_free", "clean", "text_free")
+            if not isinstance(checks, dict) or not all(type(checks.get(key)) is bool for key in required):
+                return reject("invalid-review")
+            failed = [key for key in required if not checks[key]]
+            if failed:
+                for key in failed:
+                    reject(key)
+                return b""
+            box = checks.get("product_box")
+            if not isinstance(box, list) or len(box) != 4 or not all(type(value) is int for value in box):
+                return reject("invalid-box")
+            left, top, right, bottom = box
+            # 模型坐标有取整误差，要求主体离实际照片边缘至少约 1%。
+            if not (10 <= left < right <= 990 and 10 <= top < bottom <= 990):
+                return reject("edge")
+            measured = subject_bbox_ratios(photo)
+            if measured and (min(measured[:2]) == 0.0 or max(measured[2:]) == 1.0):
+                return reject("mask-edge")
+            return result
+
+        colors_by_source: dict[str, set[tuple[str, str]]] = {}
+        for variant in variants:
+            if not isinstance(variant, Mapping):
+                continue
+            attributes = variant.get("attributes")
+            if not isinstance(attributes, Mapping):
+                continue
+            color = next((
+                str(value or "").strip().casefold()
+                for key, value in attributes.items()
+                if axis_key(key) in COLOR_AXIS_NAMES
+            ), "")
+            # 部分供应商把款型放在颜色标签前，如「全沿穿绳—卡其色」。
+            style_and_color = re.fullmatch(r"(.+?)\s*[—–]\s*(.+)", color) or re.fullmatch(
+                r"(.+[\u4e00-\u9fff])\s*-\s*([\u4e00-\u9fff]+)", color,
+            ) or re.fullmatch(r"(.+?)\s*【([^】]+)】", color)
+            construction = ""
+            if style_and_color:
+                construction, color = (value.strip() for value in style_and_color.groups())
+            source = canonical_source_url(variant.get("image_url") or variant.get("imageUrl") or "")
+            if color and source:
+                colors_by_source.setdefault(source, set()).add((color, construction))
+
+        # 同一规格图被不同颜色共用时，图片无法证明任何一个颜色的实际外观。
+        photos = {
+            source: next(iter(variants_for_source))
+            for source, variants_for_source in colors_by_source.items()
+            if len(variants_for_source) == 1
+        }
+        if len({color for color, _construction in photos.values()}) < 2:
+            return b""
+        if not default_photo:
+            return b""
+        default_sources = {canonical_source_url(value) for value in default_sources}
+        default_variants = {
+            value for source in default_sources for value in colors_by_source.get(source, ())
+        }
+        default_colors = {color for color, _ in default_variants}
+        default_constructions = {construction for _, construction in default_variants if construction}
+        # 同色多尺码时优先各取一个颜色，避免前几个规格都是同一外观。
+        alternate_sources: dict[tuple[str, str], list[str]] = {}
+        for source, (color, construction) in photos.items():
+            if source in default_sources or color in default_colors:
+                continue
+            if len(default_constructions) == 1 and construction and construction not in default_constructions:
+                continue
+            alternate_sources.setdefault((color, construction), []).append(source)
+        candidates = [
+            sources[index]
+            for index in range(2)
+            for sources in alternate_sources.values()
+            if index < len(sources)
+        ]
+        if not candidates:
+            return b""
+
+        # 优先读 V2 已同步的规格图。按 SKU 图绑定的源 URL 匹配，避免落到其它轮播图。
+        ready_assets: dict[str, str] = {}
+        if getattr(self, "media_assets", None) is not None:
+            views = self.media_assets.list_draft_media(workspace_id, draft_id).get("sku", [])
+            asset_ids = [view["asset_id"] for view in views if view.get("status") == "ready"]
+            if asset_ids:
+                assets = self.media_assets.repository.get_assets(asset_ids, workspace_id)
+                ready_assets = {
+                    canonical_source_url(asset.get("source_url") or ""): asset_id
+                    for asset_id, asset in assets.items()
+                }
+
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        def read_candidate(source: str) -> bytes:
+            content = bytes_cache.get(source, b"")
+            if content:
+                return content
+            if source in ready_assets:
+                try:
+                    content = self.media_assets.read_ready_asset(ready_assets[source], workspace_id=workspace_id)
+                except (LookupError, OSError, ValueError):
+                    pass
+            return content or self._marketing_reference_bytes(source)
+
+        # 优先复用本地素材。远程名额分布到整个规格列表，避免前缀全是上身照。
+        local_sources = [source for source in candidates if bytes_cache.get(source) or source in ready_assets]
+        remote_sources = [source for source in candidates if source not in local_sources]
+        if len(remote_sources) > 16:
+            last = len(remote_sources) - 1
+            remote_sources = remote_sources[:4] + [
+                remote_sources[round(4 + index * (last - 4) / 11)] for index in range(12)
+            ]
+        sampled = [*local_sources, *remote_sources]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            loaded = dict(zip(sampled, pool.map(read_candidate, sampled), strict=True))
+        # 供应商的主图和 SKU 图可能由不同 URL 指向相同字节。
+        for source, content in loaded.items():
+            if content == default_photo:
+                color, construction = photos[source]
+                default_colors.add(color)
+                if construction:
+                    default_constructions.add(construction)
+        photos_to_rank = dict.fromkeys(
+            content for source, content in loaded.items()
+            if content and content != default_photo and photos[source][0] not in default_colors
+            and (len(default_constructions) != 1 or not photos[source][1]
+                 or photos[source][1] in default_constructions)
+        )
+        if ai_notes is not None:
+            ai_notes.append(f"marketing:sku-showcase:pool:{len(photos_to_rank)}/{len(sampled)}")
+        ranked = sorted(
+            ((self._marketing_reference_score(content), content) for content in photos_to_rank),
+            key=lambda entry: entry[0],
+            reverse=True,
+        )
+        if not ranked:
+            return b""
+        from .domain.detail_specs import crop_reference_bytes  # noqa: PLC0415
+
+        for score, content in ranked[:4]:
+            if score < 0.55:
+                continue
+            result = render_and_verify(content)
+            if result:
+                return result
+            # 浅底规格海报常把文字放在主体上下方。裁边时保留原始商品像素和安全边距。
+            if self._marketing_image_background_is_white(content):
+                bounds = subject_bbox_ratios(content)
+                if bounds and all(0.02 < value < 0.98 for value in bounds):
+                    crop = crop_reference_bytes(content, bounds, pad_ratio=0.08)
+                    if crop:
+                        result = render_and_verify(crop)
+                        if result:
+                            if ai_notes is not None:
+                                ai_notes.append("marketing:sku-showcase:subject-crop")
+                            return result
+
+        # 补救只裁真实规格图，按像素保留该款颜色，不调用生图重绘。
+        sources = [content for _score, content in ranked[:8]]
+        images = [default_photo, *sources]
+        messages = [{"role": "user", "content": [
+            *({"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(image)}}
+              for image in images),
+            {"type": "text", "text": (
+                "The first image shows the main listing product. The remaining images are SKU photos. "
+                "Find up to three complete real alternate-color products of the same design, each in one panel of a SKU photo. "
+                "Ignore lighting, backgrounds, skin, and accessories when judging color. Reject different models, "
+                "incomplete products, overlaid labels, and images showing multiple options in the selected area. "
+                "If the entire source is already a clean single photo, return the full-frame box [0,0,1000,1000]. "
+                "Otherwise return one generously padded rectangle contained within the panel, clear of any "
+                "neighboring panels or captions. Leave space around the outline and every attached accessory. "
+                "Use only product-only or display mannequin panels. Reject any real person and any image "
+                "where a product part already extends outside the source panel. Coordinates are integers from 0 to 1000 "
+                "relative to the whole source image, in left, top, right, bottom order. Return only JSON "
+                '{"choices": [{"index": 1, "box": [50, 20, 995, 990]}]} with index 1 for the first SKU image. '
+                'If no reliable choice, return {"choices": []}.'
+            )},
+        ]}]
+        try:
+            response = DoubaoArkClient(usage_kind="vision").complete(messages, timeout=VISION_TIMEOUT_SECONDS)
+            match = re.search(r"\{.*\}", response, re.S)
+            payload = json.loads(match.group()) if match else {}
+        except Exception:  # noqa: BLE001 - 规格图提取失败时保留原轮播
+            return b""
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        if not isinstance(choices, list):
+            choices = []
+            reject("invalid-shortlist")
+        elif not choices:
+            reject("empty-shortlist")
+        for choice in choices[:3]:
+            if not isinstance(choice, dict):
+                continue
+            index, coordinates = choice.get("index"), choice.get("box")
+            if type(index) is not int or not 1 <= index <= len(sources):
+                continue
+            if not isinstance(coordinates, list) or len(coordinates) != 4:
+                continue
+            if not all(type(value) is int for value in coordinates):
+                continue
+            left, top, right, bottom = coordinates
+            if not (0 <= left < right <= 1000 and 0 <= top < bottom <= 1000):
+                continue
+            box = (left / 1000, top / 1000, right / 1000, bottom / 1000)
+            crop = crop_reference_bytes(sources[index - 1], box, pad_ratio=0)
+            if crop:
+                result = render_and_verify(crop)
+                if result:
+                    return result
+            else:
+                reject("invalid-crop")
+        if ai_notes is not None and rejections:
+            summary = ",".join(f"{reason}={count}" for reason, count in sorted(rejections.items()))
+            ai_notes.append(f"marketing:sku-showcase:rejected:{summary}")
+        return b""
 
     @staticmethod
     def _marketing_majority_sku_images(variants: Sequence[dict[str, Any]] | None) -> list[str]:
@@ -8025,6 +9301,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         set_piece_cards: list[tuple[bytes, str]] = []
         set_piece_centers: list[dict] = []
         reference_bytes = b""
+        reference_cache: dict[str, bytes] = {}
         # 品类/Pro 熔断上移到件卡构建前：带模特的件卡要现场生成纯商品件图。
         category_id = self._marketing_category_id(
             title=title, category=category, reference_urls=refs, ai_notes=ai_notes
@@ -8155,6 +9432,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     return b""
             return content
 
+        if template in {"feature_cards", "infographic_hero"} and not reference_bytes:
+            reference_bytes = self._marketing_reference_bytes(refs[0])
         detail_candidates = list(
             dict.fromkeys(
                 str(value or "").strip()
@@ -8165,6 +9444,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if str(value or "").strip()
             )
         )
+        material_cards: list[tuple[bytes, str]] = []
+        material_outcome: dict[str, Any] = {}
+        if template == "material_macro":
+            if not reference_bytes:
+                reference_bytes = self._marketing_reference_bytes(refs[0])
+                reference_cache[refs[0]] = reference_bytes
+            material_cards = self._marketing_material_images(
+                list(dict.fromkeys([*detail_candidates, *refs])),
+                reference_bytes=reference_bytes,
+                ai_notes=ai_notes,
+                bytes_cache=reference_cache,
+                limit=3,
+                outcome=material_outcome,
+            )
         detail_images = (
             self._marketing_detail_images(
                 detail_candidates,
@@ -8180,10 +9473,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 set_count=set_count,
                 pro_state=pro_state,
                 allow_people=not is_set_mode,
+                require_generated=not is_set_mode,
             )
-            if plan.details
+            if plan.details and template not in {"material_macro", "feature_cards"}
             else []
         )
+        if template == "material_macro" and not material_cards:
+            if material_outcome.get("status") == "skipped":
+                raise ProductProcessingValidationError("材质素材不足，已跳过该版式；现有图片不受影响")
+            raise ProductProcessingValidationError("材质图未通过检查或识别暂不可用，请检查素材后重试；现有图片不受影响")
         # 双轨 hero：本地合成保底，场景化升级失败/件数不对自动回退（绝不丢件）。
         set_scene_hero = b""
         set_life_hero = b""
@@ -8215,9 +9513,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     lifestyle=True,
                     category_id=category_id,
                 )
+        from .domain.detail_specs import specs_from_callout_parts  # noqa: PLC0415
+
         blocks = render_blocks(
             plan=plan, copy=copy, refs=refs, render=_render, category_id=category_id,
-            instructions=str(layout_plan.get("prompt_fragment") or ""),
+            instructions="",
             skeleton=skeleton,
             set_count=set_count,
             detail_images=(
@@ -8225,6 +9525,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if template in _SET_TEMPLATES and set_piece_cards
                 else detail_images or None
             ),
+            material_cards=(list(material_cards) if template == "material_macro" else None),
+            verified_detail_images=not is_set_mode and template == "infographic_hero",
+            specs_factory=(
+                lambda hero: specs_from_callout_parts(
+                    self._marketing_callout_parts(hero, ai_notes, limit=plan.details),
+                    limit=plan.details,
+                ) if template == "feature_cards" else specs_from_callout_parts(
+                    self._marketing_detail_parts(hero, ai_notes), limit=plan.details,
+                )
+            ) if template == "feature_cards" or (not is_set_mode and template == "infographic_hero" and len(detail_images) < plan.details) else None,
+            detail_render=(
+                lambda crop, label: self._marketing_style_detail(
+                    crop, label, category_id=category_id,
+                    reference_data_url=self._marketing_reference_data_url(reference_bytes) if reference_bytes else "",
+                    ai_notes=ai_notes, pro_state=pro_state, allow_people=not is_set_mode,
+                )
+            ) if template == "feature_cards" or (not is_set_mode and template == "infographic_hero" and len(detail_images) < plan.details) else None,
             hero_override=(
                 (
                     set_hero
@@ -8244,6 +9561,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes=ai_notes,
         )
         blocks["set_count"] = set_count
+        if template == "material_macro":
+            blocks["material_level"] = material_outcome.get("level") or "macro"
+        if not is_set_mode and template == "infographic_hero":
+            blocks["strict_details"] = True
+            if detail_images and blocks.get("detail_source") == "source":
+                blocks["detail_source"] = "generated"
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
         # 编号引线：只用精修成功的视觉坐标（粗锚点会乱指），失败退化成编号列表。
@@ -8257,15 +9580,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
-        if composed and judge_refs and template not in _SET_TEMPLATES:
-            # 套装版式是本地位图，S1-S4 终检必然误报 layout 后被保留（同批量入口）。
+        if composed and judge_refs and template not in _SET_TEMPLATES and template != "material_macro":
+            # 套装和材质版式都是独立本地合成，不参与 S1-S4 终检（同批量入口）。
             qc_ok, qc_issues = self._marketing_qc_composed(
                 composed, judge_refs, template, skeleton, ai_notes, set_count=set_count,
                 people_ok=people_ok,
             )
             if not qc_ok:
                 contain_fallback = None
-                if _qc_issues_look_cropped(qc_issues):
+                if _qc_issues_look_cropped(qc_issues) and template != "material_macro":
                     contain_fallback = compose_plan(
                         plan=plan,
                         copy=copy,
@@ -8276,7 +9599,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
                 if contain_fallback:
                     composed = contain_fallback
-                elif skeleton != "S1":
+                elif template != "material_macro" and skeleton != "S1":
                     fallback = compose_plan(
                         plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton="S1"
                     )
@@ -8298,7 +9621,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "subline": copy.subline,
             "image_path": self._display_url(path),
             "ai_notes": ai_notes,
-            "message": "营销图已生成",
+            "message": (
+                "材质微距已降级为真实材质近景"
+                if template == "material_macro" and material_outcome.get("level") == "closeup"
+                else "营销图已生成"
+            ),
         }
 
     def generate_combo_main(
@@ -9606,6 +10933,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         max_products = max(0, int(payload.get("max_products") or 0))
         if max_products:
             draft_ids = draft_ids[:max_products]
+        is_marketing = "marketing_images" in payload.get("processing_scope", []) or _as_bool(
+            payload.get("marketing_images"), default=False,
+        )
+        if is_marketing and len(draft_ids) > MAX_MARKETING_PRODUCTS:
+            raise ValueError(f"精选处理每次最多 {MAX_MARKETING_PRODUCTS} 个商品，请分批处理")
         if remote_token and request_billing_account:
             # 直连模式对账：把本账号仍 open 的冻结批次补结算，避免历史批次积分滞留。
             # 对账是补偿路径，失败不能阻塞提交；但必须留痕——否则冻结积分滞留到 TTL
@@ -9747,7 +11079,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             self._task_remote_tokens[int(existing["id"])] = token
         return existing
 
-    def _launch_background_execute(self, task_id: int, workspace_id: str) -> bool:
+    def _launch_background_execute(
+        self, task_id: int, workspace_id: str, *, preserve_image_budget: bool = False,
+    ) -> bool:
         """后台线程执行任务，立即返回让前端轮询实时进度。"""
 
         def _run() -> None:
@@ -9760,7 +11094,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         daemon=True,
                         name=f"pp-ocr-warm-{task_id}",
                     ).start()
-                self._execute_task(task_id, workspace_id)
+                if preserve_image_budget:
+                    self._execute_task(task_id, workspace_id, preserve_image_budget=True)
+                else:
+                    self._execute_task(task_id, workspace_id)
             except Exception as exc:
                 try:
                     self.repository.fail_task_execution(
@@ -10447,9 +11784,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001
             pass
         if bool(task["settings"].get("async_mode", True)):
-            self._launch_background_execute(task_id, workspace_id)
+            self._launch_background_execute(task_id, workspace_id, preserve_image_budget=True)
             return {**self._task_response(task, "产品处理任务已继续，正在后台处理"), "async_mode": True}
-        return self._task_response(self._execute_task(task_id, workspace_id), "产品处理任务已继续并完成")
+        return self._task_response(
+            self._execute_task(task_id, workspace_id, preserve_image_budget=True),
+            "产品处理任务已继续并完成",
+        )
 
     def retry_attention(
         self,
@@ -13114,7 +14454,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 workspace_id=workspace_id,
             )
 
-    def _execute_task(self, task_id: int, workspace_id: str = "local") -> dict[str, Any]:
+    def _execute_task(
+        self, task_id: int, workspace_id: str = "local", *, preserve_image_budget: bool = False
+    ) -> dict[str, Any]:
         """任务执行统一入口：固定客户端直连，先冻结批次领短期密钥再执行。
 
         客户端已写死直连（不走服务器 AI 网关托管）。无计费会话 token 时无法冻结
@@ -13124,14 +14466,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if task.get("preflight_only") or task["status"] in {"paused", "cancelled"}:
             # 预检任务不发 AI 调用；暂停/取消后也不再重新冻结批次（避免冻结-立即退款空转）。
             with self._task_execution_gate:
-                return self._execute_task_impl(task_id, workspace_id)
+                return self._execute_task_impl(
+                    task_id, workspace_id, preserve_image_budget=preserve_image_budget
+                )
         token = self._task_remote_token(task_id)
         if not token:
             raise ProductProcessingValidationError(
                 "客户端直连已强制启用，但任务缺少计费会话 token（未登录或计费会话已失效），"
                 "无法冻结直连批次，任务已中止"
             )
-        return self._execute_task_direct(task_id, workspace_id, token)
+        return self._execute_task_direct(
+            task_id, workspace_id, token, preserve_image_budget=preserve_image_budget
+        )
 
     def _required_direct_providers(self, settings: dict[str, Any], *, image_chain: bool = False) -> set[str]:
         """根据处理范围推导直连所需第三方密钥：文本/视觉/生图统一走 ark（豆包）。
@@ -13148,7 +14494,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             providers.add("ark")
         return providers
 
-    def _execute_task_direct(self, task_id: int, workspace_id: str, token: str) -> dict[str, Any]:
+    def _execute_task_direct(
+        self, task_id: int, workspace_id: str, token: str, *, preserve_image_budget: bool = False
+    ) -> dict[str, Any]:
         """直连模式任务执行：冻结 → 密钥上下文 → 处理 → 结算。"""
         task = self._require_task(task_id, workspace_id)
         settings = task["settings"]
@@ -13214,7 +14562,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 token, {}, granted_keys=granted, freeze_id=freeze_id, image_plan=image_plan
             ):
                 with self._task_execution_gate:
-                    result = self._execute_task_impl(task_id, workspace_id)
+                    result = self._execute_task_impl(
+                        task_id, workspace_id, preserve_image_budget=preserve_image_budget
+                    )
         finally:
             # 先结算本任务批次；结算失败不会抛出（内部记录失败并保留 open 记录）。
             self._settle_open_batch(task_id, workspace_id, token, freeze_id)
@@ -13360,7 +14710,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 continue
         return settled_count
 
-    def _execute_task_impl(self, task_id: int, workspace_id: str = "local") -> dict[str, Any]:
+    def _execute_task_impl(
+        self, task_id: int, workspace_id: str = "local", *, preserve_image_budget: bool = False
+    ) -> dict[str, Any]:
         task = self._require_task(task_id, workspace_id)
         if task["status"] in {"paused", "cancelled"}:
             return task
@@ -13369,19 +14721,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         task = self._require_task(task_id, workspace_id)
         settings = task["settings"]
         preflight_only = bool(task["preflight_only"])
-        # 每次真正开跑都重置生图配额：同一个 task_id 会被「自动补跑 / 重新处理」
-        # 反复执行，配额跨轮沿用的话第二轮起就是 0 张可用（任务 148：两轮共用
-        # 20 张，第二轮 hero 全部 budget-exhausted → 0/4，还被误报成链接有问题）。
-        from .domain.image_budget import reset_budget  # noqa: PLC0415
+        # 自动补跑沿用商品总配额；首次或手动执行只重置本轮待处理商品。
+        if not preserve_image_budget:
+            from .domain.image_budget import reset_budget  # noqa: PLC0415
 
-        reset_budget(
-            task_id,
-            [
-                int(item["product_draft_id"])
-                for item in task.get("items", [])
-                if item.get("product_draft_id")
-            ],
-        )
+            reset_budget(
+                task_id,
+                [
+                    int(item["product_draft_id"])
+                    for item in task.get("items", [])
+                    if item.get("product_draft_id")
+                    and item.get("status") in {"pending", "running"}
+                ],
+            )
         requested_workers = max(1, min(20, int(settings.get("max_parallel_drafts", 1))))
         # Product orchestration may use all employee-selected workers. Text and image
         # providers keep their own narrower semaphores, so silently shrinking an
@@ -14023,18 +15375,32 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 成功（failures 为空）也不能提前返回，否则 _auto_repull 会永远停在
             # running，前端一直显示「正在重试波动链接」。
             return
+        def can_repull(item: dict[str, Any]) -> bool:
+            if item.get("status") not in {"failed", "attention_required"}:
+                return False
+            result = item.get("result") or {}
+            if not result.get("retryable"):
+                return False
+            if settings.get("marketing_images"):
+                marketing = (result.get("media_integrity") or {}).get("marketing") or {}
+                partial = bool(result.get("partial_result")) or (
+                    (result.get("provider_status_classes") or {}).get("marketing_images") == "partial"
+                )
+                if partial and (marketing.get("completed") or result.get("carousel_image_paths")):
+                    return False
+            return True
+
         previous_state = state if isinstance(state, dict) else {}
         max_rounds = _auto_repull_rounds()
         if previous_state.get("status") == "running":
             # 本轮执行就是自动补跑轮：仍有失败且未到轮次上限时继续自动进入下一轮
             # （失败链接与草稿池进入处理一致地重新投入完整链路），直到跑满
             # max_rounds 或全部成功，最后才记录终态并展示给用户。
-            remaining_items = [
-                item
+            remaining_items = [item for item in task["items"] if can_repull(item)]
+            unresolved = sum(
+                item["status"] in {"failed", "attention_required"}
                 for item in task["items"]
-                if item["status"] in {"failed", "attention_required"}
-                and bool((item.get("result") or {}).get("retryable"))
-            ]
+            )
             remaining = len(remaining_items)
             total = int(previous_state.get("total") or 0)
             round_no = int(previous_state.get("round") or 1)
@@ -14081,6 +15447,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     f"波动链接重试（第 {round_no} 轮）完成：成功 "
                     f"{max(0, total - remaining)} · 剩余 {remaining}"
                 )
+            elif unresolved:
+                message = (
+                    f"自动补跑完成（第 {round_no} 轮）："
+                    f"剩余 {unresolved} 项需人工处理，已保留已有结果"
+                )
             else:
                 message = f"自动补跑完成（第 {round_no} 轮）：全部成功"
             done_state = {
@@ -14102,8 +15473,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         retryable_drafts = sorted({
             int(item["product_draft_id"])
             for item in failures
-            if item.get("product_draft_id")
-            and item.get("status") in {"failed", "attention_required"}
+            if item.get("product_draft_id") and can_repull(item)
         })
         if not retryable_drafts:
             return
@@ -14218,7 +15588,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if remote_token:
                     with self._submission_lock:
                         self._task_remote_tokens[task_id] = remote_token
-                self._execute_task(task_id, workspace_id)
+                self._execute_task(task_id, workspace_id, preserve_image_budget=True)
             except Exception:
                 try:
                     task = self._require_task(task_id, workspace_id)
@@ -15020,6 +16390,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
         )
         vision_reference_urls = detail_reference_urls[:6]
+        if settings.get("marketing_images") and str(settings.get("marketing_mode") or "single") != "set":
+            # Do not identify the item from a collage of unrelated listing variants.
+            vision_reference_urls = source_image_urls[:1]
         source_reference_values, source_local_reference_count = self._generation_reference_values(
             int(draft["id"]),
             source_image_urls,
@@ -16000,6 +17373,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 精选处理：默认替代普通四宫格直接作为轮播（不再产出四宫格裁剪图）；
         # 若调用方仍要四宫格，则精选图追加在其后。失败不拖垮主流程。
         white_main_path = ""
+        locked_marketing_refs: list[str] = []
+        marketing_completion: dict[str, Any] = {}
+        marketing_candidate_context: dict[str, Any] = {}
+        sku_showcase_paths: list[str] = []
         if marketing_enabled and not preflight_only and not grid_source_fallback:
             self._raise_if_task_stopped(task_id, workspace_id)
             stage_started = time.perf_counter()
@@ -16007,7 +17384,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 marketing_paths, white_main_path = self._generate_marketing_images(
                     task_id,
                     draft["id"],
-                    title=title,
+                    title=local_title or title,
                     category=category,
                     reference_urls=source_reference_values,
                     detail_reference_urls=detail_reference_values,
@@ -16032,6 +17409,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         vision_reference_urls[0] if vision_reference_urls else ""
                     ),
                     sku_variants=list(raw.get("source_variant_records") or []),
+                    locked_reference_out=locked_marketing_refs,
+                    completion_out=marketing_completion,
+                    candidate_context_out=marketing_candidate_context,
+                    sku_showcase_out=sku_showcase_paths,
+                    sku_main_source_url=image_url,
                 )
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")
@@ -16063,8 +17445,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         auto_detail_paths, auto_detail_via_ai = self._generate_detail_photo(
                             task_id,
                             draft["id"],
-                            detail_reference_values,
-                            title=title,
+                            locked_marketing_refs[:1],
+                            title=local_title or title,
                             description=description,
                             category=category,
                             raw=raw,
@@ -16079,7 +17461,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         ai_notes.append(f"detail_images:auto-failed:{str(exc)[:80]}")
                         auto_detail_paths, auto_detail_via_ai = [], False
                     record_stage("detail_photo", detail_stage_started)
-                    if auto_detail_paths:
+                    approved_auto_details = self._approved_detail_paths(auto_detail_paths, workspace_id)
+                    marketing_completion["auto_detail"] = bool(approved_auto_details) and auto_detail_via_ai
+                    marketing_completion["auto_person"] = False
+                    if auto_detail_paths or locked_marketing_refs:
+                        # 人物图独立有预算，不因普通详情失败被连带跳过。
                         person_stage_started = time.perf_counter()
                         person_paths: list[str] = []
                         person_via_ai = False
@@ -16087,8 +17473,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             person_paths, person_via_ai = self._generate_person_usage_photo(
                                 task_id,
                                 draft["id"],
-                                detail_reference_values,
-                                title=title,
+                                locked_marketing_refs[:1],
+                                title=local_title or title,
                                 category=category,
                                 raw=raw,
                                 vision_identity=vision_identity,
@@ -16104,20 +17490,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             )
                             person_paths, person_via_ai = [], False
                         record_stage("detail_photo_person_usage", person_stage_started)
+                        marketing_completion["auto_person"] = bool(
+                            self._approved_detail_paths(person_paths, workspace_id)
+                        ) and person_via_ai
                         detail_image_paths = [*auto_detail_paths, *person_paths]
                         detail_images_via_ai = auto_detail_via_ai or person_via_ai
                         # 只有普通详情图可以进轮播：质检通过的才追加；人物使用图
                         # 与 qc_failed 候选只留在详情清单里等人工复核。
-                        preview_images = getattr(self, "preview_images", None)
-                        carousel_details = [
-                            value
-                            for value in auto_detail_paths
-                            if preview_images is None
-                            or preview_images.review_status_for_preview_url(
-                                value, workspace_id
-                            )
-                            != "qc_failed"
-                        ]
+                        carousel_details = approved_auto_details
                         grid_image_paths = [*grid_image_paths, *carousel_details]
                         if auto_detail_via_ai or person_via_ai:
                             ai_notes.append("detail_images:ai")
@@ -16125,6 +17505,82 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             ai_notes.append("detail_images:person-usage:ai")
             from .domain.image_budget import peek_budget  # noqa: PLC0415
 
+            if marketing_candidate_context.get("enabled"):
+                repairs: dict[str, Callable[[], bool]] = {}
+
+                def repair_white() -> bool:
+                    nonlocal white_main_path, grid_image_paths
+                    from .domain.marketing_pipeline import plan_for, render_blocks, compose
+                    from .infrastructure.media import GeneratedMedia
+                    ctx = marketing_candidate_context
+                    plan = replace(plan_for("white_main"), candidates=1)
+                    render = ctx["make_render"](
+                        "", tier=ctx["tier"], retry_allowed=False,
+                        verify=lambda candidate: self._marketing_candidate_is_clean(
+                            candidate, ctx["judge_refs"], "S1", ai_notes, people_ok=False,
+                        ),
+                    )
+                    blocks = render_blocks(
+                        plan=plan, copy=None, refs=ctx["refs"], render=render,
+                        category_id=ctx["category_id"], category_seed=ctx["category_seed"],
+                        ai_notes=ai_notes,
+                    )
+                    content = ctx["verify_white"](compose(plan=plan, copy=None, blocks=blocks))
+                    if not content:
+                        return False
+                    paths = self._persist_media_for_preview([GeneratedMedia(
+                        stage="marketing_white_main", content=content, content_type="image/jpeg",
+                        suffix=".jpg", provider="local-synthesis", model="premium_composer",
+                        reference_count=len(ctx["refs"]), attempt_count=1,
+                    )], task_id, int(draft["id"]), workspace_id)
+                    if paths:
+                        white_main_path = paths[0]
+                        if not need_grid:
+                            grid_image_paths.insert(min(3, len(grid_image_paths)), paths[0])
+                    return bool(paths)
+
+                def repair_detail(person: bool = False) -> bool:
+                    nonlocal detail_image_paths, detail_images_via_ai, grid_image_paths
+                    kwargs: dict[str, Any] = dict(
+                        title=local_title or title, category=category, raw=raw,
+                        vision_identity=vision_identity, ai_notes=ai_notes,
+                        workspace_id=workspace_id, batch_image_prompt=batch_image_prompt,
+                        count_budget=True, product_draft_id=int(draft["id"]),
+                    )
+                    if not person:
+                        kwargs["description"] = description
+                    method = self._generate_person_usage_photo if person else self._generate_detail_photo
+                    paths, via_ai = method(task_id, draft["id"], locked_marketing_refs[:1], **kwargs)
+                    approved = self._approved_detail_paths(paths, workspace_id) if via_ai else []
+                    if approved:
+                        detail_image_paths.extend(value for value in approved if value not in detail_image_paths)
+                        detail_images_via_ai = True
+                        marketing_completion["auto_person" if person else "auto_detail"] = True
+                        if not person:
+                            grid_image_paths.extend(value for value in approved if value not in grid_image_paths)
+                    return bool(approved)
+
+                if not white_main_path:
+                    repairs["white-main"] = repair_white
+                if not marketing_completion.get("auto_detail"):
+                    repairs["auto-detail"] = repair_detail
+                if not marketing_completion.get("auto_person"):
+                    repairs["auto-person"] = lambda: repair_detail(True)
+                self._finish_marketing_candidates(
+                    marketing_candidate_context, grid_image_paths, marketing_completion, repairs,
+                )
+                # 缺失版式修复可能插入首位，白底仍固定在第4格。
+                if white_main_path and not need_grid:
+                    rest = [value for value in grid_image_paths if value != white_main_path]
+                    rest.insert(min(3, len(rest)), white_main_path)
+                    grid_image_paths = rest
+
+            if sku_showcase_paths:
+                alternate_path, original_main_path = sku_showcase_paths
+                grid_image_paths = list(dict.fromkeys([original_main_path, *grid_image_paths, alternate_path]))
+                if white_main_path and not need_grid and white_main_path in grid_image_paths:
+                    grid_image_paths.remove(white_main_path)
+                    grid_image_paths.insert(3, white_main_path)
             final_image_budget = peek_budget(task_id, int(draft["id"]))
             if final_image_budget is not None:
                 ai_notes.append(f"marketing:{final_image_budget.note()}")
@@ -16214,13 +17670,38 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if marketing_enabled:
             # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 45 积分
             # 全价扣费（审计 P0）。判 attention_required → 结算按 no_return 全额退。
-            produced_marketing = len(list(marketing_paths or []))
-            expected_marketing = len(
+            completed_templates = list(marketing_completion.get("completed") or [])
+            requested_templates = list(marketing_completion.get("requested") or [])
+            required_templates = self._marketing_required_templates(marketing_completion)
+            produced_marketing = len(completed_templates) if requested_templates else len(list(marketing_paths or []))
+            expected_marketing = len(required_templates) if requested_templates else (len(
                 [t for t in (settings.get("marketing_templates") or []) if str(t or "").strip()]
-            ) or 4
+            ) or 4)
             ai_notes.append(f"marketing:result:{produced_marketing}/{expected_marketing}")
-            if produced_marketing == 0:
-                media_blockers.append("精选营销图未生成（全部版式失败，本次不扣积分）")
+            missing_templates = [key for key in required_templates if key not in completed_templates]
+            marketing_gaps: list[str] = []
+            if missing_templates:
+                marketing_gaps.append("精选版式未齐：" + "、".join(missing_templates))
+                ai_notes.append("marketing:incomplete:" + "|".join(missing_templates))
+            if marketing_completion.get("auto_detail") is False:
+                marketing_gaps.append("精选普通详情图未生成")
+            if marketing_completion.get("auto_person") is False:
+                marketing_gaps.append("精选人物使用图未生成")
+            if produced_marketing == 0 or not marketing_paths:
+                media_blockers.append("精选营销图未生成（无合格成图，本次不扣积分）")
+            elif (
+                missing_templates
+                and len(marketing_gaps) == 1
+                and str(settings.get("marketing_mode") or "single") != "set"
+            ):
+                marketing_completion["partial"] = True
+                marketing_completion["missing_templates"] = missing_templates
+                marketing_completion["warnings"] = [
+                    *(marketing_completion.get("warnings") or []), *marketing_gaps,
+                ]
+                provider_status_classes["marketing_images"] = "partial"
+            else:
+                media_blockers.extend(marketing_gaps)
         if grid_incomplete:
             media_blockers.append(f"轮播图不足 4 张（当前 {len(grid_image_paths)} 张）")
         if grid_source_fallback:
@@ -16236,6 +17717,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "required_detail": 1 if need_detail else 0,
             "blockers": media_blockers,
             "grid_status": str(provider_status_classes.get("four_grid") or ""),
+            "marketing": marketing_completion,
         }
         if preflight_only:
             final_status = "preflight_passed"
@@ -16273,6 +17755,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if text_failure_detail:
                 media_debug_hint += f"；文案错误：{text_failure_detail}"
             media_retryable = True
+            if marketing_enabled:
+                marketing_failure = self._marketing_incomplete_failure(marketing_completion, ai_notes)
+                media_failure_class = marketing_failure["failure_class"]
+                media_error_type = marketing_failure["error_type"]
+                media_operator_hint = marketing_failure["operator_hint"]
+                media_retryable = marketing_failure["retryable"]
         elif text_failure is not None:
             media_failure_class = (
                 "configuration_blocked" if text_failure_is_config else "technical_retryable"
@@ -16378,7 +17866,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "pending_stage": (
                 "four_grid"
                 if (grid_incomplete or grid_source_fallback)
-                else ("detail_images" if detail_incomplete else None)
+                else ("marketing_images" if marketing_enabled and media_incomplete else ("detail_images" if detail_incomplete else None))
             ),
             "media_integrity": media_integrity,
             "exchange_contract": "daily-selection-product-processing-v1" if draft.get("selection_run_id") else None,
@@ -16400,9 +17888,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # language-contract violation text) so operators understand why a
             # task failed instead of seeing only a neutral placeholder.
             "reason": (
-                FAILED_LINK_OPERATOR_HINT
-                if (media_incomplete or text_failure is not None)
-                else ""
+                media_operator_hint
+                if marketing_enabled and media_incomplete
+                else (
+                    FAILED_LINK_OPERATOR_HINT
+                    if (media_incomplete or text_failure is not None)
+                    else ""
+                )
             ),
             "result": result,
         }
@@ -18239,7 +19731,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not media:
             return [], False
         paths = self._persist_media_for_preview(list(media), task_id, draft_id, workspace_id)
-        return paths, all(str(getattr(item, "provider", "")) == "ai-photo" for item in media)
+        return paths, all(
+            str(getattr(item, "provider", "")) == "ai-photo" for item in media
+        )
 
     def _detail_photo_sources(
         self, source_values: Sequence[Any] | None, workspace_id: str = "local"
@@ -18352,7 +19846,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append(f"detail_images:scene-error:{str(exc)[:80]}")
         prompt = build_detail_photo_prompt(
-            scene or "Show the product in real everyday use that reflects its described purpose."
+            scene or "Show the product's visible design, material and practical benefit in one "
+            "coherent photo. Include everyday use when it helps communicate the described benefit."
         )
         return self._detail_media_from_prompt(
             prompt,
@@ -18387,6 +19882,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         count_budget: bool = False,
         product_draft_id: int | None = None,
         prompt_suffix: str = "",
+        expected_product_count: int | None = None,
+        require_person: bool = False,
     ) -> list[Any]:
         """按已构造提示词生成详情类图片：质检失败保留候选，可选共享生图配额。
 
@@ -18394,6 +19891,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         主体分析都必须进提示词（集成点数量由 AST 契约测试钉住）。
         ``prompt_suffix``：在所有公共追加段之后追加的最终锁定句（最高优先级）。
         """
+        from .domain.marketing_gen import append_usage_action, product_usage_action  # noqa: PLC0415
         from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
 
         prompt = self._apply_batch_image_guidelines(
@@ -18411,12 +19909,51 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             prompt = f"{prompt.rstrip()}\n\n{suffix}"
         self._note_content_reference(ai_notes, "image_reference", reference.reference_id)
         refs = [ref for ref, _data in sources[:2]]
+        # 精选自动详情仅用于单件模式；数量锁必须晚于主体缓存/文案追加，
+        # 防止原图多尺寸陈列被当成三件套。其他详情入口保留既有数量语义。
+        if expected_product_count is None and count_budget:
+            expected_product_count = 1
+        require_person = require_person or note_prefix == "detail_images:person-usage"
+        if count_budget:
+            prompt += (
+                "\n\nPRODUCT IDENTITY LOCK: The attached first reference is authoritative. "
+                "Keep its exact model, shape, handle colour, material and proportions. "
+                "Ignore conflicting variants or colours in listing text, scene suggestions "
+                "and earlier subject analysis. Do not combine models."
+            )
+            if ai_notes is not None:
+                fingerprints = [
+                    hashlib.sha256(data or ref.encode()).hexdigest()[:12]
+                    for ref, data in sources[:2]
+                ]
+                ai_notes.append(f"{note_prefix}:reference:sha256:" + "|".join(fingerprints))
+        if expected_product_count is not None:
+            prompt += (
+                f"\n\nPRODUCT COUNT LOCK: Show exactly {int(expected_product_count)} complete product(s). "
+                "Reference photos may display several sizes or duplicate examples; do not copy "
+                "their display count. Ignore conflicting set/pack/size-count claims in earlier "
+                "text and subject analysis. Preserve every real part of the single product."
+            )
+        usage_action = ""
+        if require_person:
+            subject = str((vision_identity or {}).get("sellable_subject") or "")
+            usage_action = product_usage_action(title, subject, category)
+            prompt += (
+                "\n\nPERSON USAGE LOCK: A real person must actually wear or operate the product. "
+                "Keep the face outside the frame and show the complete product. Include hands "
+                "when the action calls for them, keeping key structure visible."
+            )
+            prompt = append_usage_action(prompt, usage_action)
         processor = self._media_processor()
         budget = None
+        budget_root = None
+        budget_key = "auto-person" if "person" in note_prefix else "auto-detail"
         if count_budget and task_id is not None and product_draft_id is not None:
             from .domain.image_budget import peek_budget  # noqa: PLC0415
 
-            budget = peek_budget(int(task_id), int(product_draft_id))
+            budget_root = peek_budget(int(task_id), int(product_draft_id))
+            if budget_root is not None:
+                budget = budget_root.scope(budget_key)
         # 用户口径（2026-12-04）：质检可能误判，两次不过不丢弃——两张候选都保留并
         # 打「qc_failed」标记（前端红字提醒）交人工复核；不再实拍图兜底（兜底曾把
         # 1688 广告长图顶进轮播，「太抽象」）。生成本身没产出才返回空。
@@ -18447,9 +19984,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if ai_notes is not None:
                     ai_notes.append(f"{note_prefix}:retry:{attempt}")
                 continue
-            note_mark = len(ai_notes) if ai_notes is not None else 0
-            if self._detail_photo_ok(content, refs, ai_notes):
+            qc_notes = ai_notes if ai_notes is not None else []
+            note_mark = len(qc_notes)
+            if self._detail_photo_ok(
+                content, refs, qc_notes,
+                expected_product_count=expected_product_count,
+                require_person=require_person,
+                **({"usage_action": usage_action} if usage_action else {}),
+            ):
                 content_type, suffix = self._detail_photo_type(content)
+                if budget_root is not None:
+                    budget_root.unprotect(budget_key)
                 return [
                     GeneratedMedia(
                         stage="detail_image",
@@ -18459,13 +20004,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         provider="ai-photo",
                         model=str(getattr(media, "model", "") or ""),
                         reference_count=len(refs),
+                        review_status="clear",
                     )
                 ]
             reason = ""
-            if ai_notes is not None:
-                for note in ai_notes[note_mark:]:
-                    if note.startswith("detail_images:qc-failed:"):
-                        reason = note.split(":", 2)[-1]
+            for note in qc_notes[note_mark:]:
+                if note.startswith("detail_images:qc-failed:"):
+                    reason = note.split(":", 2)[-1]
             content_type, suffix = self._detail_photo_type(content)
             rejected.append(
                 GeneratedMedia(
@@ -18480,8 +20025,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     review_reason=reason or "AI 质检未通过，请人工复核",
                 )
             )
+            if reason == "verification-unavailable":
+                # 图片本身未被判错，保留待复核，不因质检服务故障再花一次生图额度。
+                break
             if ai_notes is not None:
                 ai_notes.append(f"{note_prefix}:retry:{attempt}")
+        if budget_root is not None:
+            budget_root.unprotect(budget_key)
         if rejected and ai_notes is not None:
             ai_notes.append(f"{note_prefix}:qc-failed-kept:{len(rejected)}")
         return rejected
@@ -18588,26 +20138,45 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         content: bytes,
         refs: list[str],
         ai_notes: list[str] | None = None,
+        *,
+        expected_product_count: int | None = None,
+        require_person: bool = False,
+        usage_action: str = "",
     ) -> bool:
-        """详情图质检：中文硬门 + 视觉终检（保真 / 无附加文字 / 不露脸）。"""
+        """详情图终检：保真、数量、无文字与人物实际使用。"""
         from .domain.detail_specs import build_detail_photo_qc_messages  # noqa: PLC0415
-        from .domain.marketing_gen import parse_qc_response  # noqa: PLC0415
+        from .domain.marketing_gen import parse_qc_response, usage_action_qc_rule  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
         if detect_chinese_text(content):
             if ai_notes is not None:
                 ai_notes.append("detail_images:qc:chinese")
             return False
-        try:
-            text = DoubaoArkClient(usage_kind="vision").complete(
-                build_detail_photo_qc_messages(
-                    refs[0] if refs else "", self._marketing_vision_data_url(content)
-                ),
-                timeout=VISION_TIMEOUT_SECONDS,
+        messages = build_detail_photo_qc_messages(
+            refs[0] if refs else "", self._marketing_vision_data_url(content),
+            expected_product_count=expected_product_count, require_person=require_person,
+        )
+        if usage_action:
+            text_part = messages[-1]["content"][-1]
+            text_part["text"] = text_part["text"].replace(
+                "\n\nReturn ONLY JSON", f"\n{usage_action_qc_rule(usage_action)}\nReturn ONLY JSON",
             )
-            passed, issues = parse_qc_response(text)
-        except Exception:  # noqa: BLE001 - 质检故障不阻断出图
-            return True
+        for attempt in range(2):
+            try:
+                text = DoubaoArkClient(usage_kind="vision").complete(
+                    messages, timeout=VISION_TIMEOUT_SECONDS,
+                )
+                passed, issues = parse_qc_response(text, strict=True)
+                if issues != ["invalid quality check response"]:
+                    break
+            except Exception:  # noqa: BLE001 - 先复查同一张图，不直接重新生图
+                pass
+            if ai_notes is not None:
+                ai_notes.append(f"detail_images:qc:verification-retry:{attempt + 1}")
+        else:
+            if ai_notes is not None:
+                ai_notes.append("detail_images:qc-failed:verification-unavailable")
+            return False
         if not passed and ai_notes is not None:
             ai_notes.append(f"detail_images:qc-failed:{'|'.join(issues)[:120]}")
         return passed

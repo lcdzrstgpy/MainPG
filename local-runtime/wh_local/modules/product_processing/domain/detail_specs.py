@@ -300,32 +300,39 @@ def build_detail_styled_prompt(
     调用方把**真实原图裁切**作为第一参考图：部位照着真图画，不会乱指；这里只负
     责换掉白底/灰底的供应商棚拍观感，统一成主图的场景氛围。明确禁止改设计、画字。
 
-    ``allow_people``：精选处理全局口径「可出人、脸不露（正面图可用口罩/墨镜等
-    遮挡）」（单件）；套装仍禁人物。
+    ``allow_people``：单件可出人、优先不露脸，但露脸与全身允许；套装仍禁人物。
     """
+    from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT  # noqa: PLC0415
+
     part = str(label or "product detail").strip()[:40]
     chunks = [
         f"Extreme close-up macro photograph of the {part} of the exact product "
         "shown in the reference images.",
+        "The first reference is the exact local part to photograph; any later full-product "
+        "reference is only for identity and colour. Fill the frame with that part, not a "
+        "miniature view of the whole product. Preserve its visible seams, fasteners, edges "
+        "and construction; do not invent mechanisms or surface patterns. "
+        "Do not reconstruct hidden parts or add components. "
+        "Reference structure, colours and materials take priority over scene styling.",
     ]
     scene = str(lighting or "").strip().rstrip(".")
     if scene:
         chunks.append(f"Use the same scene, surface and lighting mood as: {scene}.")
     people = (
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult with no visible face and "
-        "never copied from the reference photos; no visible face: "
-        "frame below the chin or fully cover the face with a mask, sunglasses or a hat "
-        "brim; no full body."
+        "American adult, never copied from the reference photos. Prefer framing below "
+        "the chin or covering the face with a mask, sunglasses or a hat brim; "
+        "a visible face or full body is allowed."
         if allow_people
         else "No people, no models, no skin and no body parts — only the product detail."
     )
     chunks.append(
-        "Shallow depth of field, crisp focus on the part, rich material texture, "
-        "photographic realism consistent with the reference product; keep the exact "
-        "product design, colours and proportions. No text, no watermark, no logos. "
-        + people
+        "All key structures of the target part must remain in focus; only the background "
+        "may be softly blurred. Show the material texture visible in the reference "
+        "without exaggerating it; keep the exact product design, colours and proportions."
     )
+    chunks.append(f"{KEEP_ON_PRODUCT}. {NO_ADDED_TEXT}.")
+    chunks.append(people)
     return " ".join(chunks)
 
 
@@ -352,8 +359,8 @@ Rules:
   is used); ignore non-visual claims (price, durability over time, care instructions).
 - Describe one coherent single scene (setting, action, 0-2 simple props) - never a
   collage, grid or split panels.
-- A person may wear or use the product, but they must be a white or Black American
-  adult with no visible face (any ethnicity); never show facial features.
+- A person may wear or use the product: a white or Black American adult.
+  Prefer keeping the face out of view, but a visible face or full body is allowed.
 - Never mention text, words, labels, captions, logos or watermarks in the scene.
 Return ONLY the scene instruction text."""
     return [
@@ -380,20 +387,20 @@ def parse_detail_scene_response(text: str) -> str:
 
 
 def build_detail_photo_prompt(scene: str) -> str:
-    """详情图生图提示词：参考图保真 + 整图无文字 + 可出人不露脸（全局口径）。"""
+    """详情图生图提示词：参考图保真 + 整图无文字 + 可出人、优先不露脸。"""
     return (
         "Square photorealistic product photo of the exact product in the reference "
         f"images. {str(scene or '').strip()} "
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings. The product stays the clear focal point, fully visible and well lit. "
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult with no visible face and "
-        "never copied from the reference photos; no visible face: frame below the chin "
-        "or fully cover the face with a mask, sunglasses, a scarf or a hat brim; "
-        "no full body. "
+        "American adult, never copied from the reference photos. Prefer framing below "
+        "the chin or covering the face with a mask, sunglasses, a scarf or a hat brim; "
+        "a visible face or full body is allowed. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
-        "captions, labels, badges, watermarks or logos. Photorealistic, natural "
-        "believable lighting."
+        "captions, labels, badges, watermarks or logos. Preserve legitimate engravings, "
+        "printed markings and logos physically present on the reference product; "
+        "the no-added-text rule must not erase them. Photorealistic, natural believable lighting."
     )
 
 
@@ -403,11 +410,10 @@ def build_person_usage_prompt(
     fallback_scene: str = "",
     ethnicity: str = "black",
 ) -> str:
-    """人物使用图生图提示词：不露脸 + 美国黑人/白人肤色 + 零附加文字。
+    """人物使用图生图提示词：真实使用或穿戴 + 优先不露脸 + 零附加文字。
 
-    与普通详情图的区别是「必须有人物正在使用」。「不露脸」口径不变：脸被
-    遮住时只能靠露出的皮肤、颈部和发色表达人种，所以提示词必须明确写
-    Black/White American 肤色，并禁止照抄参考图里的亚洲模特。
+    必须有真人实际使用或穿戴，不要求露出手臂；露脸与全身允许。
+    保留 Black/White American 的生成偏好，禁止照抄参考图模特。
     """
     scene = usage_scene if isinstance(usage_scene, Mapping) else {}
     place = str(scene.get("place") or "").strip()[:200]
@@ -439,34 +445,72 @@ def build_person_usage_prompt(
             "natural coily or braided hair, US-market casual styling"
         )
     else:
-        person = "a white or Black American adult"
+        person = "a White or Black American adult"
     return (
         "Square photorealistic lifestyle product photo of the exact product in the "
         "reference images actually being used by a person in the US market. "
         f"{' '.join(chunks)} "
         f"The person is {person}. "
-        "The face must NOT be visible: frame below the chin, turn the head away, or "
-        "fully cover the face with a mask, sunglasses, a scarf or the hat brim; no full body. "
+        "Prefer keeping the face out of view: frame below the chin, turn the head away, "
+        "or cover the face with a mask, sunglasses, a scarf or the hat brim; "
+        "a visible face or full body is allowed. "
         "The visible skin tone, neck and hair must clearly match a Black or White American "
         "adult, never Asian, not the model from the reference photos. "
         "The person is NOT the model, face, hair, skin tone or body from the reference "
         "photos; use the reference photos only for the product's shape, colour, "
         "material and how it is worn. Do not copy the reference person. "
-        "A person (hands, arms, head and shoulders, or upper body) is clearly wearing, "
-        "holding or operating the product; the product must stay complete, sharp, "
-        "unobstructed and the clear focal point. "
+        "A real person must actually use or wear the product in its actual intended use; "
+        "visible hands or arms are not required. Merely posing beside it or holding it "
+        "for display is not enough. No still life, floating product, mannequin, or scene "
+        "without a person. "
+        "The product must stay complete, sharp, unobstructed and the clear focal point. "
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings as the reference images. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
-        "captions, labels, badges, watermarks or logos. Photorealistic, natural "
-        "believable lighting."
+        "captions, labels, badges, watermarks or logos. Preserve legitimate engravings, "
+        "printed markings and logos physically present on the reference product; "
+        "the no-added-text rule must not erase them. Photorealistic, natural believable lighting."
     )
 
 
 def build_detail_photo_qc_messages(
-    reference_url: str, candidate_url: str
+    reference_url: str,
+    candidate_url: str,
+    *,
+    expected_product_count: int | None = None,
+    require_person: bool = False,
 ) -> list[dict[str, Any]]:
-    """详情图终检：商品保真 + 无附加文字 + 不露脸（返回 parse_qc_response 可解析会话）。"""
+    """详情图终检；显式件数覆盖参考陈列数量，但不放宽单件结构与零件要求。"""
+    count_rule = (
+        f"The candidate must contain exactly {expected_product_count} complete product "
+        "unit(s). This explicit expected_product_count is the highest-priority quantity "
+        "rule and overrides the reference display quantity, including repeated product "
+        "views or multiple displayed copies. "
+        if expected_product_count is not None
+        else "No explicit product count is supplied; use the reference product quantity "
+        "as the baseline. "
+    )
+    count_rule += (
+        "When expected_product_count is 1 (single1), show exactly one complete product, "
+        "even if the reference displays several copies. This changes only the number "
+        "of product units, never the genuine components of a unit: every real part "
+        "and its original count, geometry and assembly must remain intact. Missing "
+        "or extra components are failures even when the product-unit count is correct."
+    )
+    person_rule = (
+        "A real person is REQUIRED to actually use or wear the product in its actual "
+        "intended use. Visible hands or arms are not required; wearing alone is sufficient. "
+        "Merely standing beside it or holding it for display is not actual use. "
+        "Fail a still life, floating product, mannequin, or scene without a person "
+        "or actual use or wearing. "
+        if require_person
+        else "A person is optional; a product-only scene is allowed. "
+    )
+    person_rule += (
+        "When a person is present, only clearly White- or Black-appearing people are allowed; "
+        "visible East Asian appearance fails. Evaluate visible facial features and skin tone only "
+        "when present, and never infer citizenship or nationality."
+    )
     content: list[dict[str, Any]] = [
         {"type": "image_url", "image_url": {"url": str(reference_url)}},
         {"type": "image_url", "image_url": {"url": str(candidate_url)}},
@@ -475,15 +519,25 @@ def build_detail_photo_qc_messages(
             "text": (
                 "Image 1 is the REAL product reference. The last image is the generated "
                 "photo under review. Check only these:\n"
-                "1. product fidelity - same product: same shape, parts, colours and "
-                "materials; slight deformation or pose differences are acceptable; "
-                "missing, extra or redesigned parts and wrong colours are failures.\n"
-                "2. no added text - any words, letters or numbers painted into the photo "
-                "are a failure; markings physically on the real product are fine.\n"
-                "3. no visible face - a person may appear, but a visible face (not covered "
-                "by a mask, sunglasses, a scarf or a hat brim) is a failure.\n"
-                "4. people - a person may appear but must never show a visible face; "
-                "ethnicity is not a criterion for failure.\n\n"
+                "1. product fidelity - same product: same shape, parts, colours, materials, "
+                "proportions, connections and construction. Natural pose, articulation "
+                "within the real mechanism, minor perspective differences, lighting and "
+                "white-balance shifts are acceptable when the underlying structure is "
+                "unchanged. Reject a wrong product, obvious structural errors such as bent "
+                "or melted rigid parts, missing, extra, merged or redesigned parts and "
+                "genuinely wrong product colours; do not mistake lighting or white balance "
+                "for a product colour change.\n"
+                f"2. product quantity - {count_rule}\n"
+                "3. no added text - added words, letters, numbers, captions, badges or "
+                "watermarks are a failure. Preserve legitimate engravings, printed "
+                "markings and logos physically on the real product; these are allowed "
+                "and must not be erased merely to satisfy the no-added-text rule. Compare visible "
+                "embroidery, lettering and motifs directly against the reference. Reject altered, "
+                "garbled or substituted markings whenever the corresponding area is visible.\n"
+                "4. people framing - prefer keeping the face out of view, but a visible "
+                "face or full body is allowed and must not cause failure, whether a "
+                "person is required or optional.\n"
+                f"5. people - {person_rule}\n\n"
                 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
             ),
         },
@@ -593,6 +647,82 @@ def crop_reference_bytes(
         return buffer.getvalue()
     except Exception:  # noqa: BLE001 - 裁剪失败必须静默降级
         return b""
+
+
+def material_crop_reference_bytes(
+    image_bytes: bytes,
+    crop: tuple[float, float, float, float] | None,
+    *,
+    pad_ratio: float = 0.06,
+    min_source_edge: int = 1200,
+    min_crop_side: int = 320,
+    max_output_edge: int = 1024,
+) -> bytes:
+    """裁出材质证据区域，保留原始宽高比且绝不放大源图。
+
+    材质卡与普通细节卡的质量门槛分开：高清档默认要求源图长边至少 ``1200``、
+    裁切短边至少 ``320``；降级近景可以传入更低但仍明确的门槛。函数只裁剪和
+    缩小，绝不把低清源图放大后伪装成高清微距纹理。
+    """
+    if not image_bytes or not crop:
+        return b""
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(image_bytes)) as source:
+            image = source.convert("RGB")
+        width, height = image.size
+        if max(width, height) < max(1, int(min_source_edge)):
+            return b""
+        x0, y0, x1, y1 = (float(value) for value in crop)
+        if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            return b""
+        pad_x = (x1 - x0) * float(pad_ratio)
+        pad_y = (y1 - y0) * float(pad_ratio)
+        box = (
+            max(0, int(round((x0 - pad_x) * width))),
+            max(0, int(round((y0 - pad_y) * height))),
+            min(width, int(round((x1 + pad_x) * width))),
+            min(height, int(round((y1 + pad_y) * height))),
+        )
+        if box[2] - box[0] < max(1, int(min_crop_side)) or box[3] - box[1] < max(1, int(min_crop_side)):
+            return b""
+        cropped = image.crop(box)
+        longest = max(cropped.size)
+        if longest > max(1, int(max_output_edge)):
+            scale = max_output_edge / float(longest)
+            cropped = cropped.resize(
+                (max(1, int(round(cropped.width * scale))), max(1, int(round(cropped.height * scale)))),
+                Image.Resampling.LANCZOS,
+            )
+        buffer = BytesIO()
+        cropped.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 证据裁切失败时跳过材质卡
+        return b""
+
+
+def material_crop_usable(
+    content: bytes,
+    *,
+    min_side: int = 320,
+    min_edge_mean: float = 2.0,
+) -> bool:
+    """判断材质裁切是否有足够像素与可见纹理，拒绝纯色/严重糊块。"""
+    if not content:
+        return False
+    try:
+        from PIL import Image, ImageFilter, ImageStat
+
+        with Image.open(BytesIO(content)) as opened:
+            image = opened.convert("L")
+        if min(image.size) < max(1, int(min_side)):
+            return False
+        edges = image.filter(ImageFilter.FIND_EDGES)
+        mean_edge = float(ImageStat.Stat(edges).mean[0])
+        return mean_edge >= float(min_edge_mean)
+    except Exception:  # noqa: BLE001 - 无法确认质量就跳过
+        return False
 
 
 def png_data_url(content: bytes) -> str:

@@ -11,23 +11,33 @@ from __future__ import annotations
 import base64
 from io import BytesIO
 
-from PIL import Image
+import pytest
+from PIL import Image, ImageDraw
 
 from wh_local.modules.product_processing.domain.detail_specs import (
     DetailSpec,
+    build_detail_photo_prompt,
+    build_detail_photo_qc_messages,
+    build_detail_scene_messages,
     build_detail_prompt_from_spec,
+    build_detail_styled_prompt,
+    build_person_usage_prompt,
     crop_reference_data_url,
     detail_crop_usable,
     fallback_detail_specs,
     lift_detail_exposure,
+    material_crop_reference_bytes,
+    material_crop_usable,
     spec_from_label,
     specs_from_callout_parts,
 )
 from wh_local.modules.product_processing.domain.marketing_pipeline import (
     MarketingCopy,
+    compose as compose_plan,
     plan_for,
     render_blocks,
 )
+from wh_local.modules.product_processing.domain.marketing_gen import parse_material_pick_response
 
 
 def _photo_bytes(width: int = 600, height: int = 600, color=(80, 80, 80)) -> bytes:
@@ -54,6 +64,158 @@ def test_prompt_carries_part_action_framing_and_guards() -> None:
     assert "Do not show: extra jaws, melted metal" in prompt
     # 不能把「必须出现」误写成「禁止出现」
     assert "Do not show: serrated teeth" not in prompt
+
+
+@pytest.mark.parametrize("allow_people", [False, True])
+def test_styled_detail_prompt_preserves_real_markings_without_added_text(
+    allow_people: bool,
+) -> None:
+    from wh_local.modules.product_processing.domain.text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT
+
+    prompt = build_detail_styled_prompt("Jaw Tip", allow_people=allow_people)
+
+    assert KEEP_ON_PRODUCT in prompt
+    assert NO_ADDED_TEXT in prompt
+    assert "No text, no watermark, no logos" not in prompt
+
+
+@pytest.mark.parametrize("label", ["Jaw Tip", "Fabric Seam", "Bottle Cap"])
+def test_styled_detail_prompt_prioritizes_visible_structure_over_style(label: str) -> None:
+    prompt = build_detail_styled_prompt(label, "soft side lighting")
+
+    assert f"the {label}" in prompt
+    assert "first reference is the exact local part" in prompt
+    assert "later full-product reference is only for identity and colour" in prompt
+    assert "do not invent mechanisms or surface patterns" in prompt
+    assert "Do not reconstruct hidden parts or add components" in prompt
+    assert "All key structures of the target part must remain in focus" in prompt
+    assert "only the background may be softly blurred" in prompt
+    assert "Shallow depth of field" not in prompt
+    assert "structure, colours and materials take priority over scene styling" in prompt
+    assert prompt.index("first reference") < prompt.index("same scene")
+
+
+def test_styled_detail_prompt_keeps_people_switch_and_optional_scene() -> None:
+    product_only = build_detail_styled_prompt("Jaw Tip")
+    with_person = build_detail_styled_prompt(
+        "Jaw Tip", "soft side lighting.", allow_people=True
+    )
+
+    assert "No people, no models" in product_only
+    assert "same scene, surface and lighting mood" not in product_only
+    assert "same scene, surface and lighting mood as: soft side lighting." in with_person
+    assert "a visible face or full body is allowed" in with_person
+    assert "No people, no models" not in with_person
+
+
+def test_all_people_generation_prompts_treat_face_framing_as_preference() -> None:
+    prompts = [
+        build_detail_styled_prompt("Jaw Tip", allow_people=True),
+        build_detail_photo_prompt(""),
+        build_person_usage_prompt(None),
+        build_detail_scene_messages("Cap", "Outdoor use")[-1]["content"],
+    ]
+    for prompt in prompts:
+        assert "white or black american adult" in prompt.lower() or "Black American woman" in prompt
+        assert "no visible face" not in prompt
+        assert "no full body" not in prompt
+        assert "must NOT be visible" not in prompt
+
+
+def test_detail_photo_qc_legacy_call_keeps_image_order_and_optional_person() -> None:
+    messages = build_detail_photo_qc_messages("reference", "candidate")
+
+    assert [message["role"] for message in messages] == ["system", "user"]
+    content = messages[1]["content"]
+    assert content[:2] == [
+        {"type": "image_url", "image_url": {"url": "reference"}},
+        {"type": "image_url", "image_url": {"url": "candidate"}},
+    ]
+    text = content[2]["text"]
+    assert "No explicit product count is supplied" in text
+    assert "A person is optional; a product-only scene is allowed" in text
+    assert 'Return ONLY JSON: {"pass": true or false, "issues":' in text
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_detail_photo_qc_explicit_count_overrides_display_not_real_parts(count: int) -> None:
+    messages = build_detail_photo_qc_messages(
+        "reference", "candidate", expected_product_count=count
+    )
+    text = messages[1]["content"][2]["text"]
+
+    assert f"exactly {count} complete product unit(s)" in text
+    assert "highest-priority quantity rule" in text
+    assert "overrides the reference display quantity" in text
+    assert "including repeated product views or multiple displayed copies" in text
+    assert "1 (single1), show exactly one complete product" in text
+    assert "never the genuine components of a unit" in text
+    assert "every real part and its original count, geometry and assembly must remain intact" in text
+    assert "Missing or extra components are failures" in text
+
+
+@pytest.mark.parametrize("require_person", [False, True])
+def test_detail_photo_qc_requires_structure_fidelity_and_preserves_markings(
+    require_person: bool,
+) -> None:
+    messages = build_detail_photo_qc_messages(
+        "reference", "candidate", require_person=require_person
+    )
+    text = messages[1]["content"][2]["text"]
+
+    assert "Reject a wrong product, obvious structural errors" in text
+    assert "minor perspective differences, lighting and white-balance shifts are acceptable" in text
+    assert "when the underlying structure is unchanged" in text
+    assert "missing, extra, merged or redesigned parts" in text
+    assert "Preserve legitimate engravings, printed markings and logos" in text
+    assert "must not be erased" in text
+    assert "embroidery, lettering and motifs directly against the reference" in text
+    assert "garbled or substituted markings" in text
+    assert "face or full body is allowed and must not cause failure" in text
+    assert "no recognizable face" not in text
+    assert "never infer citizenship or nationality" in text
+    assert "only clearly White- or Black-appearing people are allowed" in text
+    assert "visible East Asian appearance fails" in text
+    assert ("A person is optional" in text) is not require_person
+
+
+def test_detail_photo_qc_requires_visible_real_human_actual_use() -> None:
+    messages = build_detail_photo_qc_messages(
+        "reference", "candidate", expected_product_count=1, require_person=True
+    )
+    text = messages[1]["content"][2]["text"]
+
+    assert "A real person is REQUIRED" in text
+    assert "Visible hands or arms are not required; wearing alone is sufficient" in text
+    assert "actual intended use" in text
+    assert "holding it for display is not actual use" in text
+    assert "Fail a still life, floating product, mannequin, or scene without a person" in text
+    assert "fail if hands or arms are absent" not in text
+    assert "A person is optional" not in text
+
+
+@pytest.mark.parametrize("extra_args", [(1,), (1, True)])
+def test_detail_photo_qc_options_are_keyword_only(extra_args: tuple) -> None:
+    with pytest.raises(TypeError):
+        build_detail_photo_qc_messages("reference", "candidate", *extra_args)
+
+
+@pytest.mark.parametrize("prompt", [build_detail_photo_prompt(""), build_person_usage_prompt(None)])
+def test_detail_generation_prompts_preserve_legitimate_product_markings(prompt: str) -> None:
+    assert "Absolutely no added text" in prompt
+    assert "Preserve legitimate engravings, printed markings and logos" in prompt
+    assert "no-added-text rule must not erase them" in prompt
+
+
+def test_person_usage_prompt_requires_actual_use_without_mandatory_hands() -> None:
+    prompt = build_person_usage_prompt(None)
+
+    assert "A real person must actually use or wear the product" in prompt
+    assert "visible hands or arms are not required" in prompt
+    assert "actual intended use" in prompt
+    assert "holding it for display is not enough" in prompt
+    assert "No still life, floating product, mannequin, or scene without a person" in prompt
+    assert "a visible face or full body is allowed" in prompt
 
 
 def test_specs_from_callout_parts_dedupes_limits_and_builds_crops() -> None:
@@ -107,6 +269,163 @@ def test_crop_is_blank_on_unusable_input() -> None:
     assert crop_reference_data_url(_photo_bytes(600, 600), None) == ""
     assert crop_reference_data_url(_photo_bytes(600, 600), (0.5, 0.5, 0.5, 0.5)) == ""
     assert crop_reference_data_url(b"not-an-image", (0.1, 0.1, 0.2, 0.2)) == ""
+
+
+def test_material_pick_parser_rejects_bad_confidence_and_bounds() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import parse_material_pick_response
+
+    parsed = parse_material_pick_response(
+        '{"items": ['
+        '{"index": 0, "label": "Woven", "material": "woven texture", "bbox": [100, 100, 700, 700], "confidence": 0.92},'
+        '{"index": 1, "label": "Bad", "material": "grain", "bbox": [100, 100, 700, 700], "confidence": NaN},'
+        '{"index": 0, "label": "Woven", "material": "duplicate", "bbox": [100, 100, 700, 700], "confidence": 0.91}'
+        ']}'
+        , 2
+    )
+    assert len(parsed) == 1
+    assert parsed[0]["bbox"] == [100.0, 100.0, 700.0, 700.0]
+    assert parse_material_pick_response(
+        '{"items": [{"index": 0, "label": "Tiny", "material": "texture", "bbox": [0, 0, 20, 20], "confidence": 0.9}]}',
+        1,
+    ) == []
+
+
+def test_material_crop_preserves_aspect_and_rejects_low_resolution() -> None:
+    source = Image.new("RGB", (1600, 1200), (220, 220, 220))
+    draw = ImageDraw.Draw(source)
+    for x in range(100, 900, 18):
+        draw.line((x, 250, x + 300, 900), fill=(30, 30, 30), width=3)
+    buffer = BytesIO()
+    source.save(buffer, format="PNG")
+
+    crop = material_crop_reference_bytes(buffer.getvalue(), (0.05, 0.2, 0.75, 0.8))
+    assert crop
+    with Image.open(BytesIO(crop)) as image:
+        assert image.width != image.height
+        assert 1.5 < image.width / image.height < 1.9
+        assert max(image.size) <= 1024
+    assert material_crop_usable(crop)
+    assert material_crop_reference_bytes(_photo_bytes(1000, 1000), (0.1, 0.1, 0.9, 0.9)) == b""
+
+
+def test_material_crop_rejects_small_bbox_and_flat_blur() -> None:
+    source = _photo_bytes(1600, 1600, color=(127, 127, 127))
+    assert material_crop_reference_bytes(source, (0.1, 0.1, 0.25, 0.4)) == b""
+    crop = material_crop_reference_bytes(source, (0.1, 0.1, 0.9, 0.9))
+    assert crop
+    assert not material_crop_usable(crop)
+
+
+def test_material_closeup_keeps_native_pixels_and_rejects_tiny_crops() -> None:
+    source = _photo_bytes(800, 750)
+    assert material_crop_reference_bytes(source, (0.1, 0.1, 0.7, 0.8)) == b""
+    crop = material_crop_reference_bytes(
+        source, (0.1, 0.1, 0.7, 0.8), pad_ratio=0,
+        min_source_edge=640, min_crop_side=240,
+    )
+    with Image.open(BytesIO(crop)) as image:
+        assert image.size == (480, 525)
+    assert material_crop_reference_bytes(
+        source, (0.1, 0.1, 0.2, 0.2),
+        min_source_edge=640, min_crop_side=240,
+    ) == b""
+
+
+@pytest.mark.parametrize("response", ["not json", "{}", '{"items": null}'])
+def test_material_strict_parser_distinguishes_invalid_from_no_evidence(response) -> None:
+    with pytest.raises(ValueError):
+        parse_material_pick_response(response, 1, strict=True)
+    assert parse_material_pick_response('{"items": []}', 1, strict=True) == []
+
+
+def test_material_closeup_composer_preserves_card_pixels_and_truthful_title(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import premium_composer as composer
+
+    seen = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def text(draw, xy, value, *args, **kwargs):
+        seen.append(value)
+        return original_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    card = _photo_bytes(250, 260, color=(8, 42, 91))
+    rendered = composer.compose_material_macro(
+        _photo_bytes(800, 800), [(card, "Handle")],
+        MarketingCopy("Microscopic Grain", "", []), closeup=True,
+    )
+    assert "Material Close-Up" in " ".join(seen)
+    assert "Microscopic Grain" not in " ".join(seen)
+    with Image.open(BytesIO(rendered)) as image:
+        # 单张证据铺满主体区，中心与靠边位置均保留原裁片色彩。
+        for x in (image.width * 15 // 100, image.width // 2):
+            assert all(abs(actual - expected) <= 5 for actual, expected in zip(
+                image.getpixel((x, image.height // 2)), (8, 42, 91), strict=True,
+            ))
+
+
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("closeup", [False, True])
+def test_material_multi_card_labels_stay_with_their_source_crops(monkeypatch, count, closeup) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_material_macro
+
+    sources = [
+        ("Woven Face", (34, 67, 116)),
+        ("Edge Seam", (125, 64, 39)),
+        ("Zipper Pull", (38, 106, 79)),
+    ][:count]
+    seen = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def text(draw, xy, value, *args, **kwargs):
+        seen.append((xy, value))
+        return original_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    rendered = compose_material_macro(
+        _photo_bytes(), [(_photo_bytes(color=color), label) for label, color in sources],
+        MarketingCopy("Microscopic Grain", "Guaranteed Finish", ["Stainless Steel"]),
+        canvas_size=800, closeup=closeup,
+    )
+    assert [label for _, label in seen] == [label for label, _ in sources] + (
+        ["Material Close-Up"] if closeup else []
+    )
+    with Image.open(BytesIO(rendered)) as image:
+        for ((x, y), _), (_, expected) in zip(seen[:count], sources, strict=True):
+            # 每个标签上方应为它所对应的原裁片，而非白边、主图或另一张卡。
+            actual = image.getpixel((int(x), int(y) - 40))
+            assert all(abs(a - b) <= 5 for a, b in zip(actual, expected, strict=True))
+
+
+def test_material_composer_rejects_broken_evidence_instead_of_blank_card() -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_material_macro
+
+    with pytest.raises(ValueError, match="cannot be decoded"):
+        compose_material_macro(_photo_bytes(400, 400), [(b"broken", "Handle")], MarketingCopy("Material", "", []))
+
+
+def test_material_macro_render_blocks_never_falls_back_to_hero_crops() -> None:
+    hero = _photo_bytes(800, 800, color=(80, 100, 120))
+    seen: list[tuple[str, list[str], int]] = []
+
+    def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
+        seen.append((prompt, list(refs), count))
+        return hero
+
+    blocks = render_blocks(
+        plan=plan_for("material_macro"),
+        copy=MarketingCopy(headline="Texture", subline="", bullets=["Steel"]),
+        refs=["https://example.test/ref.jpg"],
+        render=fake_render,
+        hero_override=hero,
+        specs_factory=lambda _hero: (_ for _ in ()).throw(
+            AssertionError("material macro must not request ordinary detail specs")
+        ),
+    )
+    assert blocks["details"] == []
+    assert blocks["detail_source"] == "material-missing"
+    assert seen == []
+    assert compose_plan(plan=plan_for("material_macro"), copy=MarketingCopy("x", "", []), blocks=blocks) is None
 
 
 def test_render_blocks_crop_mode_uses_cropped_bytes_without_regeneration() -> None:
@@ -213,10 +532,7 @@ def test_render_blocks_skips_detail_generation_without_specs_factory() -> None:
 
 
 def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() -> None:
-    """视觉调用失败/返回空坐标时：feature_cards 也按商品包围盒切段兜底。
-
-    用户口径：细节标注图上必须有编号标注；不能再整张退化成无标注海报。
-    """
+    """视觉未确认部位时，不靠商品包围盒切段伪造标注。"""
     seen: list[str] = []
 
     def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -235,12 +551,19 @@ def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() ->
         specs_factory=lambda _hero: [],
     )
 
-    assert blocks["detail_source"] == "fallback-crop"
-    assert len(blocks["details"]) == 4
-    assert len(blocks.get("callout_parts") or []) == 4
-    # 不编造部位名：兜底卡一律是中性 Detail N
-    assert all(str(label).startswith("Detail") for _content, label in blocks["details"])
-    assert len(seen) == 1  # crop 模式不重新生图，只生成了 hero
+    assert blocks["detail_source"] == "missing-callout-coords"
+    assert blocks["details"] == []
+    assert not blocks.get("callout_parts")
+    notes: list[str] = []
+    result = compose_plan(
+        plan=plan_for("feature_cards"), copy=MarketingCopy("CUTTER"),
+        blocks=blocks, skeleton="S2", engine_notes=notes,
+    )
+    assert result
+    with Image.open(BytesIO(result)) as image:
+        image.verify()
+    assert notes == ["feature_cards:hero-only"]
+    assert len(seen) == 1
 
 
 def test_feature_cards_ignores_unpaired_external_detail_images() -> None:
@@ -263,11 +586,130 @@ def test_feature_cards_ignores_unpaired_external_detail_images() -> None:
         ],
     )
 
-    assert blocks["detail_source"] == "fallback-crop"
-    assert len(blocks["details"]) == 4
-    assert len(blocks.get("callout_parts") or []) == 4
-    assert all("CUTTING" not in str(label).upper() for _content, label in blocks["details"])
+    assert blocks["detail_source"] == "missing-callout-coords"
+    assert blocks["details"] == []
+    assert not blocks.get("callout_parts")
     assert len(seen) == 1
+
+
+def test_feature_cards_ai_details_keep_successful_source_coordinate_pairing() -> None:
+    hero = _photo_bytes(800, 800)
+    seen = []
+
+    def detail_render(crop, label):
+        seen.append((crop, label))
+        return b"ai-pivot" if label == "Pivot" else b""
+
+    blocks = render_blocks(
+        plan=plan_for("feature_cards"),
+        copy=MarketingCopy("CUTTER"), refs=["source"],
+        render=lambda *_args: hero,
+        detail_mode="generate", detail_render=detail_render,
+        specs_factory=lambda _hero: specs_from_callout_parts([
+            {"label": "Blade", "x": 400, "y": 200},
+            {"label": "Pivot", "x": 500, "y": 500},
+        ]),
+    )
+    assert len(seen) == 2
+    assert all(crop.startswith(b"\x89PNG") for crop, _label in seen)
+    assert blocks["details"] == [(b"ai-pivot", "Pivot")]
+    assert blocks["callout_parts"][0]["label"] == "Pivot"
+    assert blocks["callout_parts"][0]["x"] == 500
+    assert blocks["detail_source"] == "generated"
+
+
+def test_parallel_feature_card_crops_inherit_batch_image_authorization() -> None:
+    from wh_local.modules.product_processing.server_ai_proxy import granted_key, server_ai_context
+
+    def detail_render(_crop, label):
+        return label.encode() if granted_key("ark") == "test-batch-key" else b""
+
+    with server_ai_context("", {}, {"ark": "test-batch-key"}):
+        blocks = render_blocks(
+            plan=plan_for("feature_cards"), copy=MarketingCopy("CUTTER"), refs=["source"],
+            render=lambda *_args: _photo_bytes(800, 800),
+            detail_mode="generate", detail_render=detail_render,
+            specs_factory=lambda _hero: specs_from_callout_parts([
+                {"label": "Blade", "x": 400, "y": 200},
+                {"label": "Pivot", "x": 500, "y": 500},
+            ]),
+        )
+
+    assert blocks["details"] == [(b"Blade", "Blade"), (b"Pivot", "Pivot")]
+    assert not granted_key("ark")
+
+
+def test_feature_cards_failed_ai_details_do_not_fall_back_to_crops() -> None:
+    blocks = render_blocks(
+        plan=plan_for("feature_cards"), copy=MarketingCopy("CUTTER"), refs=["source"],
+        render=lambda *_args: _photo_bytes(800, 800),
+        detail_mode="generate", detail_render=lambda *_args: b"",
+        specs_factory=lambda _hero: specs_from_callout_parts([
+            {"label": "Pivot", "x": 500, "y": 500},
+        ]),
+    )
+    assert blocks["details"] == []
+    assert blocks["callout_parts"] == []
+    assert blocks["detail_source"] == "generated-missing"
+
+
+def test_strict_ai_detail_mode_does_not_guess_regions_when_no_parts_found() -> None:
+    seen = []
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=MarketingCopy("CUTTER"), refs=["source"],
+        render=lambda *_args: _photo_bytes(800, 800),
+        specs_factory=lambda _hero: [],
+        detail_render=lambda *args: seen.append(args) or b"ai",
+    )
+    assert blocks["details"] == []
+    assert blocks["detail_source"] == "missing-detail-coords"
+    assert seen == []
+
+
+def test_infographic_fills_verified_partial_details_with_distinct_parts() -> None:
+    hero = _photo_bytes(800, 800)
+    seen = []
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=MarketingCopy("CUTTER"), refs=[],
+        hero_override=hero, render=lambda *_args: pytest.fail("已有主图不得重复生成"),
+        detail_images=[(b"source-jaw", "Jaw")], verified_detail_images=True,
+        specs_factory=lambda _hero: specs_from_callout_parts([
+            {"label": "jaw", "x": 400, "y": 200},
+            {"label": "Pivot", "x": 500, "y": 500},
+            {"label": "Grip", "x": 700, "y": 800},
+        ]),
+        detail_render=lambda _crop, label: seen.append(label) or label.encode(),
+    )
+    assert sorted(seen) == ["Grip", "Pivot"]
+    assert blocks["detail_source"] == "generated"
+    assert blocks["details"] == [(b"source-jaw", "Jaw"), (b"Pivot", "Pivot"), (b"Grip", "Grip")]
+
+
+@pytest.mark.parametrize(("width", "height", "mode"), [(800, 400, "bottom-row"), (400, 800, "side-rail")])
+def test_feature_pil_draws_aligned_markers_and_large_photos(width, height, mode) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_feature_cards, feature_cards_layout
+
+    hero = _photo_bytes(width, height, (110, 110, 110))
+    parts = [{"label": "Pivot", "x": 150, "y": 250}, {"x": 720, "y": 680}]
+    details = [(_photo_bytes(400, 400, (42, 92, 170)), "Pivot"),
+               (_photo_bytes(400, 400, (47, 136, 75)), "Grip")]
+    with Image.open(BytesIO(hero)) as source:
+        layout = feature_cards_layout(source, parts, 800)
+    photo = compose_feature_cards(hero, details, MarketingCopy("CUTTER"), parts, canvas_size=800)
+    assert layout.mode == mode
+    assert max(layout.hero[2:]) >= 680
+    with Image.open(BytesIO(photo)) as image:
+        left, top, photo_width, photo_height = layout.hero
+        for part in parts:
+            x = round(left + photo_width * part["x"] / 1000)
+            y = round(top + photo_height * part["y"] / 1000)
+            r, g, b = image.getpixel((x - 8, y))
+            assert r > g + 40 and r > b + 40
+        for (x, y, tile_width, tile_height), channel in zip(layout.tiles, (2, 1), strict=True):
+            assert tile_height - layout.caption_height >= 200
+            pixel = image.getpixel((x + tile_width // 2, y + 100))
+            assert pixel[channel] == max(pixel)
+        assert min(image.getpixel((5, 5))) > 245
 
 
 def test_fallback_detail_specs_follow_product_bbox() -> None:

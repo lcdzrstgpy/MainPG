@@ -190,6 +190,76 @@ def test_skip_duplicates_marks_only_drafts_in_created_task(tmp_path: Path, monke
     assert service.get_draft(pending["id"])["status"] == "processing"
 
 
+@pytest.mark.parametrize("scope,count,allowed", [
+    (["marketing_images"], 49, True),
+    (["marketing_images"], 50, True),
+    (["marketing_images"], 51, False),
+    (["title"], 51, True),
+])
+def test_marketing_batch_request_limit(scope, count, allowed) -> None:
+    from wh_local.modules.product_processing.api.schemas import DraftProcessRequest
+
+    payload = {"draft_ids": list(range(1, count + 1)), "processing_scope": scope}
+    if allowed:
+        assert len(DraftProcessRequest(**payload).draft_ids) == count
+    else:
+        with pytest.raises(ValueError, match="精选处理每次最多 50 个商品"):
+            DraftProcessRequest(**payload)
+
+
+def test_marketing_batch_request_counts_unique_effective_products() -> None:
+    from wh_local.modules.product_processing.api.schemas import DraftProcessRequest
+
+    for payload in [
+        {"draft_ids": list(range(1, 51)) * 2, "marketing_images": True},
+        {"draft_ids": list(range(1, 52)), "max_products": 50, "processing_scope": ["marketing_images"]},
+    ]:
+        assert DraftProcessRequest(**payload).marketing_images is True
+    with pytest.raises(ValueError, match="精选处理每次最多 50 个商品"):
+        DraftProcessRequest(draft_ids=list(range(1, 52)), marketing_images=True)
+
+
+@pytest.mark.parametrize("options", [
+    {"processing_scope": ["marketing_images"]},
+    {"marketing_images": True},
+])
+def test_marketing_oversized_batch_rejected_before_side_effects(tmp_path: Path, monkeypatch, options) -> None:
+    service = _service(tmp_path)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("oversized marketing request must not load drafts, reconcile, create or launch a task")
+
+    monkeypatch.setattr(service.repository, "get_drafts", unexpected)
+    monkeypatch.setattr(service.repository, "create_task", unexpected)
+    monkeypatch.setattr(service, "reconcile_open_batches", unexpected)
+    monkeypatch.setattr(service, "_launch_background_execute", unexpected)
+    with pytest.raises(ValueError, match="精选处理每次最多 50 个商品"):
+        service.process_drafts({
+            **options,
+            "draft_ids": list(range(1, 52)),
+            "_billing": {"account_id": "test-account", "remote_token": "test-token"},
+        })
+
+
+@pytest.mark.parametrize("count,scope,max_products", [
+    (49, ["marketing_images"], 0),
+    (50, ["marketing_images"], 0),
+    (51, ["title"], 0),
+    (51, ["marketing_images"], 50),
+])
+def test_marketing_batch_service_boundary(tmp_path: Path, monkeypatch, count, scope, max_products) -> None:
+    service = _service(tmp_path)
+    drafts = [_draft(service, f"batch-limit-{index}") for index in range(count)]
+    monkeypatch.setattr(service, "_launch_background_execute", lambda *_args: True)
+    response = service.process_drafts({
+        "draft_ids": [draft["id"] for draft in drafts],
+        "processing_scope": scope,
+        "max_products": max_products,
+        "async_mode": True,
+    })
+    assert response["total_count"] == (max_products or count)
+
+
 def test_single_idempotency_is_checked_before_creating_draft(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
     monkeypatch.setattr(service, "_launch_background_execute", lambda *_args: True)
@@ -706,7 +776,13 @@ def test_light_task_outputs_skip_large_result_payload(tmp_path: Path) -> None:
                 "item_id": task["items"][0]["id"],
                 "status": "completed",
                 "reason": "",
-                "result": {"optimized_title": "ok", "description": "x" * 20000},
+                "result": {
+                    "optimized_title": "ok", "description": "x" * 20000,
+                    "media_integrity": {
+                        "marketing": {"warnings": ["材质微距已降级为真实材质近景"]},
+                        "unrelated_large_payload": "z" * 20000,
+                    },
+                },
             },
             {
                 "item_id": task["items"][1]["id"],
@@ -730,6 +806,9 @@ def test_light_task_outputs_skip_large_result_payload(tmp_path: Path) -> None:
     full = service.task_outputs(task["id"], workspace_id="local")
     light = service.task_outputs(task["id"], light=True, workspace_id="local")
 
+    assert light["items"][0]["result"] == {
+        "media_integrity": {"marketing": {"warnings": ["材质微距已降级为真实材质近景"]}},
+    }
     assert full["items"][1]["result"]["description"] == "y" * 20000
     assert "description" not in light["items"][1]["result"]
     assert light["items"][1]["result"] == {

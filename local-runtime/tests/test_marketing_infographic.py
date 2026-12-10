@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from io import BytesIO
 
+import pytest
 from PIL import Image, ImageDraw
 
 from wh_local.modules.product_processing.domain.detail_specs import DetailSpec
@@ -55,12 +57,13 @@ def test_infographic_hero_html_has_benefits_icons_and_cards() -> None:
         details=_details(4),
         category_id="hand_tools",
     )
-    assert html.count('class="case"') == 4
+    assert html.count('class="case"') == 3
     assert html.count('class="benefit"') == 3
-    assert "<svg" in html and "Product Highlights" in html
+    assert html.count('class="case-badge"><svg') == 3
+    assert '<div class="ribbon"><b>Product Highlights</b></div>' in html
+    assert 'class="sub"' in html and _copy().subline in html
+    assert '<br><span>Steel Pliers</span>' in html
     assert "<script" not in html.lower()
-    # 标题最后一行用强调色
-    assert "<span>" in html
 
 
 def test_layout_never_fabricates_bullets_or_drops_numbers() -> None:
@@ -103,33 +106,34 @@ def test_layout_never_fabricates_bullets_or_drops_numbers() -> None:
     assert "data-max-height" in hero_html
 
 
-def test_infographic_cards_never_fabricate_from_hero() -> None:
-    """细节卡只用真实近景：不足 4 张不从 hero 裁背景凑数（「一坨」的来源）。"""
-    from wh_local.modules.product_processing.domain.infographic_composer import _cards
-
-    details = [(b"img1", "Wire Cutter"), (b"img2", "Comfort Grip")]
-    cards = _cards(
-        details,
-        b"hero-bytes",
-        MarketingCopy(headline="X", bullets=["A", "B", "C", "D"]),
-    )
-    assert len(cards) == 2
-    assert [label for _content, label, _caption in cards] == [
-        "Wire Cutter",
-        "Comfort Grip",
-    ]
-
-    # 2 张细节 → 单行 2 列卡带；0 张 → 不画卡区
-    two = build_infographic_html(
-        "infographic_hero",
-        hero=_photo(),
-        copy=_copy(),
-        details=_details(2),
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_infographic_hero_renders_only_available_real_cards(count) -> None:
+    details = _details(count)
+    html = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=MarketingCopy(headline="Tool"), details=details,
         category_id="hand_tools",
     )
-    assert 'class="cases is-band"' in two
-    assert "repeat(2,1fr)" in two
-    assert two.count('class="case"') == 2
+    assert html.count('class="case"') == count
+    assert f"grid-template-columns:repeat({count},1fr);grid-template-rows:minmax(0,1fr)" in html
+    if count == 1:
+        assert 'class="cases is-band is-single"' in html
+        assert ".cases.is-single{left:33%;right:33%}" in html
+    else:
+        assert 'class="cases is-band"' in html
+    for _content, label in details:
+        assert f'>{label}</b></div></div>' in html
+
+
+def test_infographic_cards_never_fabricate_from_hero() -> None:
+    """无图或无标签的条目跳过，卡片使用随后可用的真实近景。"""
+    from wh_local.modules.product_processing.domain.infographic_composer import _cards
+
+    details = [
+        (b"", "Missing Image"), (b"img1", "Wire Cutter"), (b"blank", " "),
+        (b"img2", " Comfort Grip  "),
+    ]
+    cards = _cards(details, b"hero-bytes", MarketingCopy(headline="X"))
+    assert cards == [(b"img1", "Wire Cutter", ""), (b"img2", "Comfort Grip", "")]
 
     none = build_infographic_html(
         "infographic_hero",
@@ -171,6 +175,7 @@ def test_infographic_theme_follows_category_brightness() -> None:
         style_template="dark",
     )
     assert "#08090b" in dark
+    assert "background:rgba(0,0,0,.88);color:#fff" in dark
 
 
 def test_infographic_style_template_overrides_category() -> None:
@@ -196,30 +201,71 @@ def test_infographic_style_template_overrides_category() -> None:
     assert "#08090b" in bag_dark
 
 
-def test_hero_cards_stay_left_or_fall_back_to_bottom_band(monkeypatch) -> None:
-    """卡片只放左下；商品碰到左下卡片区就改底部卡带，绝不把卡片放右侧。"""
+def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() -> None:
+    html = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=_copy(), details=_details(4),
+        category_id="hand_tools",
+    )
+    assert 'class="hero-pane"><img' in html
+    assert ".hero-pane{position:absolute;left:45%;right:3%;top:3%;bottom:29%;" in html
+    assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
+    assert ".cases{position:absolute;left:4%;right:4%;bottom:3%;height:24%;" in html
+    assert "height:100%;object-fit:cover" in html
+    assert "border:2px solid var(--acc)" in html
+    assert "background:rgba(255,255,255,.95);color:#1f2328" in html
+    assert '>Handle</b></div></div>' not in html
 
-    from wh_local.modules.product_processing.domain import dimension_source_reuse
 
-    for bbox, expected in (
-        ((0.55, 0.20, 0.92, 0.90), "is-left"),
-        ((0.08, 0.20, 0.45, 0.90), "is-band"),
-        ((0.03, 0.18, 0.97, 0.92), "is-band"),
-    ):
-        monkeypatch.setattr(
-            dimension_source_reuse,
-            "subject_bbox_ratios",
-            lambda _hero, _bbox=bbox: _bbox,
-        )
-        html = build_infographic_html(
-            "infographic_hero",
-            hero=_photo(),
-            copy=_copy(),
-            details=_details(4),
-            category_id="hand_tools",
-        )
-        assert f'class="cases {expected}"' in html
-        assert 'class="cases is-right"' not in html
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("seed, layout, cases", [
+    (0, "bottom", "is-band"),
+    (1, "left-bottom", "is-mosaic"),
+    (2, "right-bottom", "is-stack"),
+])
+def test_infographic_seed_selects_arrangement_and_preserves_images(count, seed, layout, cases) -> None:
+    hero = _photo(0, 1)
+    details = _details(count)
+    options = dict(hero=hero, copy=_copy(), details=details, category_id="hand_tools")
+    html = build_infographic_html("infographic_hero", variant_seed=seed, **options)
+
+    assert html == build_infographic_html("infographic_hero", variant_seed=seed + 6, **options)
+    assert f'class="stage layout-{layout}"' in html
+    extra = " has-three" if layout == "left-bottom" and count == 3 else ""
+    assert f'class="cases {cases}{extra}"' in html
+    assert html.count('class="case"') == count
+
+    hero_url = b64encode(hero).decode()
+    assert f'class="hero-pane"><img src="data:image/jpeg;base64,{hero_url}"' in html
+    assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
+    assert "padding:1.4%;overflow:hidden" in html
+    previous = html.index(f'class="cases {cases}{extra}"')
+    for content, label in details:
+        detail_url = b64encode(content).decode()
+        image = html.index(f'class="case"><img src="data:image/jpeg;base64,{detail_url}"', previous)
+        previous = html.index(f'>{label}</b></div></div>', image)
+
+    if layout == "left-bottom":
+        assert ".cases.is-mosaic{right:56%;grid-template-columns:repeat(2,minmax(0,1fr))}" in html
+        assert ".is-mosaic.has-three .case:first-child{grid-row:span 2}" in html
+    if layout == "right-bottom":
+        assert ".layout-right-bottom .hero-pane{left:3%;right:45%}" in html
+        assert ".cases.is-stack{left:56%;grid-template-columns:minmax(0,1fr);" in html
+        assert f"grid-template-rows:repeat({count},minmax(0,1fr))" in html
+
+
+@pytest.mark.parametrize("count", [0, 1])
+@pytest.mark.parametrize("seed", [1, 2])
+def test_infographic_uses_bottom_when_side_layout_has_too_few_cards(count, seed) -> None:
+    html = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=seed,
+        details=[*_details(count), (b"", "Missing image"), (_photo(), " ")],
+    )
+    assert 'class="stage layout-bottom"' in html
+    assert html.count('class="case"') == count
+    if count:
+        assert 'class="cases is-band is-single"' in html
+    else:
+        assert 'class="cases' not in html
 
 
 def test_scene_document_renders_full_bleed_photo_and_caption() -> None:
@@ -239,19 +285,24 @@ def test_scene_document_renders_full_bleed_photo_and_caption() -> None:
     assert 'class="bg"' in html and "object-fit:cover" in html
     assert 'class="cap"' in html
     assert "Great For Home" in html  # 短词来自真实文案
+    assert "Perfect For Office" not in html
     assert 'class="drow' not in html  # 不再是细节清单
     assert "<circle" not in html  # 不再画引线
     assert "PRODUCT" not in html  # 不再是产品细节标题版式
 
 
 def test_render_blocks_exposes_part_centres_for_callouts() -> None:
-    spec = DetailSpec(feature_id="jaws", part="Jaws", crop=(0.30, 0.10, 0.50, 0.30))
+    spec = DetailSpec(
+        feature_id="jaws", part="Jaws", crop=(0.30, 0.10, 0.50, 0.30),
+        marker=(0.40, 0.20),
+    )
     blocks = render_blocks(
         plan=plan_for("feature_cards"),
         copy=_copy(),
         refs=["https://img.example/a.jpg"],
         render=lambda *_args, **_kwargs: _photo(),
         specs_factory=lambda _hero: [spec],
+        detail_render=lambda _crop, _label: _photo(),
     )
     parts = blocks.get("callout_parts") or []
     assert len(parts) == 1
@@ -288,8 +339,10 @@ def test_infographic_hero_content_modules_rotate_by_seed() -> None:
     )
     specs = build_infographic_html("infographic_hero", variant_seed=0, **common)
     uses = build_infographic_html("infographic_hero", variant_seed=1, **common)
-    assert 'class="mod mod-specs"' in specs and "Stainless Steel" in specs
-    assert 'class="mod mod-use"' in uses and "Great For Home" in uses
+    assert 'class="mod mod-specs"' in specs
+    assert 'class="mod-chip">Stainless Steel</span>' in specs
+    assert 'class="mod mod-use"' in uses
+    assert 'class="mod-chip">Great For Home</span>' in uses
     assert specs != uses
     for html in (specs, uses):
         assert "Everything included" not in html
@@ -306,7 +359,8 @@ def test_scene_caption_derived_from_real_copy_only() -> None:
         category_id="home_kitchen",
     )
     assert 'class="cap"' in with_uses
-    assert "Great For Home" in with_uses and "Perfect For Office" in with_uses
+    assert "Great For Home" in with_uses
+    assert "Perfect For Office" not in with_uses
 
     plain = MarketingCopy(
         headline="Industrial Pliers", subline="Cuts steel wire", bullets=["Sharp Jaw"]
@@ -369,17 +423,290 @@ def test_scene_document_is_distinct_from_hero_document() -> None:
 def test_compose_routes_infographic_templates(monkeypatch) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 
-    monkeypatch.setattr(
-        infographic_composer, "render_infographic", lambda *_args, **_kwargs: b"jpeg"
-    )
+    rendered = []
+
+    def render(kind, *, scale=2.0, **options):
+        rendered.append(build_infographic_html(kind, **options))
+        return b"jpeg"
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", render)
     for template in ("infographic_hero", "infographic_details"):
         out = compose(
             plan=plan_for(template),
             copy=_copy(),
-            blocks={"hero": _photo(), "details": [], "category_id": "hand_tools"},
+            blocks={
+                "hero": _photo(), "details": _details(3),
+                "detail_source": "generated", "category_id": "hand_tools", "variant_seed": 2,
+            },
             skeleton="S1",
         )
         assert out == b"jpeg"
+    assert 'class="stage layout-right-bottom"' in rendered[0]
+    assert 'class="bg"' in rendered[1]
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_material_macro_preview_renders_only_evidence_labels(monkeypatch, count) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    def unexpected_render(*_args, **_kwargs):
+        pytest.fail("材质预览必须直接合成现有裁片")
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", unexpected_render)
+    drawn_labels = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def text(draw, xy, value, *args, **kwargs):
+        drawn_labels.append(value)
+        return original_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    plan = plan_for("material_macro")
+    copy = _copy()
+    evidence = _details(count)
+    blocks = render_blocks(
+        plan=plan, copy=copy, refs=[], hero_override=_photo(),
+        render=unexpected_render, material_cards=evidence,
+        detail_images=[(_photo(), "Unverified Part")],
+    )
+    notes = []
+    output = compose(plan=plan, copy=copy, blocks=blocks, engine_notes=notes)
+
+    assert blocks["detail_source"] == "material-source"
+    assert notes == ["material_macro:source-contain"]
+    assert output and output.startswith(b"\xff\xd8")
+    assert drawn_labels == [label for _, label in evidence]
+
+
+@pytest.mark.parametrize("count", [0, 4])
+def test_strict_infographic_rejects_empty_or_excess_details(monkeypatch, count) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **_k: pytest.fail("缺块信息图不得进入渲染"),
+    )
+    notes = []
+    assert not compose(
+        plan=plan_for("infographic_hero"), copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(count), "detail_source": "generated"},
+        engine_notes=notes,
+    )
+    assert "incomplete-generated-details" in notes[-1]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_strict_infographic_accepts_available_real_details(monkeypatch, count) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    rendered = []
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **kwargs: rendered.append(kwargs["details"]) or b"infographic",
+    )
+    output = compose(
+        plan=plan_for("infographic_hero"), copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(count), "detail_source": "generated"},
+    )
+    assert output == b"infographic"
+    assert rendered == [_details(count)]
+
+
+@pytest.mark.parametrize("source", ["", "source", "crop", "generated+fallback", "generated-missing"])
+def test_strict_infographic_rejects_non_generated_sources(monkeypatch, source) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **_k: pytest.fail("非生成细节不得进入渲染"),
+    )
+    assert not compose(
+        plan=plan_for("infographic_hero"), copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(3), "detail_source": source},
+    )
+
+
+@pytest.mark.parametrize("invalid", [(b"", "Grip"), (b"image", " ")])
+def test_strict_infographic_rejects_empty_detail_content_or_label(monkeypatch, invalid) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **_k: pytest.fail("空细节不得进入渲染"),
+    )
+    assert not compose(
+        plan=plan_for("infographic_hero"), copy=_copy(),
+        blocks={"hero": _photo(), "details": [*_details(2), invalid], "detail_source": "generated"},
+    )
+
+
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+def test_strict_infographic_render_failure_never_drops_details(monkeypatch, failure) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer, marketing_pipeline
+
+    def render(*_args, **_kwargs):
+        if failure == "exception":
+            raise RuntimeError("browser missing")
+        return b""
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", render)
+    monkeypatch.setattr(
+        marketing_pipeline, "compose_marketing_image",
+        lambda *_a, **_k: pytest.fail("不得用普通海报替代完整信息图"),
+    )
+    monkeypatch.setattr(
+        marketing_pipeline, "compose_callout_ring",
+        lambda *_a, **_k: pytest.fail("不得用标注图替代完整信息图"),
+    )
+    notes = []
+    assert not compose(
+        plan=plan_for("infographic_hero"), copy=_copy(),
+        blocks={"hero": _photo(), "details": _details(3), "detail_source": "generated"},
+        callout_parts=_parts(3), engine_notes=notes,
+    )
+    assert notes == ["infographic_hero:skipped:layout-render-failed"]
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_strict_infographic_build_to_compose_keeps_real_details(monkeypatch, count) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer, marketing_pipeline
+
+    photo = _photo()
+    monkeypatch.setattr(
+        marketing_pipeline, "fallback_detail_specs",
+        lambda *_a, **_k: pytest.fail("严格路径不得切段凑数"),
+    )
+    specs = [
+        DetailSpec(feature_id=f"part-{i}", part=f"Part {i}", crop=(0.3, 0.1 + i * 0.2, 0.7, 0.3 + i * 0.2))
+        for i in range(count)
+    ]
+    generated = []
+
+    def detail(_crop, label):
+        generated.append(label)
+        return photo + label.encode()
+
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_a, **_k: pytest.fail("已有主图不得重复生成"),
+        hero_override=photo, specs_factory=lambda _hero: specs,
+        detail_render=detail, detail_images=_details(1),
+    )
+    assert blocks["strict_details"] is True
+    assert blocks["details"] == [(photo + spec.part.encode(), spec.part) for spec in specs]
+    assert len(generated) == count
+    seen = []
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **kwargs: seen.append(kwargs["details"]) or b"full-infographic",
+    )
+    output = compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks)
+    assert bool(output) is (count > 0)
+    assert seen == ([blocks["details"]] if count > 0 else [])
+
+
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+def test_strict_infographic_partial_generation_keeps_successful_cards(monkeypatch, failure) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    photo = _photo()
+    specs = [
+        DetailSpec(feature_id=label, part=label, crop=(0.3, 0.1, 0.7, 0.4))
+        for label in ("Jaw", "Pivot", "Grip")
+    ]
+
+    def detail(_crop, label):
+        if label == "Pivot":
+            if failure == "exception":
+                raise RuntimeError("generation failed")
+            return b""
+        return photo + label.encode()
+
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_a, **_k: photo, specs_factory=lambda _hero: specs,
+        detail_render=detail, detail_mode="generate",
+    )
+    assert blocks["strict_details"] is True
+    assert blocks["detail_source"] == "generated"
+    assert len(blocks["details"]) == 2
+    rendered = []
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **kwargs: rendered.append(kwargs["details"]) or b"infographic",
+    )
+    assert compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks) == b"infographic"
+    assert rendered == [[(photo + b"Jaw", "Jaw"), (photo + b"Grip", "Grip")]]
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, count) -> None:
+    """保留真实 build/compose，只隔离模型和持久化，验证服务入口保留实际卡数。"""
+    import socket
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import infographic_composer, marketing_pipeline
+
+    photo = _photo()
+    parts = [
+        {"label": f"Part {i}", "x": 500, "y": 200 + 200 * i}
+        for i in range(count)
+    ]
+
+    def no_network(*_args, **_kwargs):
+        pytest.fail("集成测试不得联网或付费调用模型")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: object())
+    monkeypatch.setattr(marketing_pipeline, "render_hero_block", lambda *_a, **_k: photo)
+    monkeypatch.setattr(service_module, "_marketing_lift_hero", lambda content: content)
+    rendered = []
+    monkeypatch.setattr(
+        infographic_composer, "render_infographic",
+        lambda *_a, **kwargs: rendered.append(kwargs["details"]) or photo,
+    )
+    persisted = []
+    service = object.__new__(service_module.ProductProcessingService)
+    service.repository = SimpleNamespace(get_draft=lambda *_a, **_k: {"id": 2, "title": "Pliers", "raw_payload": {}})
+    service.assets = SimpleNamespace(save_generated_image=lambda *a, **k: persisted.append(a) or "preview://m")
+    service._display_url = str
+    service._media_processor = lambda: object()
+    service._marketing_reference_values = lambda *_a, **_k: ["reference"]
+    service._marketing_pick_references = lambda values, **_k: values
+    service._marketing_reference_bytes = lambda _value: photo
+    service._marketing_reference_data_url = lambda _value: "data:image/jpeg;base64,AA"
+    service._marketing_category_id = lambda **_k: "general"
+    service._marketing_judge_reference_urls = lambda _refs: []
+    service._ensure_marketing_layout_plan = lambda *_a, **_k: {}
+    service._marketing_copy = lambda *_a, **_k: _copy()
+    service._marketing_detail_images = lambda *_a, **_k: []
+    service._marketing_detail_parts = lambda *_a, **_k: parts
+    service._marketing_style_detail = lambda _crop, label, **_k: photo + label.encode()
+    service._marketing_render = no_network
+
+    if count > 0:
+        assert service.generate_marketing_image_api(2, "infographic_hero")["template"] == "infographic_hero"
+        assert len(rendered) == len(persisted) == 1
+        assert rendered[0] == [(photo + part["label"].encode(), part["label"]) for part in parts]
+    else:
+        with pytest.raises(service_module.ProductProcessingValidationError):
+            service.generate_marketing_image_api(2, "infographic_hero")
+        assert rendered == persisted == []
+
+
+def test_legacy_infographic_build_marks_compatibility_explicitly(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_a, **_k: _photo(), detail_images=_details(1),
+    )
+    assert blocks["strict_details"] is False
+    assert blocks["detail_source"] == "source"
+    monkeypatch.setattr(infographic_composer, "render_infographic", lambda *_a, **_k: b"legacy")
+    assert compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks) == b"legacy"
 
 
 def test_compose_infographic_falls_back_to_pil_when_browser_unavailable(monkeypatch) -> None:
@@ -391,7 +718,7 @@ def test_compose_infographic_falls_back_to_pil_when_browser_unavailable(monkeypa
 
     monkeypatch.setattr(infographic_composer, "render_infographic", _boom)
 
-    # 有坐标：降级成引线标注版
+    # 场景版 fallback 保持真实照片主体与克制文案，不拼细节卡。
     notes: list[str] = []
     out = compose(
         plan=plan_for("infographic_details"),

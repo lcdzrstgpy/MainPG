@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -23,6 +24,7 @@ from .premium_composer import (
     compose_feature_cards,
     compose_feature_strip,
     compose_marketing_image,
+    compose_material_macro,
     compose_set_cards,
     compose_set_flow,
     compose_set_value,
@@ -88,6 +90,8 @@ PLANS: dict[str, BlockPlan] = {
     # 细节卡 3 张（2026-12-04 用户口径：细节图只生成 3 次，卡片区按实际张数自适应）。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=3, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=0, label="使用场景图"),
+    # 可选材质证据版式：只接收服务层提供的真实高清非方形裁切，不走普通细节兜底。
+    "material_macro": BlockPlan("material_macro", hero=True, details=3, label="材质微距 / 工艺特写", candidates=1),
     # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
     # 会降级成对应的单件孪生版式。
@@ -183,6 +187,9 @@ def render_blocks(
     pose: str = "",
     hero_override: bytes | None = None,
     detail_images: list[tuple[bytes, str]] | None = None,
+    verified_detail_images: bool = False,
+    material_cards: list[tuple[bytes, str]] | None = None,
+    detail_render: Callable[[bytes, str], bytes] | None = None,
     style_template: str = "auto",
     skip_hero: bool = False,
     ai_notes: list[str] | None = None,
@@ -199,6 +206,8 @@ def render_blocks(
     否则排版层只能把字缩小。为空时保持旧构图。
 
     ``specs_factory(hero_bytes)`` 可选：拿到主图后返回结构化的细节描述（含裁剪框）。
+    ``detail_render`` 用真实裁片生成 AI 细节；信息图由此进入严格完整性检查，
+    不接受外部素材覆盖，也不按包围盒切段补齐。
 
     ``detail_mode``：
     - ``crop``（默认）：细节块**直接裁切主图**，不再交给模型重画——像素级保真，
@@ -214,6 +223,17 @@ def render_blocks(
         # 内容模块种子（商品标题 crc32）：同一商品稳定、不同商品不同。
         "variant_seed": int(category_seed or 0),
     }
+    if plan.template == "infographic_hero":
+        # 只有显式旧调用可兼容裁切素材；服务层 AI 细节链路只接受真实生成卡片。
+        blocks["strict_details"] = callable(detail_render)
+    if plan.template == "material_macro":
+        # 材质版式只接受已过证据门槛的真实裁切；空列表必须保持为空。
+        blocks["details"] = [
+            (content, str(label or "").strip())
+            for content, label in list(material_cards or [])[: plan.details]
+            if content and str(label or "").strip()
+        ]
+        blocks["detail_source"] = "material-source" if blocks["details"] else "material-missing"
     blocks["hero"] = render_hero_block(
         plan,
         copy=copy,
@@ -231,11 +251,28 @@ def render_blocks(
         skip_hero=skip_hero,
         ai_notes=ai_notes,
     )
+    if plan.template == "material_macro":
+        # 材质证据与普通细节链路隔离：无证据保持空，不识别 hero 部位/不切段兜底。
+        return blocks
     if plan.details:
+        confirmed_details: list[tuple[bytes, str]] = []
+        if blocks.get("strict_details") and verified_detail_images and detail_images:
+            for content, label in detail_images:
+                key = " ".join(str(label or "").lower().split())
+                if content and key and not any(
+                    content == saved or key == " ".join(name.lower().split())
+                    for saved, name in confirmed_details
+                ):
+                    confirmed_details.append((content, label))
+            blocks["details"] = confirmed_details[:plan.details]
+            if confirmed_details:
+                blocks["detail_source"] = "generated"
+                if len(confirmed_details) >= plan.details:
+                    return blocks
         if detail_images:
             # 只对套装件卡使用外部细节素材。单件 feature_cards 必须从最终 hero
             # 识别部位、精确裁切并共用坐标画引线，避免外部挑图与引线错配。
-            if plan.template != "feature_cards":
+            if plan.template != "feature_cards" and not blocks.get("strict_details"):
                 blocks["details"] = [
                     (content, label)
                     for content, label in list(detail_images)[: plan.details]
@@ -250,6 +287,9 @@ def render_blocks(
                 specs = list(specs_factory(blocks["hero"]) or [])
             except Exception:  # noqa: BLE001 - 结构化失败不能阻断出图
                 specs = []
+        if plan.template == "feature_cards" or callable(detail_render):
+            # AI 特写必须有对应局部；标注另须具备真实点位，不能靠切段猜坐标。
+            specs = [spec for spec in specs if spec.crop and (spec.marker or plan.template != "feature_cards")]
         # 按部位在画面中的高度从上到下排序：细节清单、编号和右侧引线槽位
         # 全部用同一顺序，图上不会出现「1、5、2…」这种乱序编号。
         specs.sort(
@@ -267,25 +307,25 @@ def render_blocks(
             for item in (getattr(copy, "bullets", None) or [])
             if str(item or "").strip()
         ]
+        if not from_specs and plan.template == "feature_cards":
+            blocks["detail_source"] = "missing-callout-coords"
+            if ai_notes is not None:
+                ai_notes.append("marketing:callout:skipped:no-precise-coords")
+            return blocks
+        if not from_specs and callable(detail_render):
+            if not confirmed_details:
+                blocks["detail_source"] = "missing-detail-coords"
+            return blocks
         if not from_specs and callable(specs_factory):
-            # 细节布局都可以从商品包围盒切段兜底。feature_cards（细节标注）以前
-            # 在这里直接放弃，视觉识别不到点位时整张版式退化成无标注海报；用户
-            # 口径是「图上必须有编号标注」，所以同样用中性 Detail N 兜底，不猜部位名。
-            fallback_labels = [] if plan.template == "feature_cards" else labels
+            # 普通非标注版式保留原有包围盒切段；严格 AI 特写已在上方关闭。
             specs = fallback_detail_specs(
-                fallback_labels,
+                labels,
                 limit=plan.details,
                 bbox=_product_bbox_ratios(blocks["hero"]),
             )
             parts = list(specs)
             from_specs = bool(specs)
             fallback_used = from_specs
-            if (
-                from_specs
-                and plan.template == "feature_cards"
-                and ai_notes is not None
-            ):
-                ai_notes.append(f"marketing:callout:fallback-bbox:{len(specs)}")
         if not from_specs:
             # 调用方没提供部位识别能力：仍然只生 hero，不按营销短词自由重画
             # （那种特写经常是歪的/不对位的，拼进去反而毁图）。
@@ -297,16 +337,28 @@ def render_blocks(
         # 实测稀释了「照着这张真实裁切画」的主约束。材质信息只由品类包在 hero
         # 提示词里体现一次。
         material_text = ""
-        overflow_specs = fallback_detail_specs(
+        overflow_specs = [] if callable(detail_render) else fallback_detail_specs(
             labels, limit=plan.details, bbox=_product_bbox_ratios(blocks["hero"])
         )
 
         def _one_detail(pair: tuple[int, DetailSpec]) -> tuple[int, bytes, str, bool] | None:
             index, spec = pair
             cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
+            if callable(detail_render):
+                if not cropped:
+                    return None
+                try:
+                    content = detail_render(cropped, spec.display_label)
+                except Exception:  # noqa: BLE001 - 单张特写失败只减卡
+                    return None
+                if not content:
+                    return None
+                return index, content, spec.display_label, False
             if mode == "crop" and cropped:
                 if detail_crop_usable(cropped):
                     return index, lift_detail_exposure(cropped), spec.display_label, True
+                if plan.template == "feature_cards":
+                    return None
                 alt = overflow_specs[index].crop if index < len(overflow_specs) else None
                 alt_bytes = crop_reference_bytes(blocks["hero"], alt) if alt else b""
                 if alt_bytes and detail_crop_usable(alt_bytes):
@@ -324,7 +376,10 @@ def render_blocks(
                 return None
             return index, lift_detail_exposure(content), spec.display_label, False
 
-        target_specs = list(enumerate(specs[: plan.details]))
+        if confirmed_details:
+            existing_labels = {" ".join(label.lower().split()) for _, label in confirmed_details}
+            specs = [spec for spec in specs if " ".join(spec.display_label.lower().split()) not in existing_labels]
+        target_specs = list(enumerate(specs[: plan.details - len(confirmed_details)]))
         detail_results: list[tuple[int, bytes, str, bool]] = []
         if target_specs:
             # 细节块并行（2–3 路）：每个块是独立的一次生图，顺序在收集后按 index 还原。
@@ -334,11 +389,14 @@ def render_blocks(
                 max_workers=max(1, min(3, len(target_specs))),
                 thread_name_prefix="detail-block",
             ) as pool:
-                for item in pool.map(_one_detail, target_specs):
+                # 细节线程需要继承本批次的短期生图授权。
+                futures = [pool.submit(copy_context().run, _one_detail, spec) for spec in target_specs]
+                for future in futures:
+                    item = future.result()
                     if item:
                         detail_results.append(item)
         detail_results.sort(key=lambda item: item[0])
-        if mode == "generate" and not detail_results:
+        if mode == "generate" and not detail_results and not callable(detail_render):
             # 生成全失败才回退真实裁切：卡片宁可糊一点，也不能缺位。
             for index, spec in enumerate(specs[: plan.details]):
                 cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
@@ -346,7 +404,13 @@ def render_blocks(
                     detail_results.append(
                         (index, lift_detail_exposure(cropped), spec.display_label, True)
                     )
-        blocks["details"] = [(content, label) for _, content, label, _ in detail_results]
+        blocks["details"] = list(confirmed_details)
+        for _, content, label, _ in detail_results:
+            if not blocks.get("strict_details") or not any(
+                content == saved or " ".join(label.lower().split()) == " ".join(name.lower().split())
+                for saved, name in blocks["details"]
+            ):
+                blocks["details"].append((content, label))
         if plan.template == "feature_cards":
             # Map each successful detail crop to its source record; marker and tile stay aligned.
             blocks["callout_parts"] = [
@@ -366,7 +430,9 @@ def render_blocks(
                 if index < len(specs) and specs[index].crop
             ]
         cropped_count = sum(1 for _, _, _, cropped_flag in detail_results if cropped_flag)
-        if mode == "generate":
+        if callable(detail_render):
+            blocks["detail_source"] = "generated" if blocks["details"] else "generated-missing"
+        elif mode == "generate":
             blocks["detail_source"] = "generated" if detail_results and cropped_count == 0 else (
                 "generated+fallback" if detail_results else "spec"
             )
@@ -392,7 +458,7 @@ def compose(
 
     ``skeleton`` 非空时走「多结构骨架」（S1-S4，HTML 优先）；
     浏览器不可用时统一回退到 PIL 的 S1 上下分栏。
-    为空时保持旧行为（用于单独调用与老测试）。
+    ``render_blocks`` 产出的 ``headline_hero`` 走独立影棚排版。
     ``contain=True``：成图终检发现商品被裁后重排，照片整图完整缩放不裁切。
     """
     hero: bytes = blocks.get("hero") or b""
@@ -406,8 +472,38 @@ def compose(
     set_count = int(blocks.get("set_count") or 0)
     badge = f"{set_count}-PIECE SET" if set_count > 1 else ""
 
+    if plan.template == "headline_hero" and "variant_seed" in blocks:
+        if not hero:
+            return None
+        return _compose_headline_studio(
+            hero=hero, copy=copy, skeleton=skeleton, variant_seed=variant_seed,
+            contain=contain, engine_notes=engine_notes,
+        )
+    contain = contain or (
+        plan.template == "headline_hero" and str(skeleton).strip().upper() == "S4"
+    )
+
+    if plan.template == "material_macro":
+        if not hero or not details:
+            if engine_notes is not None:
+                engine_notes.append("material_macro:skipped:no-material-evidence")
+            return None
+        try:
+            rendered = compose_material_macro(
+                hero, details, copy, closeup=blocks.get("material_level") == "closeup",
+            )
+        except Exception:  # noqa: BLE001 - 材质证据不完整时跳过，不降级为普通海报
+            rendered = None
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append("material_macro:source-contain")
+            return rendered
+        if engine_notes is not None:
+            engine_notes.append("material_macro:skipped:compose-failed")
+        return None
+
     if plan.template in {"infographic_hero", "infographic_details"}:
-        # 信息图是独立的多区块版式，不参与 S1-S4 骨架与「细节缺坐标就跳过」的规则。
+        # 信息图独立于 S1-S4；严格链路至少保留一张真实 AI 细节，不补齐凑数。
         # 「使用场景图」（历史 key=infographic_details）走满幅场景 + 底部短词的
         # 独立版式（2026-12-02 从细节清单版式改版——与卖点场景同族且更弱）。
         return _compose_infographic(
@@ -420,6 +516,9 @@ def compose(
             engine_notes=engine_notes,
             style_template=style_template,
             variant_seed=variant_seed,
+            strict_details=bool(blocks.get("strict_details", True)),
+            required_details=plan.details,
+            detail_source=detail_source,
         )
 
     if plan.template == "set_scene" and hero:
@@ -554,6 +653,16 @@ def compose(
             engine_notes.append("set_flow:pil")
         return rendered
 
+    if plan.template == "feature_cards" and not details:
+        if not hero:
+            return None
+        from .premium_composer import filter_copy  # noqa: PLC0415
+
+        if engine_notes is not None:
+            engine_notes.append("feature_cards:hero-only")
+        safe = MarketingCopy(headline=filter_copy(copy.headline), subline=filter_copy(copy.subline))
+        return _compose_studio_pil(hero, safe)
+
     if plan.template == "feature_cards" and hero and details:
         # 细节标注的编号引线是版式本体：即使本次分到了 S1-S4 骨架，也优先用
         # 专用 callout 版式（骨架版不会画标注点，用户看到的就是「没有标注」）。
@@ -590,7 +699,7 @@ def compose(
             engine_notes.append(f"{plan.template}:skipped:no-part-coords")
         return None
 
-    if skeleton and plan.template != "white_main" and hero:
+    if skeleton and plan.template not in {"white_main", "material_macro"} and hero:
         # 细节卡缺位时不再整张不出：骨架会用短词/图标卡补齐内容，
         # 用户看到的是一张完整的图，而不是被砍掉的版式。
         rendered = _compose_skeleton_html(
@@ -667,6 +776,85 @@ def compose(
     return compose_marketing_image(hero, plan.template, copy)
 
 
+def _compose_headline_studio(
+    *, hero: bytes, copy: MarketingCopy, skeleton: str, variant_seed: int,
+    contain: bool, engine_notes: list[str] | None,
+) -> bytes:
+    from .layout_variants import studio_backdrop, studio_layout  # noqa: PLC0415
+    from .premium_composer import filter_copy  # noqa: PLC0415
+
+    safe = MarketingCopy(headline=filter_copy(copy.headline), subline=filter_copy(copy.subline))
+    backdrop = studio_backdrop(variant_seed)
+    layout = studio_layout(skeleton)
+    if not contain:
+        try:
+            from .html_composer import render_studio, studio_product_cutout  # noqa: PLC0415
+
+            foreground = studio_product_cutout(hero)
+            rendered = render_studio(
+                hero=foreground, headline=safe.headline, subline=safe.subline,
+                layout=layout, backdrop=backdrop,
+            ) if foreground else b""
+        except Exception:  # noqa: BLE001 - 浏览器不可用时回退本地位图排版
+            rendered = b""
+        if rendered:
+            if engine_notes is not None:
+                engine_notes.append(f"headline_hero:studio:{layout}:{backdrop}:html")
+            return rendered
+    # 裁切类 QC 重排走独立渲染路径，便于复检；照片完整缩放到信息带上方。
+    rendered = _compose_studio_pil(hero, safe)
+    if engine_notes is not None:
+        mode = "pil-contain" if contain else "pil-fallback"
+        engine_notes.append(f"headline_hero:studio:{mode}")
+    return rendered
+
+
+def _compose_studio_pil(hero: bytes, copy: MarketingCopy) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw, ImageOps
+
+    from .premium_composer import _draw_band_headline, _fit_label_to_cell  # noqa: PLC0415
+
+    side = CANVAS_SIZE
+    margin = round(side * .055)
+    photo_height = round(side * .69)
+    page = Image.new("RGB", (side, side), "#faf7f1")
+    with Image.open(BytesIO(hero)) as source:
+        source = ImageOps.exif_transpose(source).convert("RGBA")
+        photo = ImageOps.contain(source, (side, photo_height), Image.Resampling.LANCZOS)
+    # 用照片边缘像素向外延展，整栏照片没有内嵌矩形边框，也不对主体做遮罩。
+    left = (side - photo.width) // 2
+    right = left + photo.width
+    top = (photo_height - photo.height) // 2
+    bottom = top + photo.height
+    panel = Image.new("RGBA", (side, photo_height), "#faf7f1")
+    panel.paste(photo, (left, top))
+    for x, fill_x, width in ((0, 0, left), (photo.width - 1, right, side - right)):
+        if width:
+            edge = photo.crop((x, 0, x + 1, photo.height))
+            panel.paste(edge.resize((width, photo.height)), (fill_x, top))
+    for y, fill_y, height in ((top, 0, top), (bottom - 1, bottom, photo_height - bottom)):
+        if height:
+            edge = panel.crop((0, y, side, y + 1))
+            panel.paste(edge.resize((side, height)), (0, fill_y))
+    page.paste(panel, (0, 0), panel)
+    draw = ImageDraw.Draw(page)
+    bottom = _draw_band_headline(
+        draw, copy, canvas=side, top=margin + photo_height + round(side * .035),
+        base_ratio=.042, left=margin, max_width=side - margin * 2,
+    )
+    if copy.subline:
+        text, font = _fit_label_to_cell(
+            draw, copy.subline, base_size=round(side * .022),
+            max_width=side - margin * 2, min_size=round(side * .014),
+        )
+        draw.text((margin, bottom + round(side * .012)), text, font=font, fill="#534d46")
+    result = BytesIO()
+    page.save(result, format="JPEG", quality=92)
+    return result.getvalue()
+
+
 def _compose_marketing_html(
     hero: bytes, template: str, copy: MarketingCopy, category_id: str = ""
 ) -> bytes:
@@ -705,9 +893,25 @@ def _compose_infographic(
     style_template: str = "auto",
     badge: str = "",
     variant_seed: int = 0,
+    strict_details: bool = True,
+    required_details: int = 3,
+    detail_source: str = "",
 ) -> bytes:
-    """信息图（A+ 风格）渲染；浏览器不可用时降级 PIL 版式，不让整张不出。"""
+    """严格信息图保留 1 至计划上限张真实生成细节；旧调用和场景图保留原降级路径。"""
 
+    strict_hero = kind == "infographic_hero" and strict_details
+    if strict_hero and (
+        required_details <= 0
+        or not 1 <= len(details) <= required_details
+        or any(not content or not str(label or "").strip() for content, label in details)
+        or detail_source != "generated"
+    ):
+        if engine_notes is not None:
+            engine_notes.append(
+                f"{kind}:skipped:incomplete-generated-details:"
+                f"{len(details)}/{required_details}:{detail_source or 'missing'}"
+            )
+        return b""
     if not hero:
         return b""
     from .premium_composer import filter_copy  # noqa: PLC0415
@@ -738,13 +942,18 @@ def _compose_infographic(
         if engine_notes is not None:
             engine_notes.append(f"{kind}:html")
         return rendered
+    if strict_hero:
+        # 普通 PIL 海报不会保留信息图底部细节及原构图，不能冒充成功。
+        if engine_notes is not None:
+            engine_notes.append(f"{kind}:skipped:layout-render-failed")
+        return b""
     # 浏览器挂了不再整张不出：按信息量降级 PIL 版式（引线标注 > 真实细节卡 >
     # 纯标题），一张降级图远比轮播里缺一张有用。
     try:
-        if callout_parts:
-            fallback = compose_callout_ring(hero, list(callout_parts), cleaned)
-        elif details:
+        if kind == "infographic_details":
             fallback = compose_marketing_image(hero, "use_cases", cleaned)
+        elif details:
+            fallback = compose_feature_cards(hero, details[:2], cleaned)
         else:
             fallback = compose_marketing_image(hero, "headline_hero", cleaned)
     except Exception:  # noqa: BLE001
@@ -810,8 +1019,7 @@ def _compose_feature_cards_html(
             cards=details,
             callout_parts=callout_parts or [],
             headline=str(copy.headline or ""),
-            # 细节卡的画面很紧，再塞副文案就会压到照片面板上；信息交给 4 张卡本身。
-            subline="",
+            subline=str(copy.subline or ""),
             category_id=category_id,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题绝不能阻断出图

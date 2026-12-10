@@ -7,6 +7,8 @@ from typing import Any, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+MAX_MARKETING_PRODUCTS = 50
+
 SiteCode = Literal["US", "CO", "EC"]
 TargetLanguage = Literal["en", "es"]
 

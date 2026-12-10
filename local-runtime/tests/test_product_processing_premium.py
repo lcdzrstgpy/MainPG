@@ -6,11 +6,13 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+import pytest
 
 from wh_local.modules.product_processing.domain.premium_composer import (
     MarketingCopy,
     compose_feature_cards,
     compose_marketing_image,
+    compose_material_macro,
     filter_copy,
 )
 from wh_local.modules.product_processing.domain.marketing_gen import (
@@ -31,9 +33,54 @@ def _photo_bytes(side: int = 800, color=(200, 200, 200)) -> bytes:
     return buffer.getvalue()
 
 
+def test_white_frame_rejects_rectangular_background_residue() -> None:
+    from wh_local.modules.product_processing.service import _white_frame_ok
+
+    image = Image.new("RGB", (1024, 1024), "white")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((150, 130, 870, 875), fill=(237, 229, 212))
+
+    def jpeg():
+        stream = BytesIO()
+        image.save(stream, format="JPEG", quality=92)
+        return stream.getvalue()
+
+    assert _white_frame_ok(jpeg())
+    draw.rectangle((770, 145, 900, 460), fill=(236, 228, 216))
+    assert not _white_frame_ok(jpeg())
+
+
 def test_filter_copy_removes_banned_words() -> None:
     assert filter_copy("The Best No.1 perfect cutter") == "The cutter"
     assert "guaranteed" not in filter_copy("100% guaranteed sharp").lower()
+
+
+def test_compose_material_macro_uses_large_real_closeup_and_at_most_two_secondary_views() -> None:
+    def texture(color):
+        image = Image.new("RGB", (640, 400), color)
+        draw = ImageDraw.Draw(image)
+        for x in range(10, 640, 16):
+            draw.line((x, 0, x + 80, 400), fill=(220, 220, 220), width=2)
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    output = compose_material_macro(
+        _photo_bytes(800),
+        [(texture((30, 30, 30)), "Woven fabric"), (texture((90, 30, 30)), "Seam"),
+         (texture((30, 90, 30)), "Stitch")],
+        MarketingCopy(headline="Material Details", subline="", bullets=[]),
+        canvas_size=800,
+    )
+    with Image.open(BytesIO(output)) as result:
+        assert result.size == (800, 800)
+        # 主证据横跨上部，两个辅助证据各占下部一侧。
+        for (x, y), expected in (
+            ((100, 250), (30, 30, 30)), ((700, 250), (30, 30, 30)),
+            ((200, 650), (90, 30, 30)), ((600, 650), (30, 90, 30)),
+        ):
+            pixels = result.crop((x - 12, y - 3, x + 12, y + 3)).getdata()
+            assert any(all(abs(a - b) <= 8 for a, b in zip(pixel, expected, strict=True)) for pixel in pixels)
 
 
 def test_parse_copy_response_tolerates_markdown_fence() -> None:
@@ -114,7 +161,8 @@ def test_prompt_is_short_and_reference_driven() -> None:
     prompt = build_prompt("headline_hero")
     assert len(prompt) < 2800
     assert "reference images" in prompt
-    assert "empty seamless backdrop" in prompt
+    assert "seamless clean backdrop" in prompt
+    assert "large and dominant" in prompt
     assert "HARD RULES" not in prompt
     # 末尾保留产品类别约束；画面终检的硬规则已由 MEDIA_RULES / frame-fit 覆盖。
     assert prompt.rstrip().endswith("Photorealistic.")
@@ -144,11 +192,8 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
     for template in ("headline_hero", "infographic_details", "feature_cards"):
         prompt = build_prompt(template)
         assert "A person may wear or use the product" in prompt, template
-        assert "never show a visible face" in prompt, template
-        assert "cover it with a mask" in prompt, template
-        # 人物图保持不露脸；身份由人物使用图专用提示词进一步锁定。
-        assert "visible face" in prompt, template
-        assert "American adult" not in prompt, template
+        assert "Cast a White or Black adult for the US market" in prompt, template
+        assert "Keep the face out of view or cover it with a mask" in prompt, template
         assert "No people, no models" not in prompt, template
     # 白底主图与套装仍禁人物
     assert "No people, no models" in build_prompt("white_main")
@@ -158,8 +203,9 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
         ["data:image/jpeg;base64,AA"], "data:image/jpeg;base64,BB", "S1", people_ok=True
     )
     people_qc = messages[1]["content"][-1]["text"]
-    assert "visible face or a full body is a failure" in people_qc
-    assert "fully covered by a mask" in people_qc  # 遮住脸的正面图放行
+    assert "never use an East Asian-looking face" in people_qc
+    assert "do not infer citizenship or nationality" in people_qc
+    assert "does not require visible hands or arms" in people_qc
     strict_qc = verify_composed_messages(
         ["data:image/jpeg;base64,AA"], "data:image/jpeg;base64,BB", "S1"
     )[1]["content"][-1]["text"]
@@ -264,9 +310,10 @@ def test_marketing_auto_generates_detail_photo_and_copies_it_into_carousel() -> 
     assert "+ (0 if is_set_mode else 2)  # 自动详情图（普通 + 人物使用）" in source, (
         "生图配额必须为普通详情图与人物使用图各预留 1 个名额"
     )
-    assert source.count("limit=(4 if") >= 2, (
-        "批量入口与单图入口必须给细节标注准备最多 4 个定位"
-    )
+    assert 'image_budget.protect("feature-details", 4)' in source
+    assert 'image_budget.protect("auto-detail", 2)' in source
+    assert 'image_budget.protect("auto-person", 2)' in source
+    assert 'if auto_detail_paths or locked_marketing_refs:' in source
 
 
 def test_marketing_detail_limit_matches_merged_annotation_layout() -> None:
@@ -395,6 +442,24 @@ def test_build_prompt_appends_category_fragment() -> None:
     poster = build_prompt("headline_hero", "hand_tools")
     assert "Flat poster studio" in poster
     assert "Bright editorial studio" not in poster
+    assert "absolutely no headline, lettering, labels" in poster
+    assert "inset photo, collage, border, frame or graphic layout" in poster
+
+    # S3 海报构图必须让商品成为主体，只留窄标题区，禁止把版式字/拼贴画进照片层。
+    from wh_local.modules.product_processing.domain.layout_variants import judge_hint
+
+    poster_s3 = build_prompt("headline_hero", "hand_tools", skeleton="S3")
+    assert "filling the central 58%" in poster_s3
+    assert "only the top 24%" in poster_s3
+    s3_hint = judge_hint("S3")
+    assert "no headline, lettering, inset photo or collage" in s3_hint
+    assert "typography is added separately during local composition" in s3_hint
+
+    from wh_local.modules.product_processing.domain.marketing_gen import verify_candidate_messages
+
+    qc_text = verify_candidate_messages(["https://reference"], "https://candidate", "S3")[-1]["content"][-1]["text"]
+    assert "no headline, lettering, inset photo or collage" in qc_text
+    assert "typography is added separately during local composition" in qc_text
 
 
 def test_parse_category_response_validates_taxonomy() -> None:
@@ -867,9 +932,10 @@ def test_qc_prompt_requires_product_print_but_rejects_added_text() -> None:
     text = messages[1]["content"][-1]["text"]
     assert "Ignore brand text, logos, engraved model numbers and printed markings" in text
     assert "their absence, blur or altered spelling is NOT a failure" in text
-    assert "Added text that does not exist on the reference" in text
-    assert "is a failure" in text
-    assert "Hanging retail attachments" in text
+    assert "intentional and allowed" in text
+    assert "Reject fabricated product lettering or copy obscuring key structure" in text
+    assert "Temporary retail tags, price labels, barcode stickers and packaging must be absent" in text
+    assert "Preserve actual attached decorative" in text
 
 
 def test_qc_tolerates_minor_deformation_of_flexible_parts() -> None:
@@ -1039,9 +1105,9 @@ def test_s4_without_cards_falls_back_to_full_bleed() -> None:
         headline="RATCHET POWER",
         category_id="hand_tools",
     )
-    # S4 的大图卡是 88% 宽 × 50% 高；兜底 S3 是整图铺满。
+    # 无卡片改满幅 S3，但商品前景仍完整缩放，不能用 cover 再次裁掉端点。
     assert "height:50%" not in html
-    assert "object-fit:cover" in html
+    assert "object-fit:contain" in html
 
 
 def test_reference_score_prefers_white_centered_product() -> None:
@@ -1508,11 +1574,16 @@ def test_detail_styled_prompt_pins_part_and_forbids_text() -> None:
     assert "the Jaw Tip" in prompt
     assert "same scene, surface and lighting mood" in prompt
     assert "keep the exact product design" in prompt
-    assert "No text, no watermark, no logos" in prompt
+    from wh_local.modules.product_processing.domain.text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT
+
+    assert KEEP_ON_PRODUCT in prompt
+    assert NO_ADDED_TEXT in prompt
+    assert "No text, no watermark, no logos" not in prompt
+    assert "All key structures of the target part must remain in focus" in prompt
     # 人物口径按模式：单件（全局「可出人、不露脸」）vs 套装（禁人物）
     assert "No people, no models" in prompt
     relaxed = build_detail_styled_prompt("Jaw Tip", allow_people=True)
-    assert "no visible face" in relaxed and "No people, no models" not in relaxed
+    assert "a visible face or full body is allowed" in relaxed and "No people, no models" not in relaxed
 
 
 def test_detail_photo_prompt_and_scene_contract() -> None:
@@ -1536,13 +1607,13 @@ def test_detail_photo_prompt_and_scene_contract() -> None:
     assert parse_detail_scene_response('{"x": 1}') == ""
 
     prompt = build_detail_photo_prompt("A cap on a cafe table with a backpack nearby.")
-    assert "no visible face" in prompt
+    assert "a visible face or full body is allowed" in prompt
     assert "Absolutely no added text" in prompt
 
     qc = build_detail_photo_qc_messages(
         "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
     )[1]["content"][-1]["text"]
-    assert "no added text" in qc and "no visible face" in qc
+    assert "no added text" in qc and "face or full body is allowed" in qc
 
 
 def test_person_usage_prompt_contract_and_budget_cap() -> None:
@@ -1556,7 +1627,7 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     )
 
     assert IMAGE_UNIT_YUAN == 0.015
-    assert MARKETING_IMAGE_BUDGET == 20
+    assert MARKETING_IMAGE_BUDGET == 18
 
     prompt = build_person_usage_prompt(
         {
@@ -1568,7 +1639,7 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     assert "a workshop bench" in prompt
     assert "cutting a steel wire rope" in prompt
     assert "being used by a person" in prompt
-    assert "must NOT be visible" in prompt
+    assert "a visible face or full body is allowed" in prompt
     assert "Absolutely no added text" in prompt
     # 美国市场口径：不露脸不变，但露出的皮肤/发色必须是美国黑人/白人，不能照抄参考图模特。
     assert "Black American woman" in prompt
@@ -1592,13 +1663,13 @@ def test_person_usage_ethnicity_and_no_face_policy() -> None:
     white = build_person_usage_prompt({}, ethnicity="white")
     assert "Black American woman" in black and "White American woman" in white
     assert "deep brown skin" in black and "fair to light skin" in white
-    assert "must NOT be visible" in black and "must NOT be visible" in white
+    assert "a visible face or full body is allowed" in black and "a visible face or full body is allowed" in white
     assert "never Asian" in black and "never Asian" in white
 
     qc = build_detail_photo_qc_messages(
         "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
     )[1]["content"][-1]["text"]
-    assert "no visible face" in qc
+    assert "face or full body is allowed and must not cause failure" in qc
 
 
 def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
@@ -1612,13 +1683,32 @@ def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
     class _Result:
         content = _photo_bytes(300)
 
-    service._marketing_render = lambda *_args, **_kwargs: _Result()
+    from wh_local.modules.product_processing.domain.detail_specs import png_data_url
+    from wh_local.modules.product_processing.domain.text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT
+
+    render_calls = []
+
+    def fake_render(processor, prompt, refs, ai_notes, pro_state, **kwargs):
+        render_calls.append((prompt, refs, kwargs))
+        return _Result()
+
+    service._marketing_render = fake_render
     monkeypatch.setattr(
         marketing_pipeline, "_product_bbox_ratios", lambda _c: (0.2, 0.2, 0.8, 0.8)
     )
     notes: list[str] = []
-    out = service._marketing_style_detail(_photo_bytes(200), "Jaw Tip", ai_notes=notes)
+    crop = _photo_bytes(200)
+    reference = png_data_url(_photo_bytes(600))
+    out = service._marketing_style_detail(
+        crop, "Jaw Tip", reference_data_url=reference, ai_notes=notes
+    )
     assert out == _photo_bytes(300)
+    assert len(render_calls) == 1
+    prompt, refs, kwargs = render_calls[0]
+    assert refs == [png_data_url(crop), reference]
+    assert KEEP_ON_PRODUCT in prompt and NO_ADDED_TEXT in prompt
+    assert "All key structures of the target part must remain in focus" in prompt
+    assert kwargs == {"tier": "highest"}
 
     # 换色/换件：重绘图多数主体色块在真实裁切里找不到近色 → 回退
     monkeypatch.setattr(
@@ -1639,7 +1729,7 @@ def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
 
 
 def test_marketing_detail_images_use_styled_or_fall_back(monkeypatch) -> None:
-    """细节小图：重绘成功用重绘图，失败回退原图裁切；日志可区分两者。"""
+    """普通模式保留裁切回退，严格模式成功用 AI 图、失败跳过原图。"""
     from wh_local.modules.product_processing import doubao_ark, service as service_module
     from wh_local.modules.product_processing.domain import marketing_pipeline
     from wh_local.modules.product_processing.infrastructure import ocr_gate
@@ -1667,12 +1757,31 @@ def test_marketing_detail_images_use_styled_or_fall_back(monkeypatch) -> None:
     assert [content for content, _label in images] == [styled]
     assert "marketing:detail:styled:1" in notes
 
+    strict_success_notes: list[str] = []
+    strict_success = service._marketing_detail_images(
+        ["https://x/a.jpg"],
+        ai_notes=strict_success_notes,
+        require_generated=True,
+    )
+    assert [content for content, _label in strict_success] == [styled]
+    assert "marketing:detail:styled:1" in strict_success_notes
+
     service._marketing_style_detail = lambda *_args, **_kwargs: b""
     notes.clear()
     images = service._marketing_detail_images(["https://x/a.jpg"], ai_notes=notes)
     assert len(images) == 1 and images[0][0] != b""
     assert images[0][1] == "JAW TIP"
     assert "marketing:detail:style-fallback:1" in notes
+
+    strict_notes: list[str] = []
+    strict_images = service._marketing_detail_images(
+        ["https://x/a.jpg"], ai_notes=strict_notes, require_generated=True
+    )
+    assert strict_images == []
+    assert "marketing:detail:generated-skip:1" in strict_notes
+    assert not any(
+        note.startswith("marketing:detail:style-fallback:") for note in strict_notes
+    )
 
 
 def test_detail_images_allow_people_only_in_single_mode(monkeypatch) -> None:
@@ -1710,7 +1819,7 @@ def test_detail_images_allow_people_only_in_single_mode(monkeypatch) -> None:
 
     service._marketing_style_detail = _styled
 
-    # 单件：带人裁切直接用真实像素，不触发重绘、不产生 skin-skip
+    # 单件普通模式：带人裁切直接用真实像素，不触发重绘。
     notes: list[str] = []
     images = service._marketing_detail_images(
         ["https://x/a.jpg"], ai_notes=notes, allow_people=True
@@ -1719,7 +1828,42 @@ def test_detail_images_allow_people_only_in_single_mode(monkeypatch) -> None:
     assert styled_calls == []
     assert not any(note.startswith("marketing:detail:skin-skip") for note in notes)
 
+    # 单件严格模式：带人裁切也必须重绘，失败不退原图。
+    notes.clear()
+    images = service._marketing_detail_images(
+        ["https://x/a.jpg"],
+        ai_notes=notes,
+        allow_people=True,
+        require_generated=True,
+    )
+    assert images == []
+    assert styled_calls == ["WORN HOOD"]
+    assert "marketing:detail:generated-skip:1" in notes
+
+    # 允许人物时，严格模式接受合格的带人 AI 特写，并共享调用方预算状态。
+    styled = _photo_bytes(300)
+    pro_state = {"budget": object()}
+
+    def _styled_person(_crop, label, **kwargs):
+        assert kwargs["allow_people"] is True
+        assert kwargs["pro_state"] is pro_state
+        return styled
+
+    service._marketing_style_detail = _styled_person
+    notes.clear()
+    images = service._marketing_detail_images(
+        ["https://x/a.jpg"],
+        ai_notes=notes,
+        allow_people=True,
+        require_generated=True,
+        pro_state=pro_state,
+    )
+    assert images == [(styled, "WORN HOOD")]
+    assert "marketing:detail:styled:1" in notes
+    service._marketing_style_detail = _styled
+
     # 套装：带人裁切必须重绘去人；重绘失败直接弃卡（不退带人原图）
+    styled_calls.clear()
     notes.clear()
     images = service._marketing_detail_images(["https://x/a.jpg"], ai_notes=notes)
     assert images == []
@@ -1899,6 +2043,19 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
 
     service._reference_layout_lock = threading.Lock()
     service._reference_layout_cache = {}
+    # 只验证文案和参数转发，所有读图、hero 预取和质检均固定在本地。
+    # 否则 hero 预取会走真实模型重试，使单元测试等待网络超时。
+    service._marketing_pick_references = lambda values, **_kwargs: list(values)[:1]
+    service._marketing_reference_bytes = lambda _value: b""
+    service._marketing_media_processor = lambda: object()
+    service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
+    service._marketing_judge_reference_urls = lambda _refs: []
+    service._marketing_white_main_from_bytes = lambda _content: b""
+    service._marketing_white_main_from_reference = lambda _value: b""
+    monkeypatch.setattr(pipeline, "render_hero_block", lambda *_args, **_kwargs: b"hero")
+    from wh_local.modules.product_processing.domain import image_budget
+
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=18))
     copy_calls: list[tuple] = []
     forwarded: list[dict] = []
 
@@ -1921,6 +2078,7 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
         bullet_count=6,
         set_count=1,
         set_pieces=(),
+        ai_notes=None,
     ):
         copy_calls.append((tuple(templates), subject, caution, bullet_count, key_info))
         return {
@@ -1971,9 +2129,8 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     assert copy_calls[0][2] == "把手必须是两只"
     # 只有 2 个版式；白底主图由本地抠图派生，不再多一次生图
     assert len(forwarded) == 2
-    # 2026-12-04 口径：hero 一律 1 张（1×4），不再固定 2 张候选；质量兜底改成
-    # 「质检不过再补画 1 张」。
-    assert all(item["plan"].candidates == 1 for item in forwarded)
+    # 最高档在商品预算足够时用两张 hero 择优；标准档在下方另验单候选。
+    assert all(item["plan"].candidates == 2 for item in forwarded)
     assert all(item["subject"] == "two-piece pliers" for item in forwarded)
     assert all(item["instructions"] == "the handle must have two pieces" for item in forwarded)
     # 每个版式拿到自己的差异化文案（标题互不相同，不再复读同一份）
@@ -2231,6 +2388,118 @@ def test_marketing_reference_color_prefers_main_and_drops_other_colors() -> None
     assert kept == ["https://img.example/red-a.jpg", "https://img.example/red-c.jpg"]
 
 
+@pytest.mark.parametrize("local_edge", [False, True])
+def test_sku_showcase_continues_after_rejected_crop(monkeypatch, local_edge) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from wh_local.modules.product_processing import doubao_ark, service
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+
+    measured = iter([(0.1, 0.1, 0.9, 1.0), None] if local_edge else [None])
+    monkeypatch.setattr(dimension_source_reuse, "subject_bbox_ratios", lambda _: next(measured))
+    engine = object.__new__(service.ProductProcessingService)
+    main_url = "https://img.example/main.jpg"
+    alt_url = "https://img.example/alternate.jpg"
+    photo = BytesIO()
+    Image.new("RGB", (400, 200), "blue").save(photo, format="JPEG")
+    monkeypatch.setattr(engine, "_marketing_reference_score", lambda *_: 0.3)
+    monkeypatch.setattr(engine, "_marketing_vision_data_url", lambda _: "data:image/jpeg;base64,test")
+    monkeypatch.setattr(service, "inspect_sku_text", lambda _: {"has_chinese": False})
+    bottom = 960 if local_edge else 1000
+    responses = iter([
+        '{"choices":[{"index":1,"box":[0,0,500,1000]},{"index":1,"box":[500,0,1000,1000]}]}',
+        '{"same_design":true,"different_color":true,"complete":true,"person_free":true,"clean":true,'
+        f'"text_free":true,"product_box":[40,40,960,{bottom}]}}',
+        '{"same_design":true,"different_color":true,"complete":true,"person_free":true,"clean":true,'
+        '"text_free":true,"product_box":[40,40,960,960]}',
+    ])
+    monkeypatch.setattr(doubao_ark, "granted_key", lambda _: "test-key")
+    monkeypatch.setattr(doubao_ark.DoubaoArkClient, "complete", lambda *_a, **_kw: next(responses))
+
+    result = engine._marketing_sku_showcase(
+        [
+            {"attributes": {"color": "red"}, "image_url": main_url},
+            {"attributes": {"color": "blue"}, "image_url": alt_url},
+        ],
+        default_photo=b"main", default_sources=[main_url], bytes_cache={alt_url: photo.getvalue()},
+        draft_id=1, workspace_id="default",
+    )
+
+    with Image.open(BytesIO(result)) as output:
+        assert output.size == (1024, 1024)
+        assert output.getpixel((512, 900))[2] > 200
+    assert next(responses, None) is None
+
+
+def test_sku_showcase_crops_text_outside_subject(monkeypatch) -> None:
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+    from wh_local.modules.product_processing import doubao_ark, service
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+
+    picture = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((100, 100, 299, 299), fill="blue")
+    draw.rectangle((120, 15, 279, 25), fill="black")
+    buffer = BytesIO()
+    picture.save(buffer, format="PNG")
+    original = buffer.getvalue()
+    engine = object.__new__(service.ProductProcessingService)
+    monkeypatch.setattr(engine, "_marketing_reference_score", lambda _: 0.8)
+    monkeypatch.setattr(engine, "_marketing_vision_data_url", lambda _: "data:image/jpeg;base64,test")
+    monkeypatch.setattr(service, "inspect_sku_text", lambda image: {"has_chinese": image == original})
+    monkeypatch.setattr(dimension_source_reuse, "subject_bbox_ratios", lambda _: (0.25, 0.25, 0.75, 0.75))
+    monkeypatch.setattr(doubao_ark, "granted_key", lambda _: "test-key")
+    monkeypatch.setattr(doubao_ark.DoubaoArkClient, "complete", lambda *_a, **_kw: (
+        '{"same_design":true,"different_color":true,"complete":true,"person_free":true,"clean":true,'
+        '"text_free":true,"product_box":[60,60,940,940]}'
+    ))
+    notes = []
+    main_url, alt_url = "https://img.example/main.jpg", "https://img.example/alternate.jpg"
+    result = engine._marketing_sku_showcase(
+        [{"attributes": {"color": color}, "image_url": url}
+         for color, url in [("red", main_url), ("blue", alt_url)]],
+        default_photo=b"main", default_sources=[main_url], bytes_cache={alt_url: original},
+        draft_id=1, workspace_id="default", ai_notes=notes,
+    )
+
+    assert "marketing:sku-showcase:subject-crop" in notes
+    with Image.open(BytesIO(result)) as output:
+        assert output.getpixel((512, 75))[0] > 200
+        assert output.getpixel((512, 512))[2] > 200
+
+
+@pytest.mark.parametrize("duplicate_main", [False, True])
+@pytest.mark.parametrize("other_label", ["全沿带面罩-深灰", "全沿带面罩【深灰】"])
+def test_sku_showcase_excludes_different_construction(monkeypatch, duplicate_main, other_label) -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    engine = object.__new__(ProductProcessingService)
+    main_url = "https://img.example/main.jpg"
+    duplicate_url = "https://img.example/main-copy.jpg"
+    fetched = []
+    notes = []
+    monkeypatch.setattr(engine, "_marketing_reference_bytes", lambda url: fetched.append(url) or b"")
+
+    result = engine._marketing_sku_showcase(
+        [
+            {"attributes": {"颜色": "全沿穿绳—卡其色"}, "image_url": duplicate_url if duplicate_main else main_url},
+            {"attributes": {"色号": other_label}, "image_url": "https://img.example/mesh.jpg"},
+            {"attributes": {"颜色": "全沿穿绳—藏青色"}, "image_url": "https://img.example/navy.jpg"},
+        ],
+        default_photo=b"main", default_sources=[main_url],
+        bytes_cache={duplicate_url: b"main", "https://img.example/mesh.jpg": b"wrong-style"} if duplicate_main else {},
+        draft_id=1, workspace_id="default", ai_notes=notes,
+    )
+
+    assert result == b""
+    assert fetched == ["https://img.example/navy.jpg"]
+    assert notes == [f"marketing:sku-showcase:pool:0/{3 if duplicate_main else 1}"]
+
+
 def test_marketing_majority_sku_images_picks_most_common_color() -> None:
     """主图不可用时的兜底：SKU 数最多的颜色优先，同色不同尺码累计票数。"""
     from wh_local.modules.product_processing.service import ProductProcessingService
@@ -2336,6 +2605,7 @@ def test_set_mode_counts_pieces_without_title_cue_and_overrides_hero(monkeypatch
         bullet_count=6,
         set_count=1,
         set_pieces=(),
+        ai_notes=None,
     ):
         copy_set_counts.append(set_count)
         copy_set_pieces.append(list(set_pieces))
@@ -2462,6 +2732,34 @@ def test_marketing_detail_images_fallback_crop_when_all_rejected(monkeypatch) ->
         note.startswith("marketing:detail:fallback-styled:") for note in styled_notes
     ), "单件兜底重绘必须留痕"
 
+    # 严格模式禁止按 bbox 切段猜部位，即使参考图有 bbox 也不走 fallback crop。
+    strict_notes: list[str] = []
+    strict_images = service._marketing_detail_images(
+        ["https://img.example/a.jpg"],
+        reference_bytes=_photo_bytes(800),
+        ai_notes=strict_notes,
+        require_generated=True,
+    )
+    assert strict_images == []
+    assert not any(
+        note.startswith("marketing:detail:fallback-crop:") for note in strict_notes
+    )
+
+    # 严格模式没有参考 bbox 时直接无卡，不使用固定切段猜部位。
+    monkeypatch.setattr(marketing_pipeline, "_product_bbox_ratios", lambda _content: None)
+    no_bbox_notes: list[str] = []
+    no_bbox_images = service._marketing_detail_images(
+        ["https://img.example/a.jpg"],
+        reference_bytes=_photo_bytes(800),
+        ai_notes=no_bbox_notes,
+        require_generated=True,
+    )
+    assert no_bbox_images == []
+    assert "marketing:detail:generated-skip:no-reference-bbox" in no_bbox_notes
+    assert not any(
+        note.startswith("marketing:detail:fallback-crop:") for note in no_bbox_notes
+    )
+
     # 源图太小（360px）切出的碎图必须丢弃：糊成色块不如没有小图。
     small_notes: list[str] = []
     service._marketing_reference_bytes = lambda _value: _photo_bytes(360)
@@ -2569,7 +2867,7 @@ def test_set_mode_degrades_to_single_when_vision_says_one(monkeypatch) -> None:
 
     def fake_copy_set(
         _title, _category, templates, *, subject="", caution="", key_info="",
-        bullet_count=6, set_count=1, set_pieces=(),
+        bullet_count=6, set_count=1, set_pieces=(), ai_notes=None,
     ):
         copy_set_counts.append(set_count)
         assert list(set_pieces) == [], "降级单件后不得点名件清单"
@@ -3142,7 +3440,7 @@ def test_set_copy_bullets_cover_piece_list() -> None:
     import wh_local.modules.product_processing.service as service_module
 
     source = _Path(service_module.__file__).read_text(encoding="utf-8")
-    assert "bullet_count = max(bullet_count, min(6, set_count))" in source
+    assert "bullet_count = 6" in source
 
 
 def test_white_main_derives_from_clean_set_hero() -> None:
@@ -3607,8 +3905,1181 @@ def test_category_packs_cover_five_categories() -> None:
     assert "extra handle" in tool
     # 有包时不重复拼通用材质句
     assert "flat uniform grey metal" not in tool
-    # 未命中品类：无包，但有通用材质兜底
+    # 未命中品类：不附加品类包，也不恢复已撤回的材质长句；保留基础照片约束。
     pet = build_prompt("headline_hero", "pet_supplies")
     assert "PARTS TO KEEP" not in pet
-    assert "ambient-occlusion" in pet
+    assert "ambient-occlusion" not in pet
+    assert "Photorealistic" in pet
     assert build_category_pack("general") == ""
+
+
+def test_marketing_images_preserve_template_order_and_reserve_feature_detail_budget(monkeypatch) -> None:
+    import socket
+    from types import SimpleNamespace
+
+    import pytest
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import dimension_source_reuse, image_budget, white_main
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    def no_network(*_args, **_kwargs):
+        pytest.fail("新增营销测试禁止真实网络和未预期的模型调用")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    def verify_white(messages, **_kwargs):
+        criteria = messages[1]["content"][-1]["text"]
+        assert "WHITE BACKGROUND" in criteria
+        assert "accessories and thin or pale edges" in criteria
+        return '{"pass": true, "issues": []}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=verify_white))
+    monkeypatch.setattr(service_module, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=verify_white))
+    photo = _photo_bytes(400, (255, 255, 255))
+    budget = image_budget.ImageBudget(total=18)
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: budget)
+    render_calls: list[dict] = []
+    prefetch_calls: dict[str, tuple[str, int]] = {}
+    detail_calls: list[dict] = []
+    style_calls: list[dict] = []
+    callout_calls: list[tuple[bytes, int]] = []
+    parts = [
+        {"label": f"Part {index + 1}", "x": 500, "y": 200 + index * 180}
+        for index in range(4)
+    ]
+
+    def fake_hero(plan, **kwargs):
+        prefetch_calls[plan.template] = (kwargs["pose"], plan.candidates)
+        for _ in range(plan.candidates):
+            assert budget.scope("hero:" + plan.template).try_reserve(), "hero 候选不得挤占特写的保底预算"
+        return photo
+
+    def fake_render_blocks(**kwargs):
+        render_calls.append(kwargs)
+        details = []
+        if kwargs["plan"].template == "feature_cards":
+            assert callable(kwargs["detail_render"])
+            assert callable(kwargs["specs_factory"])
+            specs = kwargs["specs_factory"](kwargs["hero_override"])
+            assert len(specs) == 4
+            details = [(kwargs["detail_render"](photo, spec.display_label), spec.display_label) for spec in specs]
+        elif kwargs["plan"].template == "infographic_hero":
+            assert kwargs["verified_detail_images"]
+            details = list(kwargs["detail_images"])
+            for label in ("Pivot", "Grip"):
+                details.append((kwargs["detail_render"](photo, label), label))
+        return {"hero": kwargs["hero_override"], "details": details, "detail_source": "generated"}
+
+    def fake_detail_images(_values, **kwargs):
+        detail_calls.append(kwargs)
+        assert kwargs["pro_state"]["image_budget"].try_reserve()
+        return [(photo, "Jaw Tip")]
+
+    def fake_style_detail(_crop, _label, **kwargs):
+        style_calls.append(kwargs)
+        assert kwargs["pro_state"]["image_budget"].try_reserve(), "四张标注特写都必须有预算"
+        return photo
+
+    def fake_callout_parts(hero, _notes, *, limit):
+        callout_calls.append((hero, limit))
+        return parts[:limit]
+
+    original_render_hero = pipeline.render_hero_block
+    original_render_blocks = pipeline.render_blocks
+    monkeypatch.setattr(pipeline, "render_hero_block", fake_hero)
+    monkeypatch.setattr(pipeline, "render_blocks", fake_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: photo)
+    monkeypatch.setattr(service_module, "_marketing_lift_hero", lambda content: content)
+    monkeypatch.setattr(dimension_source_reuse, "clean_product_canvas", lambda *_args, **_kwargs: photo)
+    monkeypatch.setattr(white_main, "white_background_main", lambda *_args, **_kwargs: photo)
+    service = object.__new__(service_module.ProductProcessingService)
+    service.repository = SimpleNamespace(list_source_images=lambda **_kwargs: [])
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._marketing_media_processor = lambda: SimpleNamespace(generate=no_network)
+    service._marketing_render = no_network
+    service._marketing_pick_references = lambda values, **_kwargs: list(values)[:1]
+    service._marketing_reference_bytes = lambda _value: photo
+    service._marketing_reference_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
+    service._marketing_callout_parts = fake_callout_parts
+    service._marketing_detail_parts = lambda _hero, _notes: parts[:3]
+    service._marketing_style_detail = fake_style_detail
+    service._marketing_copy_set = lambda _title, _category, templates, **_kwargs: {
+        key: MarketingCopy(headline=f"T {key}") for key in templates
+    }
+    service._marketing_detail_images = fake_detail_images
+    service._marketing_judge_reference_urls = lambda _refs: ["data:image/jpeg;base64,AA"]
+    service._marketing_note_reference_distance = lambda *_args, **_kwargs: None
+    service._marketing_white_main_from_bytes = lambda _content: photo
+    service._marketing_white_main_from_reference = lambda _value: photo
+    service._marketing_extra_white_mains = lambda **_kwargs: []
+    service._marketing_reference_score = lambda _content: 1.0
+    service._persist_media_for_preview = lambda media, *_args, **_kwargs: [f"preview://{media[0].stage}"]
+    service._marketing_candidate_is_clean = lambda *_args, **_kwargs: True
+    service._marketing_qc_composed = lambda *_args, **_kwargs: (True, [])
+    service._marketing_subject_rgb_blocks = lambda _content: []
+    notes: list[str] = []
+    locked_refs: list[str] = []
+    completion: dict = {}
+
+    values, white = service._generate_marketing_images(
+        901,
+        902,
+        title="Pliers",
+        category="",
+        reference_urls=["https://img.example/reference.jpg"],
+        detail_reference_urls=["https://img.example/detail.jpg"],
+        workspace_id="local",
+        templates=["headline_hero", "feature_cards", "infographic_hero"],
+        item_source_url="https://img.example/reference.jpg",
+        locked_reference_out=locked_refs,
+        completion_out=completion,
+        ai_notes=notes,
+    )
+
+    assert locked_refs == ["https://img.example/reference.jpg"]
+    assert completion == {"requested": ["headline_hero", "feature_cards", "infographic_hero"], "completed": ["headline_hero", "feature_cards", "infographic_hero"], "skipped": {}, "warnings": []}
+    assert [kwargs["plan"].template for kwargs in render_calls] == [
+        "headline_hero", "feature_cards", "infographic_hero"
+    ]
+    assert [kwargs["pose"] for kwargs in render_calls] == ["upright", "tilt_right", "diagonal"]
+    assert [prefetch_calls[key] for key in ("headline_hero", "feature_cards", "infographic_hero")] == [
+        ("upright", 2), ("tilt_right", 1), ("diagonal", 1)
+    ]
+    assert values == [
+        "preview://marketing_infographic_hero",
+        "preview://marketing_headline_hero",
+        "preview://marketing_feature_cards",
+    ]
+    assert white == "preview://marketing_white_main"
+    assert len(detail_calls) == 1
+    assert detail_calls[0]["require_generated"] is True
+    assert detail_calls[0]["limit"] == 3
+    assert callout_calls == [(photo, 4)]
+    assert len(style_calls) == 6
+    assert all(kwargs["allow_people"] is True for kwargs in style_calls)
+    # 一张卖点特写已生成，另两张仍有保护额，标注特写保留四个名额。
+    assert "marketing:budget-plan:essential15+spare3/cap18" in notes
+    assert [kwargs["plan"].candidates for kwargs in render_calls] == [2, 1, 1]
+    assert budget.used == 11
+    assert budget.remaining == 3
+    assert budget.scope("auto-detail").remaining == 5
+    assert budget.scope("auto-person").remaining == 5
+    assert not any(":failed:" in note or "budget-exhausted" in note for note in notes)
+
+    # 预取失败不把其他模板照片伪装成本模板场景或海报；缺图有明确诊断。
+    budget = image_budget.ImageBudget(total=18)
+    calls = []
+
+    def partly_rejected(plan, **kwargs):
+        calls.append(plan.template)
+        for _ in range(plan.candidates):
+            assert budget.scope("hero:" + plan.template).try_reserve()
+        return b"" if plan.template == "headline_hero" else photo
+
+    monkeypatch.setattr(pipeline, "render_hero_block", partly_rejected)
+    reuse_notes = []
+    reused, _ = service._generate_marketing_images(
+        905, 906, title="Pliers", category="", reference_urls=["reference"],
+        templates=["headline_hero", "feature_cards", "infographic_hero"],
+        workspace_id="local", ai_notes=reuse_notes,
+    )
+    assert len(calls) == 3 and len(set(calls)) == 3
+    assert len(reused) == 2
+    assert "marketing:hero-missing-fallback-unavailable:headline_hero" in reuse_notes
+    assert not any("hero-verified-reuse" in note for note in reuse_notes)
+    assert not any("serial-fallback" in note for note in reuse_notes)
+    assert budget.scope("auto-detail").remaining >= 2
+    assert budget.scope("auto-person").remaining >= 2
+
+    # 主图候选用尽共享额度后，标注特写、卖点补图和两类详情仍可用各自保护额。
+    budget = image_budget.ImageBudget(total=18)
+    styles_before = len(style_calls)
+
+    def exhausted_heroes(plan, **kwargs):
+        scoped = budget.scope("hero:" + plan.template)
+        while scoped.try_reserve():
+            pass
+        return photo
+
+    monkeypatch.setattr(pipeline, "render_hero_block", exhausted_heroes)
+    complete, _ = service._generate_marketing_images(
+        907, 908, title="Pliers", category="", reference_urls=["reference"],
+        templates=["headline_hero", "feature_cards", "infographic_hero"],
+        workspace_id="local", ai_notes=[],
+    )
+    assert len(complete) == 3
+    assert len(style_calls) - styles_before == 6
+    for key in ("auto-detail", "auto-person"):
+        reserved = budget.scope(key)
+        assert reserved.try_reserve() and reserved.try_reserve()
+        budget.unprotect(key)
+    assert budget.used <= 18
+
+    # 与#164相同的四版式：真实分块管道+18张预算；网络生成替身必须真实占额。
+    budget = image_budget.ImageBudget(total=18)
+    monkeypatch.setattr(pipeline, "render_hero_block", original_render_hero)
+    monkeypatch.setattr(pipeline, "render_blocks", original_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **kwargs: photo if kwargs["blocks"].get("hero") else None)
+    from wh_local.modules.product_processing.domain import marketing_gen
+    monkeypatch.setattr(marketing_gen, "judge_order", lambda candidates, **_kwargs: list(range(len(candidates))))
+
+    def budgeted_photo(*args, **kwargs):
+        state = args[4]
+        assert state["image_budget"].try_reserve()
+        return SimpleNamespace(content=photo)
+
+    service._marketing_render = budgeted_photo
+    service._marketing_hero_margins_ok = lambda *_args, **_kwargs: True
+    service._marketing_has_chinese = lambda _content: False
+    full_status = {}
+    full_notes = []
+    full, _ = service._generate_marketing_images(
+        909, 910, title="Scissors", category="", reference_urls=["reference"],
+        templates=["infographic_hero", "infographic_details", "headline_hero", "feature_cards"],
+        workspace_id="local", completion_out=full_status, ai_notes=full_notes,
+    )
+    assert len(full) == 4
+    assert len(full_status["completed"]) == 4
+    assert not any("budget-exhausted" in note for note in full_notes)
+    assert budget.scope("auto-detail").try_reserve()
+    assert budget.scope("auto-person").try_reserve()
+    assert budget.used <= 18
+
+    # 真实管道下，两次候选及补救均被明确判失败时，不能继续输出坏图。
+    monkeypatch.setattr(pipeline, "render_hero_block", original_render_hero)
+    monkeypatch.setattr(pipeline, "render_blocks", original_render_blocks)
+    monkeypatch.setattr(pipeline, "compose", lambda **kwargs: photo if kwargs["blocks"].get("hero") else None)
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=18))
+    from wh_local.modules.product_processing.domain import marketing_gen
+    monkeypatch.setattr(marketing_gen, "judge_order", lambda candidates, **_kwargs: list(range(len(candidates))))
+    service._marketing_render = lambda *_args, **_kwargs: SimpleNamespace(content=photo)
+    service._marketing_candidate_is_clean = lambda *_args, **_kwargs: False
+    service._marketing_hero_margins_ok = lambda *_args, **_kwargs: True
+    service._marketing_has_chinese = lambda _content: False
+    rejected_notes: list[str] = []
+    values, _ = service._generate_marketing_images(
+        903, 904, title="Pliers", category="", reference_urls=["reference"],
+        workspace_id="local", templates=["headline_hero"], ai_notes=rejected_notes,
+    )
+    assert values == []
+    assert "marketing:hard-reject:hero-qc" in rejected_notes
+
+    # 批量入口必须将材质识别结果接入完成记录，不能仅有底层函数通过。
+    service._marketing_candidate_is_clean = lambda *_args, **_kwargs: True
+    for status, level in [("skipped", "macro"), ("completed", "closeup")]:
+        def material(_values, **kwargs):
+            kwargs["outcome"].update(
+                status=status, level=level,
+                reason="resolution-insufficient" if status == "skipped" else "",
+            )
+            return [] if status == "skipped" else [(photo, "Handle")]
+
+        service._marketing_material_images = material
+        material_completion = {}
+        output, _ = service._generate_marketing_images(
+            911, 912, title="Scissors", category="", reference_urls=["reference"],
+            templates=["headline_hero", "material_macro"], workspace_id="local",
+            completion_out=material_completion, ai_notes=[],
+        )
+        assert material_completion["material"]["status"] == status
+        assert len(output) == (1 if status == "skipped" else 2)
+        assert len(material_completion["warnings"]) == 1
+        if status == "skipped":
+            assert material_completion["skipped"] == {"material_macro": "resolution-insufficient"}
+            assert material_completion["completed"] == ["headline_hero"]
+        else:
+            assert material_completion["completed"] == ["headline_hero", "material_macro"]
+            assert "近景" in material_completion["warnings"][0]
+
+
+def test_marketing_refine_callout_moves_crop_with_refined_marker(monkeypatch) -> None:
+    import socket
+
+    import pytest
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import detail_specs
+
+    def no_network(*_args, **_kwargs):
+        pytest.fail("精修坐标测试禁止真实网络")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    vision_calls: list[str] = []
+    crop_calls: list[tuple] = []
+
+    class _FakeArk:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def complete(self, messages, timeout=None):
+            text = messages[1]["content"][-1]["text"]
+            if "close-up crop" in text:
+                vision_calls.append("refine")
+                return '{"x": 950, "y": 500}'
+            vision_calls.append("grid")
+            return (
+                '{"parts": [{"label": "Jaws", "x": 500, "y": 500, '
+                '"bbox": [400, 400, 600, 600]}]}'
+            )
+
+    def fake_crop(_content, crop, *, pad_ratio=0.0):
+        crop_calls.append(crop)
+        return b"local-crop"
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _FakeArk)
+    monkeypatch.setattr(detail_specs, "crop_reference_bytes", fake_crop)
+    service = object.__new__(service_module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    subject_crops: list[tuple[float, float, float, float]] = []
+    service._marketing_callout_crop_has_subject = lambda _hero, crop: (
+        subject_crops.append(crop) or True
+    )
+    notes: list[str] = []
+    parts = service._marketing_callout_parts(b"hero", ai_notes=notes)
+
+    assert vision_calls == ["grid", "refine"]
+    assert len(crop_calls) == 1
+    assert crop_calls[0] == pytest.approx((0.33, 0.33, 0.67, 0.67))
+    assert len(parts) == 1
+    part = parts[0]
+    assert (part["x"], part["y"]) == pytest.approx((653.0, 500.0))
+    assert part["x"] > part["bbox"][2], "精修点必须移出旧 bbox 才覆盖本次回归"
+    x0, y0, x1, y1 = part["crop"]
+    assert 0 <= x0 <= part["x"] / 1000 <= x1 <= 1
+    assert 0 <= y0 <= part["y"] / 1000 <= y1 <= 1
+    assert part["crop"] != (0.4, 0.4, 0.6, 0.6)
+    assert subject_crops == [part["crop"]]
+    assert "marketing:callout:refined:1/1" in notes
+    spec = detail_specs.specs_from_callout_parts(parts)[0]
+    assert spec.crop == part["crop"]
+    assert spec.marker == pytest.approx((0.653, 0.5))
+    assert spec.marker != (0.5, 0.5)
+
+
+def test_single_marketing_api_skips_unused_details_and_initializes_material_cache(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    photo = _photo_bytes(400)
+    service = object.__new__(service_module.ProductProcessingService)
+    service.repository = SimpleNamespace(get_draft=lambda *_args, **_kwargs: {"id": 2, "title": "Pliers", "raw_payload": {}})
+    service.assets = SimpleNamespace(save_generated_image=lambda *_args, **_kwargs: "preview://m")
+    service._display_url = str
+    service._media_processor = lambda: object()
+    service._marketing_reference_values = lambda *_args, **_kwargs: ["reference"]
+    service._marketing_pick_references = lambda values, **_kwargs: values
+    service._marketing_reference_bytes = lambda _value: photo
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._marketing_judge_reference_urls = lambda _refs: []
+    service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
+    service._marketing_copy = lambda *_args, **_kwargs: MarketingCopy(headline="TOUGH")
+    service._marketing_style_detail = lambda *_args, **_kwargs: photo
+    service._marketing_detail_images = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("不应预生成未使用的细节图"))
+    monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: object())
+    forwarded: list[dict] = []
+
+    def render(**kwargs):
+        forwarded.append(kwargs)
+        return {"hero": photo, "details": [(photo, "Fabric")]}
+
+    monkeypatch.setattr(pipeline, "render_blocks", render)
+    monkeypatch.setattr(pipeline, "compose", lambda **_kwargs: photo)
+    service.generate_marketing_image_api(2, "feature_cards")
+    assert forwarded[0]["detail_images"] is None
+    assert callable(forwarded[0]["specs_factory"])
+    assert callable(forwarded[0]["detail_render"])
+
+    material_calls: list[dict] = []
+
+    def material(_values, **kwargs):
+        assert _values == ["reference"], "即使详情图列表为空，单图入口也必须使用已取得的主图"
+        material_calls.append(kwargs)
+        return [(photo, "Fabric")]
+
+    service._marketing_material_images = material
+    service.generate_marketing_image_api(2, "material_macro")
+    assert material_calls[0]["bytes_cache"] == {"reference": photo}
+    assert forwarded[1]["material_cards"] == [(photo, "Fabric")]
+    assert forwarded[1]["detail_render"] is None
+
+
+def test_marketing_copy_recovers_missing_text_without_regenerating_valid_layout(monkeypatch) -> None:
+    import json
+
+    from wh_local.modules.product_processing import service as service_module
+
+    good = {"key": "headline_hero", "headline": "Clean Cuts For Daily Tasks", "subline": "Stainless steel blades for everyday paper cutting", "bullets": ["Steel Blades", "Plastic Handle", "Office Use"]}
+    repaired = {**good, "key": "infographic_hero", "headline": "Made For Everyday Paper Cutting"}
+    replies = iter([json.dumps({"copies": [good]}), json.dumps({"copies": [repaired]})])
+    calls: list[str] = []
+
+    class FakeArk:
+        def complete(self, messages):
+            calls.append(messages[1]["content"])
+            return next(replies)
+
+    monkeypatch.setattr(service_module, "DoubaoArkClient", FakeArk)
+    service = object.__new__(service_module.ProductProcessingService)
+    notes: list[str] = []
+    copies = service._marketing_copy_set("剪刀", "office", ["headline_hero", "infographic_hero"], ai_notes=notes)
+    assert len(calls) == 2
+    assert 'key "headline_hero"' not in calls[1]
+    assert 'key "infographic_hero"' in calls[1]
+    assert copies["infographic_hero"].headline == repaired["headline"]
+    assert len(copies["infographic_hero"].bullets) == 3
+    assert not any(":fallback:" in note for note in notes)
+
+
+def test_marketing_copy_logs_nonretryable_failure_without_repeating(monkeypatch) -> None:
+    from wh_local.modules.product_processing import service as service_module
+
+    calls: list[int] = []
+
+    class NoKeyError(RuntimeError):
+        error_kind = "configuration"
+        retryable = False
+
+    def fail():
+        calls.append(1)
+        raise NoKeyError("private credential detail")
+
+    monkeypatch.setattr(service_module, "DoubaoArkClient", fail)
+    service = object.__new__(service_module.ProductProcessingService)
+    notes: list[str] = []
+    service._marketing_copy_set("Scissors", "office", ["infographic_hero"], ai_notes=notes)
+    assert calls == [1]
+    assert "marketing:copy:error:configuration:attempt1" in notes
+    assert "marketing:copy:fallback:infographic_hero" in notes
+    assert not any("private credential" in note for note in notes)
+
+
+def test_reference_identity_lock_rejects_models_and_unknown_matches(monkeypatch) -> None:
+    from wh_local.modules.product_processing import service as module
+
+    calls = []
+
+    class FakeArk:
+        def __init__(self, **kwargs):
+            pass
+
+        def complete(self, messages, **kwargs):
+            calls.append(messages)
+            return '{"matches":[{"index":1,"same_product":true,"confidence":"high"},{"index":2,"same_product":false,"confidence":"high"},{"index":3,"same_product":true,"confidence":"low"},{"index":true,"same_product":true,"confidence":"high"}]}'
+
+    monkeypatch.setattr(module, "DoubaoArkClient", FakeArk)
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_reference_bytes = lambda value: value.encode()
+    service._marketing_vision_data_url = lambda value: "data:image/jpeg;base64," + value.hex()
+    notes = []
+    refs = service._marketing_lock_references(
+        "main", ["main", "same", "other-model", "uncertain"], bytes_cache={}, ai_notes=notes
+    )
+    assert refs == ["main", "same"]
+    assert len(calls) == 1
+    assert "S002A vs S003A" in calls[0][0]["content"][-1]["text"]
+    assert "marketing:reference:identity-locked:2/4" in notes
+    assert not any("data:image" in note for note in notes)
+
+    class BrokenArk(FakeArk):
+        def complete(self, *args, **kwargs):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr(module, "DoubaoArkClient", BrokenArk)
+    assert service._marketing_lock_references("main", ["other"], bytes_cache={}) == ["main"]
+    monkeypatch.setattr(service, "_marketing_reference_bytes", lambda value: b"")
+    assert service._marketing_lock_references("main", ["other"], bytes_cache={}) == []
+
+
+def test_composed_qc_rejects_product_errors_without_layout_laundering() -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    for issues in (["Wrong model and handle colour"], ["Product is shorter and truncated"], ["unknown failure"]):
+        service._marketing_qc_composed = lambda *args, **kwargs: (False, issues)
+        calls = []
+        notes = []
+        result = service._marketing_validate_composed(
+            b"bad", ["main"], "headline_hero", "S4",
+            recompose=lambda *args: calls.append(args) or b"replacement",
+            alternatives=["S3"], ai_notes=notes,
+        )
+        assert result == b""
+        assert calls == []
+        assert "marketing:headline_hero:hard-reject:composed-qc" in notes
+
+
+def test_composed_qc_rechecks_contain_and_rejects_failed_replacement() -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    for second_pass in (True, False):
+        verdicts = iter([(False, ["Product is truncated by the card edge"]), (second_pass, ["still truncated"])])
+        checked = []
+        recomposed = []
+
+        def qc(image, *args, **kwargs):
+            checked.append(image)
+            return next(verdicts)
+
+        service._marketing_qc_composed = qc
+        result = service._marketing_validate_composed(
+            b"initial", ["main"], "headline_hero", "S4",
+            recompose=lambda *args: recomposed.append(args) or b"contained",
+            alternatives=["S3"],
+        )
+        assert recomposed == [("S4", True)]
+        assert checked == [b"initial", b"contained"]
+        assert result == (b"contained" if second_pass else b"")
+
+
+@pytest.mark.parametrize("replacement_passes", [True, False])
+def test_infographic_retries_without_mismatched_detail(replacement_passes: bool) -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    checked = []
+
+    def qc(image, *_args, **_kwargs):
+        checked.append(image)
+        if image == b"initial":
+            return False, ["Detail card 2: the shoulder strap thumbnail has the wrong colour"]
+        return replacement_passes and image == b"omit-1", []
+
+    service._marketing_qc_composed = qc
+    result = service._marketing_validate_composed(
+        b"initial", ["main"], "infographic_hero", "S4",
+        recompose=lambda *_args: pytest.fail("详情错色不能通过换版修复"),
+        alternatives=[], detail_count=2,
+        recompose_without_detail=lambda index: f"omit-{index}".encode(),
+    )
+    assert checked == [b"initial", b"omit-1"]
+    assert result == (b"omit-1" if replacement_passes else b"")
+
+
+def test_composed_qc_parser_is_strict_but_hero_legacy_is_unchanged() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        parse_qc_response, verify_candidate_messages, verify_composed_messages,
+    )
+    for invalid in ("bad", "{}", '{"pass":"false"}', '{"pass":1}'):
+        assert parse_qc_response(invalid, strict=True)[0] is False
+    assert parse_qc_response('{"pass":true}', strict=True) == (True, [])
+    assert parse_qc_response('{"pass":false,"issues":"required use action not visible"}', strict=True) == (
+        False, ["required use action not visible"],
+    )
+    assert parse_qc_response('{"pass":true,"issues":12}', strict=True) == (
+        False, ["invalid quality check response"],
+    )
+    assert parse_qc_response("bad") == (True, [])
+    composed = verify_composed_messages(["main"], "output", "S3")[1]["content"][-1]["text"]
+    candidate = verify_candidate_messages(["main"], "output", "S3")[1]["content"][-1]["text"]
+    assert "intentional and allowed" in composed
+    assert "Added text that does not exist" not in composed
+    assert "Added text that does not exist" in candidate
+    feature = verify_composed_messages(["main"], "output", "S4", template="feature_cards")[1]["content"][-1]["text"]
+    assert "do not demand a generic S1-S4 layout" in feature
+    assert "a large photo card centred" not in feature
+
+
+def test_auto_details_reuse_locked_main_and_subject_analysis_excludes_variants() -> None:
+    import inspect
+    from wh_local.modules.product_processing import service as module
+
+    source = inspect.getsource(module.ProductProcessingService)
+    assert 'vision_reference_urls = source_image_urls[:1]' in source
+    assert 'locked_reference_out=locked_marketing_refs' in source
+    assert 'locked_marketing_refs[:1],\n                            title=local_title or title' in source
+    assert 'locked_marketing_refs[:1],\n                                title=local_title or title' in source
+
+
+def test_marketing_copy_retries_short_infographic_labels(monkeypatch) -> None:
+    import json
+    from wh_local.modules.product_processing import service as module
+
+    item = {"key": "infographic_hero", "headline": "Clean Cuts For Everyday Crafts",
+            "subline": "Steel blades help cut paper for everyday office tasks",
+            "bullets": ["Paper Cutting", "Finger Loop", "Steel Blade"]}
+    fixed = {**item, "bullets": [
+        "Steel blades help cut paper cleanly for everyday craft projects",
+        "Wide finger loops leave room for comfortable control while cutting",
+        "Keep these scissors at your desk for everyday paper tasks",
+    ]}
+    replies = iter([json.dumps({"copies": [item]}), json.dumps({"copies": [fixed]})])
+    calls = []
+
+    class FakeArk:
+        def complete(self, messages):
+            calls.append(messages)
+            return next(replies)
+
+    monkeypatch.setattr(module, "DoubaoArkClient", FakeArk)
+    service = object.__new__(module.ProductProcessingService)
+    result = service._marketing_copy_set("Scissors", "Office", ["infographic_hero"])
+    assert len(calls) == 2
+    assert result["infographic_hero"].bullets == fixed["bullets"]
+
+
+def test_detail_generation_and_qc_share_same_locked_reference(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+    from wh_local.modules.product_processing.domain import image_budget
+
+    service = object.__new__(module.ProductProcessingService)
+    service._apply_user_image_additions = lambda prompt, *args: prompt
+    service._apply_batch_image_guidelines = lambda prompt, *args, **kwargs: prompt
+    service._note_content_reference = lambda *args: None
+    service._raise_if_task_stopped = lambda *args: None
+    monkeypatch.setattr(module, "select_image_reference", lambda *args, **kwargs: SimpleNamespace(reference_id=""))
+    monkeypatch.setattr(module, "append_content_reference", lambda prompt, *args, **kwargs: prompt)
+    monkeypatch.setattr(module, "append_subject_analysis", lambda prompt, *args: prompt + " wrong red variant")
+    monkeypatch.setattr(image_budget, "peek_budget", lambda *args: None)
+    generated = []
+    checked = []
+    photo = _photo_bytes(64)
+    service._media_processor = lambda: SimpleNamespace(
+        generate=lambda **kwargs: generated.append(kwargs) or SimpleNamespace(content=photo, model="fake")
+    )
+    service._detail_photo_ok = lambda data, refs, notes, **kwargs: checked.append((refs, kwargs)) or True
+    notes = []
+    output = service._detail_media_from_prompt(
+        "Show the product", [("locked-main", photo)], title="Scissors", category="Office",
+        count_budget=True, task_id=1, product_draft_id=2, ai_notes=notes,
+    )
+    assert len(output) == 1
+    assert output[0].review_status == "clear"
+    assert generated[0]["reference_values"] == checked[0][0] == ["locked-main"]
+    assert checked[0][1] == {"expected_product_count": 1, "require_person": False}
+    assert "PRODUCT COUNT LOCK: Show exactly 1" in generated[0]["prompt"]
+    prompt = generated[0]["prompt"]
+    assert prompt.index("PRODUCT IDENTITY LOCK") > prompt.index("wrong red variant")
+    assert "Ignore conflicting variants or colours" in prompt
+    assert any(note.startswith("detail_images:reference:sha256:") for note in notes)
+
+    # 质检服务不可用时保留该图待审，不再重复生成同类图片。
+    def verification_unavailable(data, refs, notes, **kwargs):
+        notes.append("detail_images:qc-failed:verification-unavailable")
+        return False
+
+    service._detail_photo_ok = verification_unavailable
+    before = len(generated)
+    unchecked = service._detail_media_from_prompt(
+        "Show product", [("locked-main", photo)], title="Scissors", category="Office",
+        count_budget=True, task_id=1, product_draft_id=2, ai_notes=[],
+    )
+    assert len(generated) == before + 1
+    assert len(unchecked) == 1
+    assert unchecked[0].review_reason == "verification-unavailable"
+
+    # 即使营销已经耗尽全部自由名额，两类详情仍各有两次真实生图机会。
+    root = image_budget.ImageBudget(18)
+    root.protect("auto-detail", 2)
+    root.protect("auto-person", 2)
+    while root.try_reserve():
+        pass
+    assert root.used == 14
+    monkeypatch.setattr(image_budget, "peek_budget", lambda *args: root)
+    service._detail_photo_ok = lambda *args, **kwargs: False
+    for prefix in ("detail_images", "detail_images:person-usage"):
+        failed = service._detail_media_from_prompt(
+            "Show product", [("locked-main", photo)], title="Scissors", category="Office",
+            count_budget=True, task_id=1, product_draft_id=2, note_prefix=prefix, ai_notes=[],
+        )
+        assert len(failed) == 2
+        assert all(item.review_status == "qc_failed" for item in failed)
+    assert root.used == 18
+    assert root.remaining == 0
+    assert "PERSON USAGE LOCK" in generated[-1]["prompt"]
+
+
+@pytest.mark.parametrize("response", ["", "not json", '{"issues": []}', '{"pass": false, "issues": ["no person"]}'])
+def test_detail_qc_rejects_invalid_or_failed_verdicts(monkeypatch, response) -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda content: "candidate"
+    monkeypatch.setattr(module, "detect_chinese_text", lambda content: False)
+    seen = []
+    def complete(messages, **kwargs):
+        seen.append(messages)
+        return response
+    monkeypatch.setattr(module, "DoubaoArkClient", lambda **kwargs: SimpleNamespace(complete=complete))
+    assert not service._detail_photo_ok(
+        b"photo", ["reference"], [], expected_product_count=1, require_person=True,
+    )
+    text = seen[0][1]["content"][-1]["text"]
+    assert "exactly 1" in text
+    assert "person" in text and "actual intended use" in text
+
+
+@pytest.mark.parametrize("kind", ["detail", "composed"])
+@pytest.mark.parametrize("first", ["invalid", "timeout", "product-error"])
+def test_quality_checks_retry_only_technical_failures_on_same_image(monkeypatch, kind, first) -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda content: "candidate"
+    monkeypatch.setattr(module, "detect_chinese_text", lambda content: False)
+    calls = []
+
+    def complete(messages, **kwargs):
+        calls.append(messages)
+        if len(calls) == 1:
+            if first == "timeout":
+                raise TimeoutError("offline")
+            if first == "product-error":
+                return '{"pass": false, "issues": ["wrong product"]}'
+            return "invalid json"
+        return '{"pass": true, "issues": []}'
+
+    monkeypatch.setattr(module, "DoubaoArkClient", lambda **kwargs: SimpleNamespace(complete=complete))
+    from wh_local.modules.product_processing import doubao_ark
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **kwargs: SimpleNamespace(complete=complete))
+    if kind == "detail":
+        passed = service._detail_photo_ok(b"photo", ["reference"], [])
+    else:
+        passed, _ = service._marketing_qc_composed(b"photo", ["reference"], "feature_cards", "S1", [])
+    assert passed is (first != "product-error")
+    assert len(calls) == (1 if first == "product-error" else 2)
+    if len(calls) == 2:
+        assert calls[0] == calls[1]
+
+
+def test_detail_qc_unavailable_is_not_pass(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda content: "candidate"
+    monkeypatch.setattr(module, "detect_chinese_text", lambda content: False)
+    def fail(*args, **kwargs):
+        raise TimeoutError("offline")
+    monkeypatch.setattr(module, "DoubaoArkClient", lambda **kwargs: SimpleNamespace(complete=fail))
+    notes = []
+    assert not service._detail_photo_ok(b"photo", ["reference"], notes)
+    assert "detail_images:qc-failed:verification-unavailable" in notes
+
+
+def test_single_marketing_copy_rejects_multi_size_claims(monkeypatch) -> None:
+    import json
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+
+    bad = {"key": "headline_hero", "headline": "One Scissors Three Sizes",
+           "subline": "A handy set for everyday use", "bullets": ["Sharp Blade", "Black Handle", "Paper Cutting"]}
+    good = {**bad, "headline": "Clean Everyday Cuts", "subline": "A handy tool for everyday paper cutting"}
+    responses = iter([bad, good])
+    monkeypatch.setattr(module, "DoubaoArkClient", lambda: SimpleNamespace(
+        complete=lambda messages: json.dumps({"copies": [next(responses)]}),
+    ))
+    service = object.__new__(module.ProductProcessingService)
+    notes = []
+    result = service._marketing_copy_set("Scissors set three sizes", "Office", ["headline_hero"], ai_notes=notes)
+    assert result["headline_hero"].headline == "Clean Everyday Cuts"
+    assert "marketing:copy:rejected-count:headline_hero" in notes
+
+
+def test_failed_detail_paths_remain_review_only() -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    service = object.__new__(ProductProcessingService)
+    service.preview_images = SimpleNamespace(
+        review_status_for_preview_url=lambda value, workspace: "qc_failed" if value == "failed" else "",
+    )
+    assert service._approved_detail_paths(["failed", "passed"], "default") == ["passed"]
+    def unavailable(*args):
+        raise RuntimeError("unavailable")
+    service.preview_images.review_status_for_preview_url = unavailable
+    assert service._approved_detail_paths(["unknown"], "default") == []
+
+
+def test_marketing_missing_material_is_not_retryable_link_failure() -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    completion = {"requested": ["headline_hero", "material_macro"], "completed": ["headline_hero"]}
+    verdict = ProductProcessingService._marketing_incomplete_failure(
+        completion, ["marketing:material_macro:skipped:no-evidence"],
+    )
+    assert verdict["retryable"] is False
+    assert verdict["error_type"] == "marketing_material_evidence_missing"
+    assert "换链接" not in verdict["operator_hint"]
+    technical = ProductProcessingService._marketing_incomplete_failure(completion, [])
+    assert technical["retryable"] is True
+    assert technical["error_type"] == "marketing_images_incomplete"
+    assert "链接本身未被判定失效" in technical["operator_hint"]
+
+
+def test_identity_anchor_uses_only_exact_source_url_cache() -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service.assets = SimpleNamespace(require_managed_file=lambda path: path)
+    service._marketing_reference_bytes = lambda path: b"photo" if path == "managed-main" else b""
+    rows = [
+        {"url": "other-model", "sync_status": "ready", "local_path": "managed-other"},
+        {"url": "main", "sync_status": "ready", "local_path": "managed-main"},
+    ]
+    service.repository = SimpleNamespace(list_source_images=lambda **kwargs: rows)
+    assert service._marketing_cached_anchor("main", 2, "default") == "managed-main"
+    rows.pop()
+    assert service._marketing_cached_anchor("main", 2, "default") == "main"
+
+
+def _material_texture_bytes(width: int = 800, height: int | None = None) -> bytes:
+    """真实斜纹像素供裁切及纹理质量门使用，不替换裁切或质量判断。"""
+    height = height if height is not None else width
+    image = Image.new("RGB", (width, height), (45, 50, 55))
+    draw = ImageDraw.Draw(image)
+    for x in range(-height, width, 12):
+        draw.line((x, 0, x + height, height), fill=(190, 195, 200), width=3)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def material_offline(monkeypatch):
+    import socket
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.infrastructure import ocr_gate
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    def no_network(*_args, **_kwargs):
+        pytest.fail("材质离线测试禁止真实网络和未预期的模型调用")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", no_network)
+    state = SimpleNamespace(
+        response='{"items": [{"index": 0, "label": "Woven Surface", "material": "fabric", '
+                 '"bbox": [200, 200, 700, 600], "confidence": 0.95}]}',
+        error=None, responses=[], calls=[], sources={}, notes=[], outcome={},
+    )
+
+    class FakeArk:
+        def __init__(self, **kwargs):
+            assert kwargs == {"usage_kind": "vision"}
+
+        def complete(self, messages, **kwargs):
+            state.calls.append((messages, kwargs))
+            if state.responses:
+                response = state.responses.pop(0)
+                if isinstance(response, Exception):
+                    raise response
+                return response
+            if state.error is not None:
+                raise state.error
+            return state.response
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeArk)
+    monkeypatch.setattr(ocr_gate, "detect_chinese_boxes", lambda _content: [])
+    monkeypatch.setattr(ocr_gate, "recognize_text", lambda _content: [])
+    monkeypatch.setattr(dimension_source_reuse, "subject_bbox_ratios", lambda _content: (0.1, 0.1, 0.9, 0.9))
+    service = object.__new__(ProductProcessingService)
+    service._marketing_reference_bytes = lambda value: state.sources[value]
+    service._marketing_subject_rgb_blocks = lambda _content: [(45.0, 50.0, 55.0)] * 9
+    service._marketing_palette_mismatch = lambda *_args, **_kwargs: False
+    state.service = service
+    return state
+
+
+@pytest.mark.parametrize("side,level", [(800, "closeup"), (1600, "macro")])
+def test_material_offline_preserves_real_crop_pixels_and_level(material_offline, side, level) -> None:
+    from wh_local.modules.product_processing.doubao_vision import VISION_TIMEOUT_SECONDS
+
+    state = material_offline
+    source = _material_texture_bytes(side)
+    state.sources["source"] = source
+    images = state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome, ai_notes=state.notes,
+    )
+    assert len(images) == 1
+    assert images[0][1] == "Woven Surface"
+    # bbox 加 8% 留边后的原始像素框；逐像素相等同时钉住未放大、未重绘。
+    box = tuple(round(value * side) for value in (0.16, 0.168, 0.74, 0.632))
+    with Image.open(BytesIO(source)) as original, Image.open(BytesIO(images[0][0])) as cropped:
+        expected = original.crop(box)
+        assert cropped.size == expected.size
+        assert cropped.size[0] < side and cropped.size[1] < side
+        assert cropped.tobytes() == expected.tobytes()
+    assert state.outcome == {
+        "status": "completed", "reason": "", "level": level,
+        "evidence": [{"source_index": 0, "bbox": [0.2, 0.2, 0.7, 0.6], "level": level}],
+        "rejections": [],
+    }
+    assert len(state.calls) == 1
+    messages, kwargs = state.calls[0]
+    assert kwargs == {"timeout": VISION_TIMEOUT_SECONDS}
+    assert "choose a wider" in messages[1]["content"][-1]["text"]
+    assert ("marketing:material:degraded:closeup" in state.notes) is (level == "closeup")
+
+
+def test_material_offline_evidence_indexes_original_reference_after_filtering_and_sorting(material_offline) -> None:
+    state = material_offline
+    state.sources = {
+        "low": _material_texture_bytes(320), "ordinary": _material_texture_bytes(800),
+        "high": _material_texture_bytes(1600),
+    }
+    images = state.service._marketing_material_images(
+        ["low", "ordinary", "high", "ordinary"], reference_bytes=state.sources["ordinary"],
+        outcome=state.outcome,
+    )
+    assert len(images) == 1
+    assert state.outcome["evidence"] == [
+        {"source_index": 2, "bbox": [0.2, 0.2, 0.7, 0.6], "level": "macro"},
+    ]
+    labels = [item["text"] for item in state.calls[0][0][1]["content"] if item["type"] == "text"]
+    assert "CANDIDATE 0" in labels and "CANDIDATE 1" in labels
+    assert "CANDIDATE 2" not in labels
+
+
+@pytest.mark.parametrize("width,height", [(320, 320), (639, 500), (800, 319)])
+def test_material_offline_low_resolution_skips_without_vision(material_offline, width, height) -> None:
+    state = material_offline
+    source = _material_texture_bytes(width, height)
+    state.sources["low"] = source
+    assert state.service._marketing_material_images(
+        ["low"], reference_bytes=source, outcome=state.outcome,
+    ) == []
+    assert state.outcome["status"] == "skipped"
+    assert state.outcome["reason"] == "resolution-insufficient"
+    assert state.calls == []
+
+
+@pytest.mark.parametrize("response,status,reason", [
+    ('{"items": []}', "skipped", "no-visible-evidence"),
+    ("not json", "failed", "verification-unavailable"),
+    ('{"items":', "failed", "verification-unavailable"),
+    ('{}', "failed", "verification-unavailable"),
+    ('{"items": null}', "failed", "verification-unavailable"),
+    ('{"items": [{"index": 0}]}', "failed", "candidates-rejected"),
+])
+def test_material_offline_only_valid_empty_items_skip(material_offline, response, status, reason) -> None:
+    state = material_offline
+    source = _material_texture_bytes()
+    state.sources["source"] = source
+    state.response = response
+    assert state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome,
+    ) == []
+    assert state.outcome["status"] == status
+    assert state.outcome["reason"] == reason
+    assert len(state.calls) == (2 if reason == "verification-unavailable" else 1)
+    if len(state.calls) == 2:
+        assert state.calls[0] == state.calls[1]
+
+
+@pytest.mark.parametrize("first_response", ["not json", '{"items":', TimeoutError("模拟超时")])
+def test_material_offline_retries_same_images_after_verification_error(material_offline, first_response) -> None:
+    state = material_offline
+    source = _material_texture_bytes()
+    state.sources["source"] = source
+    state.responses = [first_response, state.response]
+    images = state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome, ai_notes=state.notes,
+    )
+    assert len(images) == 1
+    assert state.outcome["status"] == "completed"
+    assert len(state.calls) == 2
+    assert state.calls[0] == state.calls[1]
+    assert "marketing:material:vision-retry" in state.notes
+
+
+def test_material_offline_vision_timeout_is_failure(material_offline) -> None:
+    state = material_offline
+    source = _material_texture_bytes()
+    state.sources["source"] = source
+    state.error = TimeoutError("离线模拟视觉超时")
+    assert state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome, ai_notes=state.notes,
+    ) == []
+    assert state.outcome["status"] == "failed"
+    assert state.outcome["reason"] == "verification-unavailable"
+    assert any(note.startswith("marketing:material:vision-error:") for note in state.notes)
+    assert len(state.calls) == 2
+    assert state.calls[0] == state.calls[1]
+
+
+@pytest.mark.parametrize("gate,note", [
+    ("text", "text-present"), ("chinese", "text-present"), ("ocr-error", "ocr-unavailable"),
+    ("subject-missing", "subject-unverified"), ("subject-small", None),
+    ("subject-error", "subject-unverified"),
+])
+def test_material_offline_visual_evidence_tolerates_auxiliary_detection_gaps(
+    material_offline, monkeypatch, gate, note,
+) -> None:
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+    from wh_local.modules.product_processing.infrastructure import ocr_gate
+
+    state = material_offline
+    source = _material_texture_bytes()
+    state.sources["source"] = source
+
+    def unavailable(_content):
+        raise RuntimeError("离线模拟检查失败")
+
+    if gate == "text":
+        monkeypatch.setattr(ocr_gate, "recognize_text", lambda _content: ["MODEL 123"])
+    elif gate == "chinese":
+        monkeypatch.setattr(ocr_gate, "detect_chinese_boxes", lambda _content: [(0, 0, 10, 10)])
+    elif gate == "ocr-error":
+        monkeypatch.setattr(ocr_gate, "recognize_text", unavailable)
+    else:
+        boxes = {"subject-missing": None, "subject-small": (0.1, 0.1, 0.2, 0.2)}
+        monkeypatch.setattr(
+            dimension_source_reuse, "subject_bbox_ratios",
+            unavailable if gate == "subject-error" else lambda _content: boxes[gate],
+        )
+    images = state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome, ai_notes=state.notes,
+    )
+    if gate == "subject-small":
+        assert images == []
+        assert state.outcome["status"] == "failed"
+        assert state.outcome["reason"] == "evidence-rejected"
+        assert state.outcome["rejections"] == ["subject-rejected"]
+        assert state.outcome["evidence"] == []
+    else:
+        assert len(images) == 1
+        assert state.outcome["status"] == "completed"
+        assert state.outcome["rejections"] == []
+        assert f"marketing:material:{note}" in state.notes
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "invalid-image"])
+def test_material_offline_unreadable_source_is_failure_not_resolution_skip(material_offline, failure) -> None:
+    state = material_offline
+    state.sources["broken"] = b"" if failure == "unavailable" else b"not-an-image"
+    assert state.service._marketing_material_images(
+        ["broken"], reference_bytes=_material_texture_bytes(), outcome=state.outcome,
+    ) == []
+    assert state.outcome["status"] == "failed"
+    assert state.outcome["reason"] == "source-unavailable"
+    assert state.calls == []
+
+
+@pytest.mark.parametrize("failure,status,reason,rejection", [
+    ("no-texture", "failed", "evidence-rejected", "crop-quality"),
+    ("small-crop", "skipped", "crop-insufficient", "crop-insufficient"),
+])
+def test_material_offline_real_crop_distinguishes_quality_from_resolution(
+    material_offline, failure, status, reason, rejection,
+) -> None:
+    state = material_offline
+    source = _photo_bytes(800) if failure == "no-texture" else _material_texture_bytes()
+    state.sources["source"] = source
+    if failure == "small-crop":
+        state.response = state.response.replace("[200, 200, 700, 600]", "[200, 200, 300, 300]")
+    assert state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome,
+    ) == []
+    assert state.outcome["status"] == status
+    assert state.outcome["reason"] == reason
+    assert state.outcome["rejections"] == [rejection]
+    assert state.outcome["evidence"] == []
+
+
+def test_material_offline_color_rejection_fails_before_vision(material_offline) -> None:
+    state = material_offline
+    source = _material_texture_bytes()
+    state.sources["source"] = source
+    checked = []
+
+    def reject_color(*_args, **kwargs):
+        checked.append(kwargs)
+        return True
+
+    state.service._marketing_palette_mismatch = reject_color
+    assert state.service._marketing_material_images(
+        ["source"], reference_bytes=source, outcome=state.outcome,
+    ) == []
+    assert state.outcome["status"] == "failed"
+    assert state.outcome["reason"] == "color-rejected"
+    assert checked == [{"require_all": False}]
+    assert state.calls == []
+
+
+def test_material_offline_color_filter_accepts_majority_matching_blocks(material_offline) -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    state = material_offline
+    source = _material_texture_bytes()
+    anchor = _material_texture_bytes(1600)
+    state.sources["source"] = source
+    matching = (45.0, 50.0, 55.0)
+    other = (245.0, 245.0, 245.0)
+    state.service._marketing_subject_rgb_blocks = lambda content: (
+        [matching] * 9 if content == anchor else [matching] * 5 + [other] * 4
+    )
+    state.service._marketing_palette_mismatch = ProductProcessingService._marketing_palette_mismatch
+    images = state.service._marketing_material_images(
+        ["source"], reference_bytes=anchor, outcome=state.outcome,
+    )
+    assert len(images) == 1
+    assert state.outcome["status"] == "completed"
+    assert len(state.calls) == 1
+
+
+@pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence", "crop-insufficient"])
+def test_material_required_templates_exempt_only_confirmed_material_skip(reason) -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    completion = {
+        "requested": ["headline_hero", "material_macro", "feature_cards"],
+        "completed": ["headline_hero"],
+        "skipped": {"material_macro": reason, "feature_cards": reason},
+        "material": {"status": "skipped", "reason": reason},
+    }
+    assert ProductProcessingService._marketing_required_templates(completion) == ["headline_hero", "feature_cards"]
+    completion["requested"] = ["material_macro"]
+    assert ProductProcessingService._marketing_required_templates(completion) == []
+
+
+@pytest.mark.parametrize("skipped,material", [
+    ({"material_macro": "no-visible-evidence"}, {}),
+    ({}, {"status": "skipped", "reason": "no-visible-evidence"}),
+    ({"material_macro": "no-visible-evidence"}, {"status": "failed", "reason": "no-visible-evidence"}),
+    ({"material_macro": "no-visible-evidence"}, {"status": "completed", "reason": "no-visible-evidence"}),
+    ({"material_macro": "resolution-insufficient"}, {"status": "skipped", "reason": "no-visible-evidence"}),
+    ({"material_macro": "evidence-rejected"}, {"status": "skipped", "reason": "evidence-rejected"}),
+    ({"material_macro": "qc_failed"}, {"status": "skipped", "reason": "qc_failed"}),
+    ({"material_macro": "verification-unavailable"}, {"status": "skipped", "reason": "verification-unavailable"}),
+    (["material_macro"], {"status": "skipped", "reason": "no-visible-evidence"}),
+    ({"material_macro": "no-visible-evidence"}, "skipped"),
+])
+def test_material_required_templates_reject_forged_or_failed_skip(skipped, material) -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    completion = {"requested": ["material_macro", "headline_hero"], "skipped": skipped, "material": material}
+    assert ProductProcessingService._marketing_required_templates(completion) == ["material_macro", "headline_hero"]
+
+
+@pytest.mark.parametrize("extra_missing,detail,person", [
+    ("feature_cards", True, True), ("", False, True), ("", True, False),
+    ("feature_cards", False, False),
+])
+def test_material_legacy_no_evidence_never_masks_mixed_failure(extra_missing, detail, person) -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    completion = {
+        "requested": ["headline_hero", "material_macro"] + ([extra_missing] if extra_missing else []),
+        "completed": ["headline_hero"], "auto_detail": detail, "auto_person": person,
+    }
+    verdict = ProductProcessingService._marketing_incomplete_failure(
+        completion, ["marketing:material_macro:skipped:no-evidence"],
+    )
+    assert verdict["failure_class"] == "technical_retryable"
+    assert verdict["error_type"] == "marketing_images_incomplete"
+    assert verdict["retryable"] is True

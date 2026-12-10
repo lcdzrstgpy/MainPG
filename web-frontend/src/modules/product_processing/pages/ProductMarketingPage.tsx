@@ -27,7 +27,8 @@ const API_BASE = '/api/product-processing';
 const SCHEMES_STORAGE_KEY = 'pp.marketing.schemes.v1';
 const SCHEME_KEYS = ['A', 'B', 'C'] as const;
 const MAX_SCHEMES = SCHEME_KEYS.length;
-const PAGE_SIZES = [24, 48, 96] as const;
+const MAX_MARKETING_PRODUCTS = 50;
+const PAGE_SIZES = [25, 50, 100] as const;
 
 type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
@@ -42,13 +43,15 @@ type TemplateKey =
   | 'infographic_hero'
   | 'infographic_details'
   | 'headline_hero'
-  | 'feature_cards';
+  | 'feature_cards'
+  | 'material_macro';
 
 const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
-  { key: 'infographic_hero', label: '信息图·卖点场景', hint: '标题 + 3 条利益点 + 真实场景卡，内容模块按商品自动换' },
-  { key: 'infographic_details', label: '使用场景图', hint: '满幅生活场景 + 底部一句短词' },
-  { key: 'headline_hero', label: '大字卖点', hint: '平面海报：顶部大标题 + 产品主视觉，纯色影棚底、零环境' },
-  { key: 'feature_cards', label: '细节标注', hint: '主图编号引线 + 一一对应的 2×2 真实细节裁切；不可靠的部位自动略过' },
+  { key: 'infographic_hero', label: '卖点焦点', hint: '左侧短卖点、右侧完整商品，底部优先展示 2–3 张不同部位的清晰特写' },
+  { key: 'infographic_details', label: '真实使用', hint: '满幅真实使用照片，只留一句简短场景说明' },
+  { key: 'headline_hero', label: '影棚主视觉', hint: '完整商品大主体 + 一句短标题，干净影棚背景，不放小卡片' },
+  { key: 'feature_cards', label: '细节标注', hint: '大幅完整商品图 + 1–4 个准确编号和对应局部特写；不可靠就少展示' },
+  { key: 'material_macro', label: '材质工艺', hint: '真实材质局部大幅展示，可配一张辅助证据；无可靠纹理时不出图' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；
@@ -66,7 +69,7 @@ const TEMPLATE_KEYS = new Set<string>([...SINGLE_TEMPLATES, ...SET_TEMPLATES].ma
 const DEFAULT_TEMPLATES: TemplateKey[] = ['infographic_hero', 'infographic_details'];
 const DEFAULT_SET_TEMPLATES: TemplateKey[] = ['set_scene', 'set_family', 'set_lineup', 'set_cards', 'set_value'];
 
-/** 单件最多 4 个版式；套装要讲故事，放开到 6 个。 */
+/** 单件最多 4 个版式（含可选材质微距）；套装要讲故事，放开到 6 个。 */
 function templateLimitForMode(mode?: 'single' | 'set'): number {
   return mode === 'set' ? 6 : 4;
 }
@@ -437,29 +440,47 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const toggleDraft = (id: number) => {
+    if (submitting) return;
+    if (!assignments[id] && totalSelected >= MAX_MARKETING_PRODUCTS) {
+      setError(`精选处理每次最多 ${MAX_MARKETING_PRODUCTS} 个商品（所有方案合计），请先取消部分选择`);
+      return;
+    }
+    setError('');
     setAssignments((current) => {
       const next = { ...current };
       if (next[id] === activeKey) delete next[id];
-      else next[id] = activeKey;
+      else if (next[id] || Object.keys(next).length < MAX_MARKETING_PRODUCTS) next[id] = activeKey;
       return next;
     });
   };
 
   const addToActiveScheme = (ids: number[]) => {
-    // 批量只补「还没归属方案」的商品：不把其他方案已选中的商品偷偷搬走。
-    const addable = ids.filter((id) => !assignments[id]);
+    if (submitting) return;
+    // 跨方案共用 50 个名额；不把其他方案已选中的商品偷偷搬走。
+    const remaining = Math.max(0, MAX_MARKETING_PRODUCTS - totalSelected);
+    if (!remaining) {
+      setError(`精选处理每次最多 ${MAX_MARKETING_PRODUCTS} 个商品（所有方案合计），请分批处理`);
+      return;
+    }
+    const candidates = [...new Set(ids)].filter((id) => !assignments[id]);
+    const addable = candidates.slice(0, remaining);
     if (!addable.length) {
       setNotice(ids.length ? '这些商品都已归属其他方案' : '当前筛选没有可加入的商品');
       setError('');
       return;
     }
-    if (addable.length > 100 && !window.confirm(`将 ${addable.length} 个商品加入方案 ${activeKey}，是否继续？`)) return;
     setAssignments((current) => {
       const next = { ...current };
-      for (const id of addable) if (!next[id]) next[id] = activeKey;
+      let slots = Math.max(0, MAX_MARKETING_PRODUCTS - Object.keys(next).length);
+      for (const id of addable) {
+        if (!next[id] && slots > 0) {
+          next[id] = activeKey;
+          slots -= 1;
+        }
+      }
       return next;
     });
-    setNotice(`已把 ${addable.length} 个商品加入方案 ${activeKey}`);
+    setNotice(`已把 ${addable.length} 个商品加入方案 ${activeKey}${candidates.length > addable.length ? `；每次最多 ${MAX_MARKETING_PRODUCTS} 个，剩余商品请分批处理` : ''}`);
     setError('');
   };
 
@@ -551,6 +572,11 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
       setError('先在画廊里选择商品');
       return;
     }
+    const selectedCount = entries.reduce((sum, entry) => sum + entry.ids.length, 0);
+    if (selectedCount > MAX_MARKETING_PRODUCTS) {
+      setError(`精选处理每次最多 ${MAX_MARKETING_PRODUCTS} 个商品（所有方案合计），请分批处理`);
+      return;
+    }
     const missingTemplates = entries.find((entry) => !entry.scheme.templates.length);
     if (missingTemplates) {
       setError(`方案 ${missingTemplates.scheme.key} 至少选 1 个版式`);
@@ -631,8 +657,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         </div>
         <dl className="pm-hero-stats">
           <div><dt>待精选</dt><dd>{drafts.length}</dd></div>
-          <div><dt>已选</dt><dd>{totalSelected}</dd></div>
-          <div><dt>预计产出（约）</dt><dd>{totalImages} 张</dd></div>
+          <div><dt>已选 / 上限</dt><dd>{totalSelected} / {MAX_MARKETING_PRODUCTS}</dd></div>
         </dl>
       </section>
 
@@ -843,7 +868,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
           <button
             type="button"
             className="pm-start"
-            disabled={!totalSelected || submitting}
+            disabled={!totalSelected || totalSelected > MAX_MARKETING_PRODUCTS || submitting}
             onClick={() => void start()}
           >
             {submitting ? '提交中…' : `开始精选（共 ${totalSelected} 个商品 / ${totalImages} 张图）`}

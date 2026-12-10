@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..domain.models import DailySelectionHandoffEnvelope, DailySelectionRun, SiteCode, TargetLanguage
+from ..domain.models import MAX_MARKETING_PRODUCTS, DailySelectionHandoffEnvelope, DailySelectionRun, SiteCode, TargetLanguage
 
 PROCESSING_SCOPE_OPTIONS = {
     "title": "标题",
@@ -278,6 +278,12 @@ class DraftProcessRequest(BaseModel):
                 self.qualification_mode = "standard"
         if self.include_product_video:
             self.product_video_template = True
+        if self.marketing_images:
+            effective_ids = list(dict.fromkeys(value for value in self.draft_ids if value > 0))
+            if self.max_products > 0:
+                effective_ids = effective_ids[:self.max_products]
+            if len(effective_ids) > MAX_MARKETING_PRODUCTS:
+                raise ValueError(f"精选处理每次最多 {MAX_MARKETING_PRODUCTS} 个商品，请分批处理")
         if not self.marketing_images:
             # 没跑营销图时套装模式无意义，归一成 single 防脏数据进 settings。
             self.marketing_mode = "single"

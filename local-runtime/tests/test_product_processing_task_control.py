@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import time
+from contextlib import nullcontext
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -782,3 +784,211 @@ def test_heal_terminal_orphan_items_marks_failed_and_releases_drafts(tmp_path: P
 
     drafts = service.repository.get_drafts([draft_b_id], workspace_id="local")
     assert drafts and drafts[0]["status"] == "draft"
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+@pytest.mark.parametrize("pending_status", ["pending", "running"])
+def test_execute_budget_reset_only_targets_current_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preserve: bool, pending_status: str
+) -> None:
+    from wh_local.modules.product_processing.domain import image_budget
+
+    service = _service(tmp_path)
+    task, item_a, item_b = _task_with_two_items(service)
+    service.repository.update_item_progress(
+        task["id"], int(item_a["item_id"]), status="completed",
+        result={"optimized_title": "done"}, workspace_id="local",
+    )
+    service.repository.update_item_progress(
+        task["id"], int(item_b["item_id"]), status=pending_status, workspace_id="local",
+    )
+    draft_ids = [int(item["product_draft_id"]) for item in (item_a, item_b)]
+    image_budget.reset_budget(task["id"], draft_ids)
+    budgets = [image_budget.budget_for(task["id"], draft_id) for draft_id in draft_ids]
+    for budget in budgets:
+        assert budget.try_reserve()
+    monkeypatch.setattr(service, "_process_one", lambda *args, **kwargs: None)
+
+    try:
+        service._execute_task_impl(task["id"], "local", preserve_image_budget=preserve)
+
+        assert image_budget.peek_budget(task["id"], draft_ids[0]) is budgets[0]
+        assert budgets[0].used == 1
+        if preserve:
+            assert image_budget.peek_budget(task["id"], draft_ids[1]) is budgets[1]
+            assert budgets[1].used == 1
+        else:
+            assert image_budget.peek_budget(task["id"], draft_ids[1]) is None
+    finally:
+        image_budget.reset_budget(task["id"], draft_ids)
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+@pytest.mark.parametrize("preflight", [False, True])
+def test_execute_entry_forwards_budget_flag(
+    monkeypatch: pytest.MonkeyPatch, preserve: bool, preflight: bool
+) -> None:
+    service = object.__new__(ProductProcessingService)
+    task = {"status": "queued", "preflight_only": preflight}
+    monkeypatch.setattr(service, "_require_task", lambda *args: task)
+    monkeypatch.setattr(service, "_task_remote_token", lambda *args: "test-token")
+    service._task_execution_gate = nullcontext()
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        service, "_execute_task_impl",
+        lambda *args, **kwargs: calls.append(("impl", args, kwargs)) or task,
+    )
+    monkeypatch.setattr(
+        service, "_execute_task_direct",
+        lambda *args, **kwargs: calls.append(("direct", args, kwargs)) or task,
+    )
+
+    if preserve:
+        service._execute_task(1, "local", preserve_image_budget=True)
+    else:
+        service._execute_task(1, "local")
+
+    assert calls == [(
+        "impl" if preflight else "direct",
+        (1, "local") if preflight else (1, "local", "test-token"),
+        {"preserve_image_budget": preserve},
+    )]
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_execute_direct_forwards_budget_flag_without_external_calls(
+    monkeypatch: pytest.MonkeyPatch, preserve: bool
+) -> None:
+    service = object.__new__(ProductProcessingService)
+    task = {"settings": {}, "items": []}
+    monkeypatch.setattr(service, "_require_task", lambda *args: task)
+    monkeypatch.setattr(service, "_required_direct_providers", lambda *args, **kwargs: set())
+    monkeypatch.setattr(service, "_settle_open_batch", lambda *args: None)
+    service._task_execution_gate = nullcontext()
+    monkeypatch.setattr(
+        service_module, "_batch_billing_client",
+        lambda: SimpleNamespace(freeze_batch_points=lambda *args: {"freeze_id": "test-only", "keys": []}),
+    )
+    monkeypatch.setattr(service_module, "_billing_call_with_retry", lambda func, *args: func(*args))
+    monkeypatch.setattr(service_module, "_remember_batch_freeze", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service_module, "merge_builtin_keys", lambda *args: {})
+    monkeypatch.setattr(service_module, "parse_image_plan", lambda *args: None)
+    monkeypatch.setattr(service_module, "image_chain_supplied", lambda *args: False)
+    monkeypatch.setattr(service_module, "local_image_chain", lambda: None)
+    monkeypatch.setattr(service_module, "server_ai_context", lambda *args, **kwargs: nullcontext())
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service, "_execute_task_impl",
+        lambda *args, **kwargs: calls.append(kwargs) or task,
+    )
+
+    service._execute_task_direct(1, "local", "test-token", preserve_image_budget=preserve)
+
+    assert calls == [{"preserve_image_budget": preserve}]
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_resume_preserves_completed_and_pending_image_budgets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, async_mode: bool
+) -> None:
+    from wh_local.modules.product_processing.domain import image_budget
+
+    service = _service(tmp_path)
+    task, item_a, item_b = _task_with_two_items(service)
+    task_id = int(task["id"])
+    service.repository.merge_task_settings(task_id, "local", async_mode=async_mode)
+    service.repository.update_item_progress(
+        task_id, int(item_a["item_id"]), status="completed",
+        result={"optimized_title": "done"}, workspace_id="local",
+    )
+    service.repository.set_task_status(task_id, "running", "local")
+    service.pause_task(task_id, "local")
+    draft_ids = [int(item["product_draft_id"]) for item in (item_a, item_b)]
+    image_budget.reset_budget(task_id, draft_ids)
+    budgets = [image_budget.budget_for(task_id, draft_id) for draft_id in draft_ids]
+    for budget in budgets:
+        for _ in range(budget.total):
+            assert budget.try_reserve()
+    monkeypatch.setattr(service, "_process_one", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service_module, "ocr_gate_enabled", lambda: False)
+    calls: list[bool] = []
+
+    def execute_without_billing(
+        tid: int, workspace_id: str, *, preserve_image_budget: bool
+    ) -> dict[str, Any]:
+        calls.append(preserve_image_budget)
+        return service._execute_task_impl(
+            tid, workspace_id, preserve_image_budget=preserve_image_budget
+        )
+
+    monkeypatch.setattr(service, "_execute_task", execute_without_billing)
+    workers = []
+    original_thread = service_module.threading.Thread
+
+    def record_thread(*args: Any, **kwargs: Any) -> Any:
+        worker = original_thread(*args, **kwargs)
+        if str(kwargs.get("name", "")).startswith("pp-task-"):
+            workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(service_module.threading, "Thread", record_thread)
+    try:
+        service.resume_task(task_id, "local", remote_token="test-token")
+        if async_mode:
+            assert len(workers) == 1
+            workers[0].join(timeout=10)
+            assert not workers[0].is_alive()
+        else:
+            assert workers == []
+
+        assert calls == [True]
+        for draft_id, budget in zip(draft_ids, budgets):
+            assert image_budget.peek_budget(task_id, draft_id) is budget
+            assert budget.used == budget.total
+            assert not budget.try_reserve()
+        final = service.repository.get_task(task_id, "local")
+        assert final["status"] == "paused"
+        assert final["items"][0]["status"] == "completed"
+        assert final["items"][1]["status"] in {"pending", "running"}
+    finally:
+        for worker in workers:
+            worker.join(timeout=10)
+        image_budget.reset_budget(task_id, draft_ids)
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_background_execution_preserves_flag_and_legacy_mock_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preserve: bool
+) -> None:
+    service = _service(tmp_path)
+    task, _item_a, _item_b = _task_with_two_items(service)
+    task_id = int(task["id"])
+    monkeypatch.setattr(service_module, "ocr_gate_enabled", lambda: False)
+    calls: list[tuple] = []
+    if preserve:
+        def execute(tid: int, workspace_id: str, *, preserve_image_budget: bool) -> dict:
+            calls.append((tid, workspace_id, preserve_image_budget))
+            return {}
+    else:
+        def execute(tid: int, workspace_id: str) -> dict:
+            calls.append((tid, workspace_id))
+            return {}
+    monkeypatch.setattr(service, "_execute_task", execute)
+    workers = []
+    original_thread = service_module.threading.Thread
+
+    def record_thread(*args: Any, **kwargs: Any) -> Any:
+        worker = original_thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(service_module.threading, "Thread", record_thread)
+    if preserve:
+        launched = service._launch_background_execute(task_id, "local", preserve_image_budget=True)
+    else:
+        launched = service._launch_background_execute(task_id, "local")
+    assert launched is True
+    assert len(workers) == 1
+    workers[0].join(timeout=10)
+    assert not workers[0].is_alive()
+    assert calls == [(task_id, "local", True) if preserve else (task_id, "local")]

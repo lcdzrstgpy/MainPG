@@ -237,10 +237,16 @@ def _mask_session(model_name: str = _DEFAULT_MASK_MODEL) -> Any | None:
         if name not in _SESSIONS and name not in _SESSION_ERRORS:
             try:
                 bundled = _bundled_rembg_home()
-                if bundled is not None:
-                    # 只在不覆盖用户既有配置时接管，避免影响本机已有的 ~/.u2net。
-                    os.environ.setdefault("REMBG_HOME", str(bundled))
                 from rembg import new_session  # type: ignore
+                from rembg.sessions.base import BaseSession  # type: ignore
+
+                if bundled is not None:
+                    if hasattr(BaseSession, "model_dir"):
+                        os.environ.setdefault("REMBG_HOME", str(bundled))
+                    elif name == _DEFAULT_MASK_MODEL and not os.getenv("REMBG_HOME"):
+                        weights_dir = bundled / "models" / name
+                        if (weights_dir / f"{name}.onnx").is_file():
+                            os.environ.setdefault("U2NET_HOME", str(weights_dir))
 
                 _SESSIONS[name] = new_session(name)
             except Exception as exc:  # 权重缺失/依赖不全：后续直接走回退，不再重试
