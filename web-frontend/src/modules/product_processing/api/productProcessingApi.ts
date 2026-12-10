@@ -251,6 +251,54 @@ export function regeneratePreviewDetail(
   );
 }
 
+export type PreviewImageRegenRequestItem = {
+  asset_id: string;
+  /** 该图的修改提示词；留空时走「整体更清晰/更保真」的默认增强。 */
+  prompt: string;
+};
+
+export type PreviewImageRegenJobItem = {
+  asset_id: string;
+  status: "pending" | "running" | "completed" | "failed";
+  error: string;
+  new_asset_id?: string;
+};
+
+export type PreviewImageRegenJob = {
+  job_id: string;
+  status: "running" | "completed" | "partial" | "failed";
+  total: number;
+  done: number;
+  failed: number;
+  error: string;
+  items: PreviewImageRegenJobItem[];
+};
+
+export function regeneratePreviewImages(
+  ctx: ApiContext,
+  taskId: number,
+  draftId: number,
+  items: PreviewImageRegenRequestItem[],
+): Promise<{ job_id: string; status: string; total: number }> {
+  return ppRequest(
+    ctx,
+    `/api/product-processing/tasks/${taskId}/preview/items/${draftId}/regenerate-images`,
+    { method: "POST", body: { items } },
+  );
+}
+
+export function getPreviewImageRegenJob(
+  ctx: ApiContext,
+  taskId: number,
+  draftId: number,
+  jobId: string,
+): Promise<PreviewImageRegenJob> {
+  return ppRequest(
+    ctx,
+    `/api/product-processing/tasks/${taskId}/preview/items/${draftId}/regen-jobs/${encodeURIComponent(jobId)}`,
+  );
+}
+
 export function finalizeProductPreview(
   ctx: ApiContext,
   taskId: number,

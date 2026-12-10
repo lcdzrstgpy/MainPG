@@ -187,6 +187,11 @@ class DraftProcessRequest(BaseModel):
     scene_style: str = "ornate"
     # 主图背景：scene=主图也用场景背景（默认，客户反馈纯白单调）；white=主图保持纯白。
     main_background: str = "scene"
+    # 主图是否用白底商品图：默认 False（主图用拼接场景图），True 时轮播首图换成白底图。
+    white_main: bool = False
+    # 设计师模式：底图生成后，本地把这 4 张底图下游派生成电商设计图（S1 大字报 / S2 画框卡 /
+    # S5 卖点条，1:1、全英文），追加进轮播图。默认关闭；开启时额外消耗 1 次 LLM 文案。
+    designer_mode: bool = False
     # 麻将专业模式：AI 只出空白牌，牌面字/花纹由本地图案库扣取后回贴（不重画图案）。
     mahjong_mode: bool = False
     # 麻将出图方式：ai=AI 生图（默认）；3d=本地 Blender 建模渲染（字纹真实、尺寸一致，但没有台面实景）。
@@ -394,6 +399,23 @@ class PreviewExcludeRequest(BaseModel):
 
     draft_ids: list[int] = Field(default_factory=list)
     excluded: bool = True
+
+
+class PreviewImageRegenItem(BaseModel):
+    """单张重做请求：asset_id 为预检图片的资产 id，prompt 为该张的修改提示词。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(min_length=1, max_length=64)
+    prompt: str = Field(default="", max_length=600)
+
+
+class PreviewImageRegenRequest(BaseModel):
+    """批量重做：一次提交多张（每张可带自己的提示词）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PreviewImageRegenItem] = Field(default_factory=list)
 
 
 class MiaoshouExportRequest(BaseModel):

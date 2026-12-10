@@ -65,6 +65,7 @@ from .schemas import (
     PreviewAssetImportRequest,
     PreviewExcludeRequest,
     PreviewFinalizeRequest,
+    PreviewImageRegenRequest,
     PreviewSaveRequest,
     PromptTemplateRequest,
     PromptUpdateRequest,
@@ -1031,6 +1032,37 @@ def create_product_processing_router(
             service.regenerate_preview_detail_images,
             task_id,
             int(draft_id),
+            workspace_id=_workspace(workspace_id),
+        )
+
+    @router.post("/tasks/{task_id}/preview/items/{draft_id}/regenerate-images")
+    def start_preview_image_regen(
+        task_id: int,
+        draft_id: int,
+        body: PreviewImageRegenRequest,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        # 重做 AI 底图比较慢（单张 60-90s）：立即返回 job_id，前端轮询进度。
+        return _call(
+            service.start_preview_image_regen,
+            task_id,
+            int(draft_id),
+            [item.model_dump() for item in body.items],
+            workspace_id=_workspace(workspace_id),
+        )
+
+    @router.get("/tasks/{task_id}/preview/items/{draft_id}/regen-jobs/{job_id}")
+    def preview_image_regen_job(
+        task_id: int,
+        draft_id: int,
+        job_id: str,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        return _call(
+            service.preview_image_regen_job,
+            task_id,
+            int(draft_id),
+            job_id,
             workspace_id=_workspace(workspace_id),
         )
 

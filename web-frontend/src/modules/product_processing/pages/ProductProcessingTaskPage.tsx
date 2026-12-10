@@ -271,9 +271,13 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       dimensionCard: false,
       // 场景风格：默认花哨（花艺/礼赠/丝绒/镜面），按需再切极简或生活。
       sceneStyle: 'ornate',
+      // 主图默认用「拼接的场景图」；勾选后本批次统一改用白底商品图。
+      whiteMain: false,
       // 麻将专业模式默认关闭；开启后默认仍走 AI 生图，需要时再切 3D 渲染。
       mahjongMode: false,
       mahjongRender: 'ai',
+      // 设计师模式默认勾选：底图生成后自动派生 3 张电商设计图（全英文）追加进轮播。
+      designerMode: true,
     }
   );
   const imageSelection: PhotoSelection = {
@@ -982,14 +986,18 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         dimension_card: options.dimensionCard === true,
         // 场景风格：smart / minimal / lifestyle / ornate（后端按档位给四格分配不同背景族）
         scene_style: options.sceneStyle || 'ornate',
-        // 主图背景：scene=主图也带场景背景（默认）；white=主图保持纯白
-        main_background: options.mainBackground || 'scene',
+        // 主图背景：勾了「白底主图」就出纯白底，否则场景背景；批次统一生效。
+        main_background: options.whiteMain === true ? 'white' : 'scene',
+        // 主图是否用白底商品图：默认 false（主图=拼接场景图），批次勾选后置 true
+        white_main: options.whiteMain === true,
         // 手选的系统背景底板；空=按品类自动选片段
         background_template: options.backgroundTemplate || '',
         // 麻将专业模式：AI 只出空白牌，字/花纹由本地图案库回贴。
         mahjong_mode: options.mahjongMode === true,
         // 麻将出图方式：ai=AI 生图；3d=本地 Blender 渲染。
         mahjong_render: options.mahjongRender === '3d' ? '3d' : 'ai',
+        // 设计师模式：底图生成后本地派生设计图（S1/S2/S5）追加进轮播。
+        designer_mode: options.designerMode === true,
         // 兼容旧 API 字段；新任务统一走智能生图策略，不再由用户选择。
         image_generation_count: 4,
         // SKU 原图可用性分类（处理设置页检测结果）：写入草稿预检覆盖，导出按此分流。
@@ -1282,17 +1290,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <option value="smart">智能混合 · 按批次轮换</option>
                 </select>
               </label>
-              <label title="主图背景：场景背景会让主图也带真实台面与背景（默认，解决纯白单调）；纯白则保持死白底">
-                主图背景
-                <select
-                  value={options.mainBackground || 'scene'}
-                  onChange={(e) => setOptions((p) => ({ ...p, mainBackground: e.target.value as ProductProcessingOptions['mainBackground'] }))}
-                >
-                  <option value="scene">场景背景（默认）</option>
-                  <option value="white">纯白底</option>
-                </select>
+              <label title="勾选后本批次主图统一用纯白底商品图；不勾选则主图用拼接的场景图（默认）">
+                <span className="verify-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={options.whiteMain === true}
+                    onChange={(e) => setOptions((p) => ({ ...p, whiteMain: e.target.checked }))}
+                  />
+                  使用白底图作为主图
+                </span>
               </label>
-              {options.mainBackground !== 'white' ? (
+              {options.whiteMain !== true ? (
                 <div className={`verify-bg-picker${bgPickerOpen ? ' is-open' : ''}`}>
                   <div className="verify-bg-picker-head">
                     <strong>背景模板</strong>
@@ -1433,6 +1441,15 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   />
                   <span>自动烧制尺寸图</span>
                   <span className="verify-sub">第 4 格尺寸卡 · 默认关闭，按品类开启</span>
+                </label>
+                <label className="verify-scope-check verify-inline-check" title="开启后，4 张底图生成完再由本地程序派生出 3 张电商设计图（大字报 / 画框卡 / 卖点条，1:1、全英文）追加进轮播。只多 1 次 AI 文案调用，不再额外生图；文案失败自动用标题保底。">
+                  <input
+                    type="checkbox"
+                    checked={options.designerMode === true}
+                    onChange={(e) => setOptions((p) => ({ ...p, designerMode: e.target.checked }))}
+                  />
+                  <span>设计师模式</span>
+                  <span className="verify-sub">底图派生 3 张设计图追加轮播 · 1 次文案</span>
                 </label>
                 <label className="verify-scope-check verify-inline-check" title="麻将/牌类专用：AI 只画空白牌体，牌面的字与花纹从你的原图抠成图案库后本地回贴，避免 AI 造字错纹。同一批不会重复贴同一个花纹；图案库按品类+标题缓存复用">
                   <input

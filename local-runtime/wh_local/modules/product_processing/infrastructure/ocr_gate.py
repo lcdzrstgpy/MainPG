@@ -390,6 +390,69 @@ def detect_chinese_boxes(content: bytes) -> list[tuple[int, int, int, int]] | No
     return boxes
 
 
+def recognize_text_boxes(
+    content: bytes, *, max_edge: int = 1536
+) -> list[tuple[str, tuple[int, int, int, int], float]] | None:
+    """返回全量文字及其原图像素框 ``[(text, (x0, y0, x1, y1), score)]``。
+
+    与 ``detect_chinese_boxes`` 的唯一差异是不过滤语种：尺寸图改版要同时拿到中文
+    标签与「数字+单位」框，才能原位擦除并按同一坐标重绘。引擎不可用/失败返回 None。
+    """
+    engine = _get_engine()
+    if engine is None:
+        return None
+    try:
+        import numpy as np  # type: ignore
+        from PIL import Image  # type: ignore
+
+        with _OCR_INFERENCE_SEMAPHORE:
+            opened = Image.open(io.BytesIO(content)).convert("RGB")
+            full_width, full_height = opened.size
+            scale = 1.0
+            if max(full_width, full_height) > max_edge:
+                scale = max_edge / float(max(full_width, full_height))
+                opened = opened.resize(
+                    (
+                        max(1, int(full_width * scale)),
+                        max(1, int(full_height * scale)),
+                    ),
+                    Image.LANCZOS,
+                )
+            result, _elapse = engine(np.array(opened))
+    except Exception:
+        return None
+    boxes: list[tuple[str, tuple[int, int, int, int], float]] = []
+    inverse = 1.0 / scale if scale else 1.0
+    for line in result or []:
+        if not isinstance(line, (list, tuple)) or len(line) < 2:
+            continue
+        text = str(line[1] or "").strip()
+        if not text:
+            continue
+        score = float(line[2]) if len(line) > 2 and isinstance(line[2], (int, float)) else 1.0
+        points = line[0]
+        if not isinstance(points, (list, tuple)) or len(points) < 2:
+            continue
+        try:
+            xs = [float(point[0]) for point in points]
+            ys = [float(point[1]) for point in points]
+        except (TypeError, ValueError, IndexError):
+            continue
+        boxes.append(
+            (
+                text,
+                (
+                    max(0, int(min(xs) * inverse)),
+                    max(0, int(min(ys) * inverse)),
+                    max(1, int(max(xs) * inverse)),
+                    max(1, int(max(ys) * inverse)),
+                ),
+                score,
+            )
+        )
+    return boxes
+
+
 def erase_chinese_text(
     content: bytes, *, pad_ratio: float = 0.18
 ) -> tuple[bytes, int]:

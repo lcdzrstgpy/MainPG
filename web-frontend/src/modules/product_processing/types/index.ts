@@ -209,8 +209,12 @@ export interface ProductProcessingOptions {
   sceneStyle?: 'smart' | 'minimal' | 'lifestyle' | 'ornate';
   /** 主图背景：scene 主图也用场景背景（默认）/ white 主图保持纯白。 */
   mainBackground?: 'scene' | 'white';
+  /** 主图用白底商品图：默认关闭（主图用拼接场景图）；开启后轮播首图换成白底图。 */
+  whiteMain?: boolean;
   /** 麻将专业模式：AI 只出空白牌，牌面字/花纹由本地图案库抠取后回贴（不重画图案）。 */
   mahjongMode?: boolean;
+  /** 设计师模式：底图生成后本地派生电商设计图（S1 大字报 / S2 画框卡 / S5 卖点条），追加进轮播。 */
+  designerMode?: boolean;
   /** 麻将出图方式：ai=AI 生图（默认）；3d=本地 3D 渲染（牌面按标准牌程序生成，尺寸/字纹绝对一致）。 */
   mahjongRender?: 'ai' | '3d';
   /** 手选的系统背景底板 id（bg_*）；空=按品类自动选背景片段。 */
@@ -308,6 +312,15 @@ export type PreviewImageManifest = {
   detail_asset_ids: string[];
   library_asset_ids: string[];
   semantic_asset_ids: Record<string, string>;
+};
+
+/** 可重做的 AI 底图槽位：Hero 首图 / 设计主图 / 设计场景图。 */
+export type PreviewImageRegenKind = "cover" | "design_main" | "design_scene";
+
+/** 预检图片重做能力：media_asset_id 与 assets[].media_asset_id 对应。 */
+export type PreviewImageRegen = {
+  media_asset_id: string;
+  kind: PreviewImageRegenKind;
 };
 
 export type MediaAssetOrigin =
@@ -524,6 +537,8 @@ export type PreviewItem = {
   overrides: PreviewOverrides;
   assets: PreviewImageAsset[];
   image_manifest: PreviewImageManifest;
+  /** 可重做的 AI 底图槽位（只有这些图能二次生图；细节图/尺寸卡不在其中）。 */
+  image_regen?: PreviewImageRegen[];
   /** 采集的 SKU 包装件重尺，未匹配行仅供预检核对，不参与导出。 */
   shipping_package_records?: ShippingPackageRecord[];
   /** 第 4 格尺寸图状态：已确认/预估/缺失/失败，以及是否复用了加工后的原图。 */
@@ -609,6 +624,8 @@ export type PreviewMediaPayload = Pick<
   PreviewItem,
   | 'assets'
   | 'image_manifest'
+  | 'image_regen'
+  | 'preview_revision'
   | 'main_image'
   | 'carousel_images'
   | 'detail_images'

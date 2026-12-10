@@ -1182,8 +1182,9 @@ class PreviewImageService:
                 AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
             )
         if "four_grid" in scope:
-            if len(carousel_ids) != 4:
-                blockers.append(f"轮播图需 4 张，当前 {len(carousel_ids)} 张")
+            # 至少 4 张；允许追加原尺寸图改版等额外图（第 5 张起）。
+            if len(carousel_ids) < 4:
+                blockers.append(f"轮播图至少需 4 张，当前 {len(carousel_ids)} 张")
             if not manifest.main_asset_id:
                 blockers.append("缺少主图")
             carousel_assets = [
@@ -1566,6 +1567,23 @@ class PreviewImageService:
                 library_asset_ids=(),
                 semantic_asset_ids=semantic,
             )
+
+        # 补跑：已保存的 manifest 可能早于「原尺寸图改版」生成，缺少第 5 张。
+        # 只按 result 的标记补这一张，不回填用户手动删除的其他图。
+        chart_media_id = ""
+        v2_for_chart = result.get("image_manifest_v2")
+        if isinstance(v2_for_chart, Mapping):
+            chart_media_id = str(v2_for_chart.get("dimension_chart_asset_id") or "").strip()
+        if chart_media_id:
+            chart_proxy = ensure_proxy_for_media(chart_media_id)
+            if chart_proxy and chart_proxy not in manifest.carousel_asset_ids:
+                manifest = PreviewImageManifest(
+                    main_asset_id=manifest.main_asset_id,
+                    carousel_asset_ids=(*manifest.carousel_asset_ids, chart_proxy),
+                    detail_asset_ids=manifest.detail_asset_ids,
+                    library_asset_ids=manifest.library_asset_ids,
+                    semantic_asset_ids=manifest.semantic_asset_ids,
+                )
 
         # The library always auto-contains every processed proxy. Source proxies
         # only appear when the operator explicitly added them (persisted as

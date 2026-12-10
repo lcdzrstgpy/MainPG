@@ -10,15 +10,18 @@ import {
   finalizeProductPreview,
   getListingAdvice,
   getPreviewFinalizeRun,
+  getPreviewImageRegenJob,
   importPreviewAssetFromUrl,
   listPreviewFinalizeRuns,
   miaoshouDownloadUrl,
   miaoshouFileName,
+  regeneratePreviewImages,
   retryMediaAsset,
   retryPreviewFinalizeRun,
   saveProductPreview,
   uploadPreviewAssets,
   type PreviewSavePayload,
+  type PreviewImageRegenRequestItem,
   type ListingAdvice,
 } from '../api/productProcessingApi';
 import { DimensionChangeSetReview } from '../components/DimensionChangeSetReview';
@@ -321,6 +324,8 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   }, [preview]);
   const [edits, setEdits] = useState<Record<number, ItemEdits>>({});
   const [retryingMediaAssetIds, setRetryingMediaAssetIds] = useState<Set<string>>(new Set());
+  // 预检「重做 AI 底图」作业进度：draftId → 进度/错误（后台生成，前端轮询）。
+  const [regenJobs, setRegenJobs] = useState<Record<number, { running: boolean; done: number; total: number; error: string }>>({});
   const [loading, setLoading] = useState(false);
   const [pendingUploads, setPendingUploads] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -640,6 +645,63 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     },
     [loadPreviewMedia],
   );
+
+  // 预检「重做 AI 底图」：起后台作业后轮询，完成后拉回最新图片清单。
+  // 单张 60-90s，批量排队执行；提示词由用户在弹窗里逐张填写。
+  const startImageRegen = async (draftId: number, items: PreviewImageRegenRequestItem[]) => {
+    if (!items.length) return;
+    setRegenJobs((current) => ({
+      ...current,
+      [draftId]: { running: true, done: 0, total: items.length, error: '' },
+    }));
+    try {
+      const started = await regeneratePreviewImages(ctx, taskId, draftId, items);
+      const deadline = Date.now() + 6 * 60 * 1000;
+      for (;;) {
+        if (Date.now() > deadline) throw new Error('重做超时，请稍后刷新页面查看结果');
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const job = await getPreviewImageRegenJob(ctx, taskId, draftId, started.job_id);
+        setRegenJobs((current) => ({
+          ...current,
+          [draftId]: {
+            running: job.status === 'running',
+            done: job.done,
+            total: job.total,
+            error: job.error || '',
+          },
+        }));
+        if (job.status === 'running') continue;
+        // 拉回最新图片清单与 revision；清掉本地未保存的清单覆盖，
+        // 避免旧的 edit.imageManifest 继续遮住服务端刚重做好的图。
+        await loadPreviewMedia([draftId]);
+        setEdits((current) => {
+          const entry = current[draftId];
+          if (!entry || !('imageManifest' in entry)) return current;
+          const rest = { ...entry };
+          delete rest.imageManifest;
+          return { ...current, [draftId]: rest };
+        });
+        if (job.status === 'failed') throw new Error(job.error || '重做失败');
+        if (job.failed > 0) {
+          notify(`重做完成：成功 ${job.done - job.failed} 张，失败 ${job.failed} 张`);
+        } else {
+          notify(`重做完成，共 ${job.done} 张`);
+        }
+        return;
+      }
+    } catch (err) {
+      setRegenJobs((current) => ({
+        ...current,
+        [draftId]: {
+          running: false,
+          done: current[draftId]?.done ?? 0,
+          total: current[draftId]?.total ?? items.length,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+      fail(err);
+    }
+  };
 
   // 存在仍在同步（pending/materializing）的原始源图时，持续静默轮询刷新，
   // 使后台物化完成后「等待同步」自动变为「可用」，无需手动重进页面。
@@ -2736,6 +2798,13 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                   assets={assets}
                   manifest={manifest}
                   disabled={mutationsLocked || item.product_draft_id == null}
+                  imageRegen={item.image_regen ?? []}
+                  regenState={regenJobs[draftId]}
+                  onRegenerate={(items) => {
+                    if (item.product_draft_id != null) {
+                      void startImageRegen(item.product_draft_id, items);
+                    }
+                  }}
                   onAddFiles={(target, files) => {
                     if (item.product_draft_id != null) void uploadAssets(item.product_draft_id, target, files);
                   }}

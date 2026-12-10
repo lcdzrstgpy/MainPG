@@ -65,6 +65,25 @@ def is_dimension_image(lines: list[str] | None) -> bool:
     return units >= 2 or (units >= 1 and tokens >= 3)
 
 
+def _upscale_for_ocr(content: bytes, *, max_side: int = 2048) -> bytes | None:
+    """小图放大后再 OCR：1688 详情图常把尺寸数字压到 10px，原尺寸识别会漏。"""
+    try:
+        with Image.open(io.BytesIO(content)) as opened:
+            image = opened.convert("RGB")
+            if max(image.size) >= max_side:
+                return None
+            scale = max_side / float(max(1, max(image.size)))
+            image = image.resize(
+                (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+                Image.LANCZOS,
+            )
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=90, optimize=True)
+            return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 放大失败就按原图判定
+        return None
+
+
 def find_dimension_source_index(
     candidates: list[bytes],
     *,
@@ -73,16 +92,35 @@ def find_dimension_source_index(
     """在候选原图中找尺寸图，返回下标；没有则 None。
 
     ``recognize`` 仅供测试注入；默认使用本地 RapidOCR。候选图按调用方给的优先级排列，
-    先命中的优先，避免为了找图把整批原图都 OCR 一遍。
+    先命中的优先，避免为了找图把整批原图都 OCR 一遍。首轮没命中但图里确实有文字时，
+    再放大一轮补识别（只对小图，避免给大图白付一次 OCR）。
     """
 
-    if recognize is None:
-        from ..infrastructure.ocr_gate import recognize_text  # noqa: PLC0415
+    default_recognize = recognize is None
+    recognize_text_boxes = None
+    if default_recognize:
+        from ..infrastructure.ocr_gate import (  # noqa: PLC0415
+            recognize_text,
+            recognize_text_boxes,
+        )
 
         recognize = recognize_text
     for index, content in enumerate(candidates):
         lines = recognize(content)
         if is_dimension_image(lines):
+            return index
+        if not lines:
+            continue
+        enlarged = _upscale_for_ocr(content)
+        if enlarged is None:
+            continue
+        if default_recognize and recognize_text_boxes is not None:
+            # recognize_text 受 512 上限保护，小字会丢；补识别走高清文字框入口。
+            boxes = recognize_text_boxes(enlarged, max_edge=2048)
+            retry_lines = [text for text, _box, _score in boxes] if boxes else []
+        else:
+            retry_lines = recognize(enlarged) or []
+        if is_dimension_image(retry_lines):
             return index
     return None
 
