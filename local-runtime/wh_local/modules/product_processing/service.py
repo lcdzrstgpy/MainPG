@@ -16642,23 +16642,28 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             scene_path = str(regen_paths.get("scene") or "")
             main_path = str(regen_paths.get("main") or "")
             detail_path = str(regen_paths.get("detail") or "")
-            if not use_white_main and scene_path and scene_path in designer_paths:
-                # 用户口径：默认主图 = 拼接的场景图。场景图提前到首位，白底/直出图
-                # 顺延；第 4 个语义位（尺寸画布背景）随之落到白底商品图，更干净。
-                ordered_designer = [
-                    value for value in (scene_path, main_path, detail_path) if value
-                ]
+            if use_white_main:
+                # 用户明确勾选「使用白底图作为主图」时，才允许 AI 直出白底图占首位。
+                designer_order = [*cover_shot, *designer_paths]
+                main_kind = "white"
+            else:
+                # 默认主图禁止白底（旧规则回归）：优先场景图，其次设计链路主图；
+                # AI 直出白底图永远顺延到末尾，绝不抢主图位。场景图缺失时曾把
+                # 白底直出首图顶到第一位，导致「主图全变白底」。
+                scene_ok = bool(scene_path) and scene_path in designer_paths
+                head = scene_path if scene_ok else main_path
+                ordered_designer = list(
+                    dict.fromkeys(value for value in (head, main_path, detail_path) if value)
+                )
                 ordered_designer.extend(
                     value for value in designer_paths if value not in ordered_designer
                 )
                 designer_order = [*ordered_designer, *cover_shot]
-            else:
-                # 勾选「使用白底图作为主图」或场景图缺失时，保持 AI 直出首图在首位。
-                designer_order = [*cover_shot, *designer_paths]
+                main_kind = "scene" if scene_ok else "design"
             grid_image_paths = list(designer_order)
             ai_notes.append(
                 f"designer:generated:{len(designer_paths)}/carousel={len(grid_image_paths)}"
-                f"/main={'white' if use_white_main else 'scene'}"
+                f"/main={main_kind}"
             )
         if marketing_paths:
             if designer_paths:
@@ -19360,15 +19365,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         shots: list[bytes] = []
         shot_ids: list[str] = []
-        main = compose_overlay(main_ai, plan) if main_ai else compose_clean_main(plan, photo)
+        # 主图禁止白底：优先 AI 直出主图；失败但还有可抠的商品照时退本地干净主图；
+        # 两者都没有时宁可不出这张，也绝不出纯白底主图。
+        main = compose_overlay(main_ai, plan) if main_ai else b""
+        if not main and photo:
+            main = compose_clean_main(plan, photo)
+        if not main and ai_notes is not None:
+            ai_notes.append("designer:main-skip:no-photo-no-ai")
         if main:
             shots.append(main)
             shot_ids.append("main")
 
-        detail = compose_detail(plan, photo)
+        # 细节图必须来自真实商品照裁切；没有商品照时不产出「浅底 + Quality Product」
+        # 的空白占位图（轮播槽不走白底兜底）。
+        detail = compose_detail(plan, photo) if photo else b""
         if detail:
             shots.append(detail)
             shot_ids.append("detail")
+        elif ai_notes is not None:
+            ai_notes.append("designer:detail-skip:no-photo")
 
         scene = (
             compose_scene(plan, scene_photo, inserts=scene_inserts)
