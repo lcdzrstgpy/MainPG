@@ -485,10 +485,42 @@ def test_strict_infographic_rejects_empty_or_excess_details(monkeypatch, count) 
     notes = []
     assert not compose(
         plan=plan_for("infographic_hero"), copy=_copy(),
-        blocks={"hero": _photo(), "details": _details(count), "detail_source": "generated"},
+        blocks={
+            "hero": _photo(),
+            "details": _details(count),
+            "detail_source": "generated",
+            "generated_detail_count": count,
+        },
         engine_notes=notes,
     )
     assert "incomplete-generated-details" in notes[-1]
+
+
+def test_strict_infographic_accepts_generated_detail_with_crop_fallbacks(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+    from wh_local.modules.product_processing.domain.marketing_pipeline import compose
+
+    rendered = []
+    details = [(b"generated-closeup", "Handle"), (b"real-hero-crop", "Stitching")]
+    monkeypatch.setattr(
+        infographic_composer,
+        "render_infographic",
+        lambda *_args, **kwargs: rendered.append(kwargs["details"]) or b"infographic",
+    )
+
+    output = compose(
+        plan=plan_for("infographic_hero"),
+        copy=_copy(),
+        blocks={
+            "hero": _photo(),
+            "details": details,
+            "detail_source": "generated+crop-fallback",
+            "generated_detail_count": 1,
+        },
+    )
+
+    assert output == b"infographic"
+    assert rendered == [details]
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -502,7 +534,12 @@ def test_strict_infographic_accepts_available_real_details(monkeypatch, count) -
     )
     output = compose(
         plan=plan_for("infographic_hero"), copy=_copy(),
-        blocks={"hero": _photo(), "details": _details(count), "detail_source": "generated"},
+        blocks={
+            "hero": _photo(),
+            "details": _details(count),
+            "detail_source": "generated",
+            "generated_detail_count": count,
+        },
     )
     assert output == b"infographic"
     assert rendered == [_details(count)]
@@ -518,7 +555,12 @@ def test_strict_infographic_rejects_non_generated_sources(monkeypatch, source) -
     )
     assert not compose(
         plan=plan_for("infographic_hero"), copy=_copy(),
-        blocks={"hero": _photo(), "details": _details(3), "detail_source": source},
+        blocks={
+            "hero": _photo(),
+            "details": _details(3),
+            "detail_source": source,
+            "generated_detail_count": 0,
+        },
     )
 
 
@@ -532,7 +574,12 @@ def test_strict_infographic_rejects_empty_detail_content_or_label(monkeypatch, i
     )
     assert not compose(
         plan=plan_for("infographic_hero"), copy=_copy(),
-        blocks={"hero": _photo(), "details": [*_details(2), invalid], "detail_source": "generated"},
+        blocks={
+            "hero": _photo(),
+            "details": [*_details(2), invalid],
+            "detail_source": "generated",
+            "generated_detail_count": 2,
+        },
     )
 
 
@@ -605,10 +652,14 @@ def test_strict_infographic_build_to_compose_keeps_real_details(monkeypatch, cou
 def test_strict_infographic_partial_generation_keeps_successful_cards(monkeypatch, failure) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 
-    photo = _photo()
+    photo = _photo(product_top=0.0, product_bottom=1.0)
     specs = [
-        DetailSpec(feature_id=label, part=label, crop=(0.3, 0.1, 0.7, 0.4))
-        for label in ("Jaw", "Pivot", "Grip")
+        DetailSpec(
+            feature_id=label,
+            part=label,
+            crop=(0.25 + index * 0.10, 0.20, 0.75 + index * 0.05, 0.70),
+        )
+        for index, label in enumerate(("Jaw", "Pivot", "Grip"))
     ]
 
     def detail(_crop, label):
@@ -624,15 +675,19 @@ def test_strict_infographic_partial_generation_keeps_successful_cards(monkeypatc
         detail_render=detail, detail_mode="generate",
     )
     assert blocks["strict_details"] is True
-    assert blocks["detail_source"] == "generated"
-    assert len(blocks["details"]) == 2
+    assert blocks["detail_source"] == "generated+crop-fallback"
+    assert blocks["generated_detail_count"] == 2
+    assert len(blocks["details"]) == 3
     rendered = []
     monkeypatch.setattr(
         infographic_composer, "render_infographic",
         lambda *_a, **kwargs: rendered.append(kwargs["details"]) or b"infographic",
     )
     assert compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks) == b"infographic"
-    assert rendered == [[(photo + b"Jaw", "Jaw"), (photo + b"Grip", "Grip")]]
+    assert [label for _content, label in rendered[0]] == ["Jaw", "Grip", "Pivot"]
+    assert rendered[0][0][0] == photo + b"Jaw"
+    assert rendered[0][1][0] == photo + b"Grip"
+    assert rendered[0][2][0]
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3])

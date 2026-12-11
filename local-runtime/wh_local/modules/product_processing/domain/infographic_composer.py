@@ -296,12 +296,12 @@ def _details_module_html(
         return "", ""
     module = pool[int(seed or 0) % len(pool)]
     if module == "lens":
-        content, label = details[0]
-        return (
-            f'<div class="lens"><img src="{_data_url(content)}" alt="">'
-            f'<span>{_escape(_short_label(label, 18))}</span></div>',
-            "lens",
+        cards = "".join(
+            f'<div class="detail-proof"><img src="{_data_url(content)}" alt="">'
+            f'<span>{_escape(_short_label(label, 18))}</span></div>'
+            for content, label in details[:3]
         )
+        return f'<div class="detail-proofs count-{min(3, len(details))}">{cards}</div>', "lens"
     if module == "specs":
         chips = "".join(f'<span class="pchip">{_escape(label)}</span>' for label in specs)
         return f'<div class="pspecs">{chips}</div>', "specs"
@@ -782,15 +782,18 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   background:radial-gradient(circle at 50% 36%,rgba(255,255,255,.42),rgba(255,255,255,0) 64%),{pane_bg};
   box-shadow:{pane_shadow}}}
 .pane .hero{{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}}
-/* 内容模块：圆镜放大 / 规格胶囊 / 场景条（按商品种子轮换，套装清单不启用）。 */
-.lens{{position:absolute;left:3.5%;bottom:7%;width:21%;aspect-ratio:1;border-radius:50%;
-  border:{size * 0.004:.0f}px solid var(--acc);z-index:3;
-  box-shadow:0 {size * 0.010:.0f}px {size * 0.030:.0f}px rgba(0,0,0,.28)}}
-.lens img{{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}}
-.lens span{{position:absolute;left:50%;bottom:-7%;transform:translateX(-50%);white-space:nowrap;
-  font-family:{body_font};font-size:{size * 0.011:.0f}px;font-weight:800;letter-spacing:1px;
-  text-transform:uppercase;color:#fff;background:var(--acc);
-  padding:{size * 0.003:.0f}px {size * 0.008:.0f}px;border-radius:99px}}
+/* 真实细节卡：按通过的数量自适应，不把唯一一张拉成半屏圆镜。 */
+.detail-proofs{{position:absolute;left:3.5%;bottom:5%;z-index:3;display:flex;gap:{size * 0.010:.0f}px;
+  max-width:92%;align-items:flex-end}}
+.detail-proof{{width:{size * 0.19:.0f}px;min-width:0;background:rgba(255,255,255,.94);
+  border:{size * 0.002:.0f}px solid rgba(28,30,34,.14);border-radius:{size * 0.012:.0f}px;
+  padding:{size * 0.006:.0f}px;box-shadow:0 {size * 0.006:.0f}px {size * 0.018:.0f}px rgba(0,0,0,.20)}}
+.detail-proof img{{width:100%;height:{size * 0.12:.0f}px;object-fit:cover;display:block;border-radius:{size * 0.008:.0f}px}}
+.detail-proof span{{display:block;margin-top:{size * 0.004:.0f}px;text-align:center;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;font-family:{body_font};font-size:{size * 0.010:.0f}px;
+  font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#1c1e22}}
+.detail-proofs.count-1 .detail-proof{{width:{size * 0.25:.0f}px}}
+.detail-proofs.count-1 .detail-proof img{{height:{size * 0.16:.0f}px}}
 .pspecs{{position:absolute;left:3.5%;top:3.5%;display:flex;flex-direction:column;
   gap:{size * 0.008:.0f}px;z-index:3;max-width:60%}}
 .pchip{{font-family:{body_font};font-size:{size * 0.0115:.0f}px;font-weight:800;

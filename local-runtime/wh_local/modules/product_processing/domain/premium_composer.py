@@ -1028,7 +1028,9 @@ def feature_cards_layout(
     body_top = margin + header_height + gap
     body_height = canvas - margin - body_top
     if side_rail:
-        rail_width = round(max(body_width * .34, min(body_width * .60, body_width - gap - body_height * aspect)))
+        rail_min = .48 if len(parts) == 1 else .34
+        rail_max = .68 if len(parts) == 1 else .60
+        rail_width = round(max(body_width * rail_min, min(body_width * rail_max, body_width - gap - body_height * aspect)))
         hero_width, hero_height = body_width - rail_width - gap, body_height
         tile_left, tile_top = margin + hero_width + gap, body_top
         stack_length = body_height
@@ -1045,12 +1047,16 @@ def feature_cards_layout(
         length = available * (index + 1) // len(parts) - offset
         if side_rail:
             if len(parts) == 1:
-                height = min(length, rail_width + round(canvas * .042))
-                tiles.append((tile_left, tile_top + (length - height) // 2, rail_width, height))
+                width = rail_width
+                height = min(length, width + round(canvas * .042))
+                tiles.append((tile_left + (rail_width - width) // 2, tile_top + (length - height) // 2, width, height))
             else:
                 tiles.append((tile_left, tile_top + offset + gap * index, rail_width, length))
         else:
-            tiles.append((tile_left + offset + gap * index, tile_top, length, body_height - hero_height - gap))
+            if len(parts) == 1:
+                tiles.append((tile_left, tile_top, body_width, body_height - hero_height - gap))
+            else:
+                tiles.append((tile_left + offset + gap * index, tile_top, length, body_height - hero_height - gap))
 
     width = min(hero_width, max(1, round(hero_height * aspect)))
     height = min(hero_height, max(1, round(hero_width / aspect)))

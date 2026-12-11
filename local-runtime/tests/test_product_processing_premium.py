@@ -135,6 +135,23 @@ def test_fallback_copy_uses_title_without_inventing() -> None:
     assert copy.subline == ""
 
 
+def test_marketing_templates_rotate_per_product_stably() -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    first = ProductProcessingService._marketing_templates_for_draft(
+        12, 101, ["headline_hero", "feature_cards", "material_macro"]
+    )
+    second = ProductProcessingService._marketing_templates_for_draft(
+        12, 102, ["headline_hero", "feature_cards", "material_macro"]
+    )
+    assert sorted(first) == ["feature_cards", "headline_hero", "material_macro"]
+    assert sorted(second) == sorted(first)
+    assert first != second
+    assert first == ProductProcessingService._marketing_templates_for_draft(
+        12, 101, ["headline_hero", "feature_cards", "material_macro"]
+    )
+
+
 def test_compose_marketing_image_outputs_square_jpeg() -> None:
     for template in ("headline_hero", "action_proof", "icon_grid", "material_strip", "use_cases"):
         data = compose_marketing_image(
@@ -1034,6 +1051,20 @@ def test_marketing_callout_drops_coarse_parts_when_refine_unconfirmed(monkeypatc
 
     monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _AllFail)
     assert service._marketing_callout_parts(_photo_bytes(400), ai_notes=[]) == []
+
+
+def test_callout_parser_keeps_eight_fallback_candidates() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import parse_callout_response
+
+    payload = {
+        "parts": [
+            {"label": f"Part {index}", "x": index * 100, "y": index * 100}
+            for index in range(1, 9)
+        ]
+    }
+    import json
+
+    assert len(parse_callout_response(json.dumps(payload))) == 8
 
 
 def test_reference_select_prompt_and_parse() -> None:

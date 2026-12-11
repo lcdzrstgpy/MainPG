@@ -1328,7 +1328,7 @@ def build_detail_parts_messages(
                 {"type": "image_url", "image_url": {"url": hero_data_url}},
                 {
                     "type": "text",
-                    "text": _DETAIL_PARTS_USER.format(limit=max(1, min(4, int(limit)))),
+                    "text": _DETAIL_PARTS_USER.format(limit=max(1, min(8, int(limit)))),
                 },
             ],
         },
@@ -1350,7 +1350,7 @@ def parse_callout_response(text: str) -> list[dict]:
     if not isinstance(parts_raw, list):
         return []
     parts: list[dict] = []
-    for item in parts_raw[:4]:
+    for item in parts_raw[:8]:
         if not isinstance(item, dict):
             continue
         try:

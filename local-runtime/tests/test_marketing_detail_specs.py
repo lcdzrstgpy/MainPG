@@ -713,6 +713,23 @@ def test_feature_pil_draws_aligned_markers_and_large_photos(width, height, mode)
         assert min(image.getpixel((5, 5))) > 245
 
 
+@pytest.mark.parametrize(("width", "height"), [(800, 400), (400, 800)])
+def test_single_feature_card_stays_compact_and_keeps_large_hero(width, height) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import feature_cards_layout
+
+    with Image.open(BytesIO(_photo_bytes(width, height, (110, 110, 110)))) as source:
+        layout = feature_cards_layout(
+            source, [{"label": "Handle", "x": 500, "y": 500}], 800
+        )
+
+    x, y, tile_width, tile_height = layout.tiles[0]
+    assert max(layout.hero[2:]) >= 560
+    assert tile_width >= 800 * 0.48
+    assert tile_width > 0 and tile_height > 0
+    assert 0 <= x <= 800 - tile_width
+    assert 0 <= y <= 800 - tile_height
+
+
 def test_fallback_detail_specs_follow_product_bbox() -> None:
     """竖长商品：裁切只落在商品 x 范围内，沿 y 递增，不切整帧背景。"""
     specs = fallback_detail_specs(

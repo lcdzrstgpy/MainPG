@@ -4111,8 +4111,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 使用通用品类提示词，并只取版式实际需要数量；hero 一次定位后精修所有候选。
         parts: list[dict] = []
         try:
+            target = max(1, min(4, int(limit)))
+            candidate_limit = min(8, target * 2)
             messages = build_detail_parts_messages(
-                self._marketing_vision_data_url(hero_bytes), limit=limit
+                self._marketing_vision_data_url(hero_bytes), limit=candidate_limit
             )
             last_error: Exception | None = None
             for attempt in range(1, 3):
@@ -4121,7 +4123,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         messages, timeout=VISION_TIMEOUT_SECONDS
                     )
                     last_error = None
-                    parts = parse_callout_response(text)[: max(1, min(4, int(limit)))]
+                    parts = parse_callout_response(text)[:candidate_limit]
                     if parts:
                         break
                     # 空结果也再试一次：模型偶尔返回空数组/无法定位，
@@ -4142,8 +4144,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append(f"marketing:callout:error:{str(exc)[:140]}")
         if parts:
+            candidate_count = len(parts)
             parts = self._marketing_refine_callout_parts(
-                hero_bytes, parts, ai_notes=ai_notes, limit=limit
+                hero_bytes, parts, ai_notes=ai_notes, limit=target
             )
             from .domain.detail_specs import _crop_around  # noqa: PLC0415
 
@@ -4160,10 +4163,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         crop = _crop_around(float(part["x"]), float(part["y"]))
                 if self._marketing_callout_crop_has_subject(hero_bytes, tuple(crop)):
                     precise_parts.append({**part, "crop": tuple(crop)})
-            coarse_count = sum(1 for item in parts if not item.get("precise"))
+            coarse_count = max(0, candidate_count - len(precise_parts))
             parts = precise_parts
             if ai_notes is not None:
-                ai_notes.append(f"marketing:callout:usable:{len(parts)}/{limit}")
+                ai_notes.append(f"marketing:callout:usable:{len(parts)}/{target}")
                 if coarse_count:
                     ai_notes.append(f"marketing:callout:dropped-coarse:{coarse_count}")
             # 只用精修成功的坐标：粗锚点画引线会乱指，宁可少一张细节卡。
@@ -4248,7 +4251,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-        targets = list(parts)[: max(1, int(limit))]
+        targets = list(parts)
+        target_count = max(1, int(limit))
         side = max(0.2, min(0.5, float(side)))
 
         def _refine(item: dict) -> dict:
@@ -4292,17 +4296,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "precise": True,
             }
 
-        with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
-            refined = list(pool.map(_refine, targets))
-        output = refined + list(parts[len(targets):])
-        changed = sum(
-            1
-            for before, after in zip(targets, refined)
-            if abs(float(after.get("x", 0)) - float(before.get("x", 0))) > 0.1
-            or abs(float(after.get("y", 0)) - float(before.get("y", 0))) > 0.1
-        )
+        output: list[dict] = []
+        attempts = 0
+        changed = 0
+        for before in targets:
+            if len(output) >= target_count:
+                break
+            attempts += 1
+            after = _refine(before)
+            if not after.get("precise"):
+                continue
+            if (
+                abs(float(after.get("x", 0)) - float(before.get("x", 0))) > 0.1
+                or abs(float(after.get("y", 0)) - float(before.get("y", 0))) > 0.1
+            ):
+                changed += 1
+            output.append(after)
         if ai_notes is not None:
-            ai_notes.append(f"marketing:callout:refined:{changed}/{len(targets)}")
+            ai_notes.append(f"marketing:callout:refined:{changed}/{attempts}")
         return output
 
     def _marketing_reference_bytes(self, value: str) -> bytes:
@@ -16347,6 +16358,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 self._task_remote_tokens.pop(task_id, None)
 
     @staticmethod
+    def _marketing_templates_for_draft(
+        task_id: int, draft_id: int, templates: Sequence[str]
+    ) -> list[str]:
+        """Rotate the selected marketing structures per product, stably across retries."""
+        values = [str(value or "").strip() for value in templates if str(value or "").strip()]
+        if len(values) < 2:
+            return values
+        offset = (int(task_id) + int(draft_id)) % len(values)
+        return values[offset:] + values[:offset]
+
+    @staticmethod
     def _random_templates_for_draft(task_id: int, draft_id: int) -> tuple[str, str]:
         """一键随机模板：按 (task, draft) 稳定哈希分配生图/描述模板。
 
@@ -17534,11 +17556,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     reference_urls=source_reference_values,
                     detail_reference_urls=detail_reference_values,
                     workspace_id=workspace_id,
-                    templates=[
-                        str(item)
-                        for item in (settings.get("marketing_templates") or [])
-                        if str(item or "").strip()
-                    ],
+                    templates=self._marketing_templates_for_draft(
+                        task_id,
+                        int(draft["id"]),
+                        settings.get("marketing_templates") or [],
+                    ),
                     vision_subject=str(vision_subject or ""),
                     caution=str(batch_image_prompt or ""),
                     image_tier=str(settings.get("marketing_image_tier") or "highest"),

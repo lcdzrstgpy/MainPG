@@ -224,8 +224,9 @@ def render_blocks(
         "variant_seed": int(category_seed or 0),
     }
     if plan.template == "infographic_hero":
-        # 只有显式旧调用可兼容裁切素材；服务层 AI 细节链路只接受真实生成卡片。
+        # 服务层信息图要求至少一张真实生成卡；其余位置可用同一 hero 的真实裁切补位。
         blocks["strict_details"] = callable(detail_render)
+        blocks["generated_detail_count"] = 0
     if plan.template == "material_macro":
         # 材质版式只接受已过证据门槛的真实裁切；空列表必须保持为空。
         blocks["details"] = [
@@ -403,9 +404,24 @@ def render_blocks(
                     if not blocks.get("strict_details"):
                         break
         detail_results.sort(key=lambda item: item[0])
-        if mode == "generate" and not detail_results and not callable(detail_render):
-            # 生成全失败才回退真实裁切：卡片宁可糊一点，也不能缺位。
+        generated_detail_count = (
+            len(detail_results) + len(confirmed_details)
+            if plan.template == "infographic_hero" and blocks.get("strict_details")
+            else 0
+        )
+        if (mode == "generate" or blocks.get("strict_details")) and (
+            not detail_results
+            or (
+                blocks.get("strict_details")
+                and len(detail_results) + len(confirmed_details) < plan.details
+            )
+        ) and (blocks.get("strict_details") or not callable(detail_render)):
+            # 严格信息图：生成卡仍是最低门槛；不足的槽位可用对应真实裁切补齐.
+            # 普通版式只有全部生成失败才回退，避免弱化原有视觉质量。
+            existing_indexes = {index for index, *_rest in detail_results}
             for index, spec in enumerate(specs[: plan.details]):
+                if index in existing_indexes:
+                    continue
                 cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
                 if cropped and detail_crop_usable(cropped):
                     detail_results.append(
@@ -437,12 +453,33 @@ def render_blocks(
                 if index < len(specs) and specs[index].crop
             ]
         cropped_count = sum(1 for _, _, _, cropped_flag in detail_results if cropped_flag)
+        crop_fallback_count = (
+            cropped_count
+            if blocks.get("strict_details") and generated_detail_count
+            else 0
+        )
+        if blocks.get("strict_details"):
+            blocks["generated_detail_count"] = generated_detail_count
         if callable(detail_render):
-            blocks["detail_source"] = "generated" if blocks["details"] else "generated-missing"
+            if plan.template == "infographic_hero" and generated_detail_count and crop_fallback_count:
+                blocks["detail_source"] = "generated+crop-fallback"
+            else:
+                blocks["detail_source"] = "generated" if detail_results or confirmed_details else "generated-missing"
         elif mode == "generate":
-            blocks["detail_source"] = "generated" if detail_results and cropped_count == 0 else (
-                "generated+fallback" if detail_results else "spec"
+            has_generated_detail = bool(blocks.get("strict_details") and generated_detail_count)
+            has_generated_detail = has_generated_detail or bool(
+                detail_results and cropped_count < len(detail_results)
             )
+            if has_generated_detail and crop_fallback_count:
+                blocks["detail_source"] = "generated+crop-fallback"
+            elif has_generated_detail:
+                blocks["detail_source"] = "generated"
+            elif detail_results and blocks.get("strict_details"):
+                blocks["detail_source"] = "crop-only"
+            elif detail_results:
+                blocks["detail_source"] = "generated+fallback"
+            else:
+                blocks["detail_source"] = "spec"
         elif fallback_used and cropped_count:
             blocks["detail_source"] = "fallback-crop"
         else:
@@ -526,6 +563,11 @@ def compose(
             strict_details=bool(blocks.get("strict_details", True)),
             required_details=plan.details,
             detail_source=detail_source,
+            generated_detail_count=int(
+                blocks["generated_detail_count"]
+                if "generated_detail_count" in blocks
+                else len(details)
+            ),
             contain=contain,
         )
 
@@ -904,21 +946,22 @@ def _compose_infographic(
     strict_details: bool = True,
     required_details: int = 3,
     detail_source: str = "",
+    generated_detail_count: int = 0,
     contain: bool = False,
 ) -> bytes:
-    """严格信息图保留 1 至计划上限张真实生成细节；旧调用和场景图保留原降级路径。"""
+    """Strict hero infographics require at least one quality-passed generated detail."""
 
     strict_hero = kind == "infographic_hero" and strict_details
     if strict_hero and (
         required_details <= 0
         or not 1 <= len(details) <= required_details
         or any(not content or not str(label or "").strip() for content, label in details)
-        or detail_source != "generated"
+        or generated_detail_count < 1
     ):
         if engine_notes is not None:
             engine_notes.append(
                 f"{kind}:skipped:incomplete-generated-details:"
-                f"{len(details)}/{required_details}:{detail_source or 'missing'}"
+                f"{len(details)}/{required_details}:generated{generated_detail_count}"
             )
         return b""
     if not hero:
