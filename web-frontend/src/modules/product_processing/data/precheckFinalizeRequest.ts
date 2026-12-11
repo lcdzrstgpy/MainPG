@@ -51,11 +51,13 @@ export async function hashStableValue(value: unknown): Promise<string> {
 async function finalizeFingerprint(params: {
   workspaceId: string;
   taskId: number;
+  exportFormat: string;
   items: FinalizeDesiredState[];
 }): Promise<string> {
   return hashStableValue({
     workspaceId: params.workspaceId,
     taskId: params.taskId,
+    exportFormat: params.exportFormat,
     // ⚠️ expected_preview_revision 必须在指纹里：导出本身会把 revision 推进一格，
     // 漏掉它就会出现「第二次导出的键和第一次完全相同、请求体却不同」，
     // 后端按 key 去重时判定为「同一个键换了另一个请求」而拒绝，
@@ -74,6 +76,7 @@ async function finalizeFingerprint(params: {
 export async function finalizeIdempotencyKey<T extends FinalizeDesiredState>(params: {
   workspaceId: string;
   taskId: number;
+  exportFormat: string;
   items: T[];
 }): Promise<string> {
   const fingerprint = await finalizeFingerprint(params);
@@ -89,6 +92,7 @@ export async function finalizeIdempotencyKey<T extends FinalizeDesiredState>(par
 export async function resolveFinalizeRequest<T extends FinalizeDesiredState>(params: {
   workspaceId: string;
   taskId: number;
+  exportFormat: string;
   items: T[];
   storageKey: string;
   storage: FinalizeRequestStorage;

@@ -854,7 +854,7 @@ def _generated_media_deferred(successes: list[dict[str, Any]]) -> bool:
     """
     for row in successes:
         scope = set(row.get("processing_scope") or [])
-        if not scope & {"four_grid", "detail_images"}:
+        if not scope & {"four_grid", "detail_images", "marketing_images"}:
             continue
         carousel = [
             str(value or "").strip()
@@ -4504,22 +4504,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         择优和终检都必须看到真实商品，否则模型只会按「好看」打分，
         商品变形/缺件的候选也可能被选中。
         """
-        import base64  # noqa: PLC0415
-
-        urls: list[str] = []
-        for value in list(refs or [])[:1]:
-            try:
-                data_url = self._image_to_data_url(value)
-            except Exception:  # noqa: BLE001 - 参考图取不到就不带，不阻断出图
-                data_url = ""
-            if not data_url:
-                continue
-            try:
-                _prefix, encoded = data_url.split(",", 1)
-                urls.append(self._marketing_vision_data_url(base64.b64decode(encoded)))
-            except Exception:  # noqa: BLE001 - 解码失败就直接用原 data URL
-                urls.append(data_url)
-        return urls
+        for value in refs:
+            content = self._marketing_reference_bytes(value)
+            if content:
+                return [self._marketing_vision_data_url(content)]
+        return []
 
     def _marketing_verify_candidate(
         self,
@@ -5825,9 +5814,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     max_workers=max(1, min(6, len(prefetchable))),
                     thread_name_prefix="marketing-hero",
                 ) as pool:
-                    for hero_index, hero_bytes in pool.map(
-                        _prefetch_hero, prefetchable
-                    ):
+                    futures = [_submit_with_context(pool, _prefetch_hero, item) for item in prefetchable]
+                    for future in futures:
+                        hero_index, hero_bytes = future.result()
                         # 无论成功与否都记「已尝试」：失败也绝不重复生图（白花钱）
                         prefetch_attempted.add(hero_index)
                         if hero_bytes:
@@ -9429,7 +9418,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         category_id = self._marketing_category_id(
             title=title, category=category, reference_urls=refs, ai_notes=ai_notes
         )
+        from .domain.image_budget import ImageBudget, SINGLE_IMAGE_BUDGET
+
         pro_state: dict[str, Any] = {"enabled": True}
+        if not is_set_mode:
+            pro_state["image_budget"] = ImageBudget(SINGLE_IMAGE_BUDGET)
         if is_set_mode:
             reference_bytes = self._marketing_reference_bytes(refs[0])
             if reference_bytes:
@@ -9532,6 +9525,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 count=max(1, int(count)),
                 structure_hint=judge_hint(skeleton),
                 reference_data_urls=judge_refs,
+                require_verified=not is_set_mode,
                 verify=lambda candidate: self._marketing_candidate_is_clean(
                     candidate,
                     judge_refs,
@@ -9703,8 +9697,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
-        if composed and judge_refs and template not in _SET_TEMPLATES and template != "material_macro":
-            # 套装和材质版式都是独立本地合成，不参与 S1-S4 终检（同批量入口）。
+        if composed and not is_set_mode and template != "material_macro":
+            if not judge_refs:
+                raise ProductProcessingValidationError("没有可读取的商品质检参考图")
+            composed = self._marketing_validate_composed(
+                composed, judge_refs, template, skeleton,
+                recompose=lambda layout, contain: compose_plan(
+                    plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts,
+                    skeleton=layout, contain=contain,
+                ),
+                alternatives=["S1"] if skeleton != "S1" else [],
+                set_count=set_count, people_ok=people_ok, ai_notes=ai_notes,
+            )
+        elif composed and judge_refs and template not in _SET_TEMPLATES and template != "material_macro":
+            # 保留套装回退版式的既有处理。
             qc_ok, qc_issues = self._marketing_qc_composed(
                 composed, judge_refs, template, skeleton, ai_notes, set_count=set_count,
                 people_ok=people_ok,
@@ -11114,14 +11120,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 workspace_id=workspace_id,
             )
             preflight_only = bool(payload.get("preflight_only") or payload.get("category_preflight_only"))
-            task = self.repository.create_task(
-                title=self._text(payload.get("title")) or "产品处理任务-草稿池商品",
-                preflight_only=preflight_only,
-                settings=payload,
-                drafts=drafts,
-                idempotency_key=idempotency_key,
-                workspace_id=workspace_id,
-            )
+            try:
+                task = self.repository.create_task(
+                    title=self._text(payload.get("title")) or "产品处理任务-草稿池商品",
+                    preflight_only=preflight_only,
+                    settings=payload,
+                    drafts=drafts,
+                    idempotency_key=idempotency_key,
+                    workspace_id=workspace_id,
+                    claim_drafts=not preflight_only,
+                )
+            except ValueError as exc:
+                if "正在处理" in str(exc):
+                    raise ProductProcessingConflict(str(exc)) from exc
+                raise
             if request_billing_account and remote_token and not preflight_only:
                 self._task_remote_tokens[int(task["id"])] = remote_token
             if not preflight_only:
@@ -14664,6 +14676,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             link_count=link_count,
             scope=settings.get("processing_scope") or [],
             item_ids=[int(item["item_id"]) for item in pending],
+            retry_mode=str(settings.get("_retry_mode") or ""),
         )
         try:
             required = self._required_direct_providers(
@@ -14728,7 +14741,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # （不加重试溢价）；空=首次正常处理。仅首次正常处理保留「重试溢价」，
             # 系统自动轮与手动付费重试都不再叠加溢价（手动重试按 35-45 积分全价封顶）。
             # cancelled=True：任务已被取消，未完成链接按 50%（intercept）结算。
-            retry_mode = str(task["settings"].get("_retry_mode") or "")
+            retry_mode = str(record.get("retry_mode", task["settings"].get("_retry_mode")) or "")
             task_cancelled = str(task.get("status") or "") == "cancelled"
             _billing_call_with_retry(
                 client.settle_batch_points,
@@ -14801,7 +14814,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 task_items = _freeze_scope_items(task_items, record)
                 # 与 _settle_open_batch 一致：paid=手动付费重试全价、free=系统自动
                 # 重试轮不加溢价、空=首次正常处理保留溢价，避免对账结算改价。
-                retry_mode = str(settings.get("_retry_mode") or "")
+                retry_mode = str(record.get("retry_mode", settings.get("_retry_mode")) or "")
                 _billing_call_with_retry(
                     client.settle_batch_points,
                     token,
@@ -15551,7 +15564,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             task_id,
                             workspace_id,
                             _auto_repull=launch_state,
-                            _retry_mode="free",
                         )
                         self._launch_auto_repull(
                             task_id,
@@ -15613,10 +15625,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "message": f"正在重试波动链接（第 {done_rounds + 1} 轮）…",
             "updated_at": _iso_utc_now(),
         }
-        # 系统自动重试轮：结算时不加重试溢价、不向用户计费（标记由结算读取后清除）。
-        self.repository.merge_task_settings(
-            task_id, workspace_id, _auto_repull=launch_state, _retry_mode="free"
-        )
+        self.repository.merge_task_settings(task_id, workspace_id, _auto_repull=launch_state)
         self._launch_auto_repull(task_id, workspace_id, retryable_drafts, remote_token=token)
 
     def _launch_auto_repull(
@@ -15653,12 +15662,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     with self._task_worker_lock:
                         current = self._task_workers.get((workspace_id, task_id))
                         if current is None or not current.is_alive():
+                            self._task_workers[(workspace_id, task_id)] = threading.current_thread()
                             break
                     if time.monotonic() >= deadline:
                         raise RuntimeError("原任务线程未及时注销，自动补跑已放弃")
                     time.sleep(0.5)
-                with self._task_worker_lock:
-                    self._task_workers[(workspace_id, task_id)] = threading.current_thread()
                 # 暂停/取消中不启动本轮重试：reset_failed_items 会把任务状态强制改回
                 # queued，覆盖用户的暂停/取消操作；暂停交由 resume 后的常规流程继续补跑，
                 # 取消则保持终态。必须写终态标记，否则 _auto_repull 永远停在 running，
@@ -15681,6 +15689,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         pass
                     return
                 self.repository.reset_failed_items(task_id, workspace_id, draft_ids=draft_ids)
+                self.repository.merge_task_settings(task_id, workspace_id, _retry_mode="free")
                 try:
                     business_logger("ai_processing").info(
                         "自动补跑开始 | task_id=%s | workspace=%s | 补跑条数=%d",
@@ -15716,18 +15725,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 try:
                     task = self._require_task(task_id, workspace_id)
                     settings = dict(task["settings"] or {})
+                    with self._task_worker_lock:
+                        owns_worker = self._task_workers.get((workspace_id, task_id)) is threading.current_thread()
+                    if owns_worker and task.get("status") in {"queued", "running"}:
+                        self.repository.fail_task_execution(
+                            task_id, "自动补跑未能完成，可在结果页手动重新处理", workspace_id,
+                        )
+                        self._cleanup_terminal_billing_state(task_id)
                     state = dict(settings.get("_auto_repull") or {})
                     state["status"] = "failed"
                     state["message"] = "自动补跑未能完成，可在结果页手动重新处理"
                     state["updated_at"] = _iso_utc_now()
                     self.repository.merge_task_settings(
-                        task_id, workspace_id, _auto_repull=state
+                        task_id, workspace_id, _auto_repull=state,
                     )
                 except Exception:
-                    pass
+                    _LOGGER.exception("自动补跑失败收尾异常 | task_id=%s", task_id)
             finally:
                 with self._task_worker_lock:
-                    self._task_workers.pop((workspace_id, task_id), None)
+                    key = (workspace_id, task_id)
+                    if self._task_workers.get(key) is threading.current_thread():
+                        self._task_workers.pop(key)
 
         thread = threading.Thread(
             target=_run,
@@ -17810,7 +17828,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 marketing_gaps.append("精选普通详情图未生成")
             if marketing_completion.get("auto_person") is False:
                 marketing_gaps.append("精选人物使用图未生成")
-            if produced_marketing == 0 or not marketing_paths:
+            if produced_marketing == 0:
                 media_blockers.append("精选营销图未生成（无合格成图，本次不扣积分）")
             elif (
                 missing_templates
@@ -21961,7 +21979,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 兼容拆分前的旧 key（"蓝色 S"）与拆分后的新 key（"蓝色/S"）。
             if label in delete_values or raw_label in delete_values or variant_id in delete_values:
                 continue
-            edited = edits.get(label) or edits.get(raw_label)
+            edited = edits.get(variant_id) or edits.get(label) or edits.get(raw_label)
             if edited is not None:
                 variant["display_name"] = str(edited).strip()
             kept.append(variant)

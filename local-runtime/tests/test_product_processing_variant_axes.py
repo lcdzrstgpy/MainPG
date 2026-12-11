@@ -69,3 +69,5 @@ def test_sku_changes_apply_edit_with_split_label() -> None:
     record = raw["source_variant_records"][0]
     assert record["display_name"] == "Lake Blue / L"
     assert record["attributes"] == {"颜色": "蓝色", "尺码": "L"}
+    ProductProcessingService._apply_sku_changes(raw, {"1": "Navy / L"}, [])
+    assert raw["source_variant_records"][0]["display_name"] == "Navy / L"

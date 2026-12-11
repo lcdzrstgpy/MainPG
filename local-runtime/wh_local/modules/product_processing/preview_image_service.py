@@ -1424,8 +1424,16 @@ class PreviewImageService:
         # 四宫格回退时补进轮播的来源代理：这些来源素材要同步进素材库，否则保存/导出会被
         # 「来源图未加入素材库」拦截（与用户手动把来源图加进轮播的规则一致）。
         fallback_carousel_source_ids: list[str] = []
-        if MANIFEST_KEY in saved:
-            saved_manifest = PreviewImageManifest.from_value(saved.get(MANIFEST_KEY))
+        raw_saved_manifest = saved.get(MANIFEST_KEY)
+        saved_manifest_task_id = (
+            raw_saved_manifest.get("task_id")
+            if isinstance(raw_saved_manifest, Mapping)
+            else None
+        )
+        if MANIFEST_KEY in saved and (
+            saved_manifest_task_id is None or int(saved_manifest_task_id) == current_task_id
+        ):
+            saved_manifest = PreviewImageManifest.from_value(raw_saved_manifest)
             manifest = PreviewImageManifest(
                 main_asset_id=resolve_saved_asset_id(saved_manifest.main_asset_id),
                 carousel_asset_ids=tuple(

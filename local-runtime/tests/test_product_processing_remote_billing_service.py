@@ -705,7 +705,7 @@ def test_retry_attention_keeps_reacquired_token_only_in_memory(
     monkeypatch.setattr(
         service,
         "_launch_background_execute",
-        lambda task_id, workspace_id: launched.append(
+        lambda task_id, workspace_id, **_kwargs: launched.append(
             (task_id, workspace_id, service._task_remote_token(task_id))
         )
         or True,
@@ -1284,7 +1284,7 @@ def test_restart_pauses_billed_queued_task_until_authenticated_resume(
     monkeypatch.setattr(
         restarted,
         "_launch_background_execute",
-        lambda task_id, workspace_id: launched.append(
+        lambda task_id, workspace_id, **_kwargs: launched.append(
             (task_id, workspace_id, restarted._task_remote_token(task_id))
         )
         or True,

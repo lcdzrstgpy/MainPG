@@ -601,6 +601,7 @@ def _scene_document(
     category_id: str,
     size: int,
     style_template: str = "auto",
+    contain: bool = False,
 ) -> str:
     """「使用场景图」（历史 kind=infographic_details）：满幅生活场景 + 底部一句短词。
 
@@ -641,7 +642,7 @@ def _scene_document(
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 html,body{{margin:0;padding:0;background:#000}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden}}
-.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}}
+.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:{'contain' if contain else 'cover'};display:block}}
 .scrim{{position:absolute;inset:0;background:{scrim},{vignette}}}
 .cap{{position:absolute;left:6%;bottom:6.5%;display:flex;align-items:center;
   gap:{size * 0.014:.0f}px;max-width:88%;padding:{size * 0.012:.0f}px {size * 0.022:.0f}px;
@@ -834,6 +835,7 @@ def build_infographic_html(
     style_template: str = "auto",
     badge: str = "",
     variant_seed: int = 0,
+    contain: bool = False,
 ) -> str:
     """拼出信息图 HTML（纯字符串，不启动浏览器，便于单测）。"""
 
@@ -857,6 +859,7 @@ def build_infographic_html(
             category_id=category_id,
             size=int(size),
             style_template=style_template,
+            contain=contain,
         )
     if key == "set_lineup":
         return _details_document(
@@ -1262,6 +1265,7 @@ def render_infographic(
     style_template: str = "auto",
     badge: str = "",
     variant_seed: int = 0,
+    contain: bool = False,
 ) -> bytes:
     """渲染信息图；浏览器不可用时抛异常，由调用方降级/跳过。"""
 
@@ -1287,6 +1291,7 @@ def render_infographic(
         style_template=style_template,
         badge=badge,
         variant_seed=variant_seed,
+        contain=contain,
     )
     content = render_html(document, width=int(size), height=int(size), scale=factor)
     if factor > 1:

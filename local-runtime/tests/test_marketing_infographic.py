@@ -674,7 +674,8 @@ def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, coun
     service._marketing_reference_bytes = lambda _value: photo
     service._marketing_reference_data_url = lambda _value: "data:image/jpeg;base64,AA"
     service._marketing_category_id = lambda **_k: "general"
-    service._marketing_judge_reference_urls = lambda _refs: []
+    service._marketing_judge_reference_urls = lambda _refs: ["data:image/jpeg;base64,AA"]
+    service._marketing_qc_composed = lambda *_a, **_k: (True, [])
     service._ensure_marketing_layout_plan = lambda *_a, **_k: {}
     service._marketing_copy = lambda *_a, **_k: _copy()
     service._marketing_detail_images = lambda *_a, **_k: []
@@ -686,6 +687,10 @@ def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, coun
         assert service.generate_marketing_image_api(2, "infographic_hero")["template"] == "infographic_hero"
         assert len(rendered) == len(persisted) == 1
         assert rendered[0] == [(photo + part["label"].encode(), part["label"]) for part in parts]
+        service._marketing_qc_composed = lambda *_a, **_k: (False, ["商品部件错误"])
+        with pytest.raises(service_module.ProductProcessingValidationError):
+            service.generate_marketing_image_api(2, "infographic_hero")
+        assert len(persisted) == 1
     else:
         with pytest.raises(service_module.ProductProcessingValidationError):
             service.generate_marketing_image_api(2, "infographic_hero")

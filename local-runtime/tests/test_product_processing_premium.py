@@ -3920,6 +3920,26 @@ def test_category_packs_cover_five_categories() -> None:
     assert build_category_pack("general") == ""
 
 
+def test_marketing_judge_reference_uses_readable_managed_image(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    photo = tmp_path / "reference.jpg"
+    photo.write_bytes(_photo_bytes(400))
+    service = object.__new__(ProductProcessingService)
+
+    def managed_file(value):
+        if value == str(photo):
+            return photo
+        raise ValueError(value)
+
+    service.assets = SimpleNamespace(require_managed_file=managed_file)
+    assert service._marketing_judge_reference_urls(["missing.jpg", str(photo)]) == [
+        service._marketing_vision_data_url(photo.read_bytes())
+    ]
+
+
 def test_marketing_images_preserve_template_order_and_reserve_feature_detail_budget(monkeypatch) -> None:
     import socket
     from types import SimpleNamespace
@@ -3960,6 +3980,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         prefetch_calls[plan.template] = (kwargs["pose"], plan.candidates)
         for _ in range(plan.candidates):
             assert budget.scope("hero:" + plan.template).try_reserve(), "hero 候选不得挤占特写的保底预算"
+        assert service_module.granted_image_plan() == {"mode": "relay"}
         return photo
 
     def fake_render_blocks(**kwargs):
@@ -4031,20 +4052,21 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     locked_refs: list[str] = []
     completion: dict = {}
 
-    values, white = service._generate_marketing_images(
-        901,
-        902,
-        title="Pliers",
-        category="",
-        reference_urls=["https://img.example/reference.jpg"],
-        detail_reference_urls=["https://img.example/detail.jpg"],
-        workspace_id="local",
-        templates=["headline_hero", "feature_cards", "infographic_hero"],
-        item_source_url="https://img.example/reference.jpg",
-        locked_reference_out=locked_refs,
-        completion_out=completion,
-        ai_notes=notes,
-    )
+    with service_module.server_ai_context("", {}, image_plan={"mode": "relay"}):
+        values, white = service._generate_marketing_images(
+            901,
+            902,
+            title="Pliers",
+            category="",
+            reference_urls=["https://img.example/reference.jpg"],
+            detail_reference_urls=["https://img.example/detail.jpg"],
+            workspace_id="local",
+            templates=["headline_hero", "feature_cards", "infographic_hero"],
+            item_source_url="https://img.example/reference.jpg",
+            locked_reference_out=locked_refs,
+            completion_out=completion,
+            ai_notes=notes,
+        )
 
     assert locked_refs == ["https://img.example/reference.jpg"]
     assert completion == {"requested": ["headline_hero", "feature_cards", "infographic_hero"], "completed": ["headline_hero", "feature_cards", "infographic_hero"], "skipped": {}, "warnings": []}
@@ -4320,7 +4342,8 @@ def test_single_marketing_api_skips_unused_details_and_initializes_material_cach
     service._marketing_pick_references = lambda values, **_kwargs: values
     service._marketing_reference_bytes = lambda _value: photo
     service._marketing_category_id = lambda **_kwargs: "general"
-    service._marketing_judge_reference_urls = lambda _refs: []
+    service._marketing_judge_reference_urls = lambda _refs: ["data:image/jpeg;base64,AA"]
+    service._marketing_qc_composed = lambda *_args, **_kwargs: (True, [])
     service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
     service._marketing_copy = lambda *_args, **_kwargs: MarketingCopy(headline="TOUGH")
     service._marketing_style_detail = lambda *_args, **_kwargs: photo

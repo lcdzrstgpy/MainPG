@@ -1208,7 +1208,9 @@ class PreviewImageRepository:
             overrides = dict(raw_overrides) if isinstance(raw_overrides, Mapping) else {}
             if MANIFEST_KEY in overrides:
                 manifest = PreviewImageManifest.from_value(overrides.get(MANIFEST_KEY))
-                overrides[MANIFEST_KEY] = manifest.as_dict()
+                manifest_value = manifest.as_dict()
+                manifest_value["task_id"] = int(task_id)
+                overrides[MANIFEST_KEY] = manifest_value
             else:
                 manifest = PreviewImageManifest()
 
@@ -1270,7 +1272,9 @@ class PreviewImageRepository:
                             if value in allowed
                         },
                     )
-                    overrides[MANIFEST_KEY] = manifest.as_dict()
+                    manifest_value = manifest.as_dict()
+                    manifest_value["task_id"] = int(task_id)
+                    overrides[MANIFEST_KEY] = manifest_value
                     live_ids = manifest.live_asset_ids()
                     library_ids = tuple(manifest.library_asset_ids)
                     dropped_asset_ids = list(foreign_ids)

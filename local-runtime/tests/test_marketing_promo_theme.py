@@ -123,7 +123,7 @@ def test_infographic_copy_preserves_sentences_through_parser_and_html(as_set) ->
     )
     from html import escape
 
-    benefit_html = html.split('<div class="benefits">', 1)[1].split('</div>\n</div>', 1)[0]
+    benefit_html = html.split('<div class="benefits">', 1)[1].split('<div class="cases ', 1)[0]
     for sentence in expected:
         assert f"<b>{escape(sentence)}</b>" in benefit_html
     assert "Steel Blades" not in benefit_html

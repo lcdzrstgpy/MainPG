@@ -220,7 +220,7 @@ def test_single_topup_repairs_first_and_releases_protection(monkeypatch):
     seen = []
 
     def repair():
-        assert budget.remaining == 6
+        assert budget.remaining == budget.total - 12
         seen.append("detail")
         assert budget.try_reserve()
         return True
@@ -238,7 +238,9 @@ def test_single_topup_repairs_first_and_releases_protection(monkeypatch):
 
 def test_single_topup_missing_layout_can_repair_after_target_but_not_exceed_cap(monkeypatch):
     service = _service()
-    context = _topup_context(17)
+    from wh_local.modules.product_processing.domain.image_budget import MARKETING_IMAGE_BUDGET
+
+    context = _topup_context(MARKETING_IMAGE_BUDGET - 1)
     context["winners"] = {}
     monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *_: None)
 
@@ -250,7 +252,7 @@ def test_single_topup_missing_layout_can_repair_after_target_but_not_exceed_cap(
     monkeypatch.setattr(service, "_marketing_candidate_attempt", candidate)
     carousel, completion = [], {}
     service._finish_marketing_candidates(context, carousel, completion)
-    assert context["image_budget"].used == 18
+    assert context["image_budget"].used == MARKETING_IMAGE_BUDGET
     assert carousel == ["fixed-url"]
     assert completion["completed"] == ["infographic_details"]
 
@@ -279,12 +281,14 @@ def test_single_topup_retries_missing_layouts_round_robin_after_target(monkeypat
     assert context["image_budget"].used == 18
     assert carousel == ["infographic_hero-url", "old-url", "feature_cards-url"]
     assert completion["completed"] == ["infographic_details", "infographic_hero", "feature_cards"]
-    assert context["ai_notes"][-1] == "marketing:topup:stop:budget:18/14"
+    assert context["ai_notes"][-1] == "marketing:topup:stop:target:18/14"
 
 
 def test_single_topup_can_reuse_studio_photo_for_missing_layouts_at_cap(monkeypatch):
     service = _service()
-    context = _topup_context(18)
+    from wh_local.modules.product_processing.domain.image_budget import MARKETING_IMAGE_BUDGET
+
+    context = _topup_context(MARKETING_IMAGE_BUDGET)
     context["candidates"]["headline_hero"] = {"plan": SimpleNamespace(details=0)}
     context["candidates"]["feature_cards"] = {"plan": SimpleNamespace(details=3)}
     context["winners"]["infographic_hero"] = (b"verified-photo", "studio-url")
@@ -307,7 +311,9 @@ def test_single_topup_can_reuse_studio_photo_for_missing_layouts_at_cap(monkeypa
 
 def test_single_topup_reuses_studio_repaired_on_last_request(monkeypatch):
     service = _service()
-    context = _topup_context(17)
+    from wh_local.modules.product_processing.domain.image_budget import MARKETING_IMAGE_BUDGET
+
+    context = _topup_context(MARKETING_IMAGE_BUDGET - 1)
     context["candidates"].update({
         "infographic_hero": {"plan": SimpleNamespace(details=3)},
         "headline_hero": {"plan": SimpleNamespace(details=0)},

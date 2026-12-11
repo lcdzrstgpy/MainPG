@@ -526,6 +526,7 @@ def compose(
             strict_details=bool(blocks.get("strict_details", True)),
             required_details=plan.details,
             detail_source=detail_source,
+            contain=contain,
         )
 
     if plan.template == "set_scene" and hero:
@@ -903,6 +904,7 @@ def _compose_infographic(
     strict_details: bool = True,
     required_details: int = 3,
     detail_source: str = "",
+    contain: bool = False,
 ) -> bytes:
     """严格信息图保留 1 至计划上限张真实生成细节；旧调用和场景图保留原降级路径。"""
 
@@ -942,6 +944,7 @@ def _compose_infographic(
             style_template=style_template,
             badge=badge,
             variant_seed=variant_seed,
+            contain=contain,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""

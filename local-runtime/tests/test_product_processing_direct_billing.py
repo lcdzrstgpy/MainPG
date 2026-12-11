@@ -124,12 +124,8 @@ def test_provider_config_direct_placeholder_without_granted_keys(
         assert provider["_sys_backup_image_ai"] is None
 
 
-def test_provider_config_ignores_wuyin_image_plan_and_uses_ark() -> None:
-    """服务端即使仍下发无印链路，客户端也只走豆包（方舟）。
-
-    无印异步链路已停用（任务 stalled 会把整批拖满 660s 预算），出图统一收敛到
-    Seedream；缺失的方舟凭据用批次下发的 ark 短期密钥补齐。
-    """
+def test_provider_config_uses_server_supplied_wuyin_image_plan() -> None:
+    """服务端下发的精选生图链路由客户端按冻结配置使用。"""
     plan = {
         "mode": "auto",
         "providers": [
@@ -154,10 +150,11 @@ def test_provider_config_ignores_wuyin_image_plan_and_uses_ark() -> None:
     ):
         provider = provider_config_module.resolve_ai_provider()
 
-    assert provider["_sys_image_ai"]["base_url"] == "https://ark.cn-beijing.volces.com/api/v3"
-    assert provider["_sys_image_ai"]["api_key"] == "ARK-K"
-    assert provider["_sys_image_ai"]["model"] == "doubao-seedream-5-0-flash-260915"
-    assert provider["_sys_backup_image_ai"] is None
+    assert provider["_sys_image_ai"]["base_url"] == "https://api.wuyinkeji.com"
+    assert provider["_sys_image_ai"]["api_key"] == "WUYIN-K"
+    assert provider["_sys_image_ai"]["model"] == "image_gpt"
+    assert provider["_sys_backup_image_ai"]["base_url"] == "https://relay.example/v1"
+    assert provider["_sys_backup_image_ai"]["api_key"] == "RELAY-K"
 
 
 def test_provider_config_follows_ark_image_plan() -> None:
@@ -185,8 +182,8 @@ def test_provider_config_follows_ark_image_plan() -> None:
     assert provider_config_module.image_chain_supplied(plan) is True
 
 
-def test_provider_config_ignores_relay_only_image_plan() -> None:
-    """中转/无印都不算「已下发链路」，missing 时回落到方舟直连。"""
+def test_provider_config_uses_relay_only_image_plan() -> None:
+    """单条服务端中转链路应按冻结配置用于主链路。"""
     plan = {
         "mode": "relay",
         "providers": [
@@ -202,12 +199,11 @@ def test_provider_config_ignores_relay_only_image_plan() -> None:
     with server_ai_proxy.server_ai_context("t", {}, granted_keys={"ark": "ARK-K"}, image_plan=plan):
         provider = provider_config_module.resolve_ai_provider()
 
-    assert provider["_sys_image_ai"]["base_url"] == "https://ark.cn-beijing.volces.com/api/v3"
-    assert provider["_sys_image_ai"]["api_key"] == "ARK-K"
-    assert provider["_sys_image_ai"]["model"] == "doubao-seedream-5-0-flash-260915"
+    assert provider["_sys_image_ai"]["base_url"] == "https://relay.example/v1"
+    assert provider["_sys_image_ai"]["api_key"] == "RELAY-K"
+    assert provider["_sys_image_ai"]["model"] == "gpt-image-2-2k"
     assert provider["_sys_backup_image_ai"] is None
-    # 中转不是豆包链路 → 视为未下发，仍需 ark 短期密钥。
-    assert provider_config_module.image_chain_supplied(plan) is False
+    assert provider_config_module.image_chain_supplied(plan) is True
 
 
 def test_provider_config_ignores_malformed_image_plan() -> None:
@@ -225,8 +221,8 @@ def test_provider_config_ignores_malformed_image_plan() -> None:
     assert provider["_sys_backup_image_ai"] is None
 
 
-def test_media_config_exposes_only_ark_chain_under_wuyin_plan() -> None:
-    """端到端：服务端下发无印链路时，媒体配置也只带出方舟一条链路。"""
+def test_media_config_uses_server_supplied_chain() -> None:
+    """媒体处理器配置应完整采用服务端下发的主备链路。"""
     from wh_local.modules.product_processing.infrastructure.media import ProductImageProcessor
 
     plan = {
@@ -253,12 +249,13 @@ def test_media_config_exposes_only_ark_chain_under_wuyin_plan() -> None:
     ):
         media_config = ProductProcessingService._media_config_provider()
 
-    assert media_config["image"]["base_url"] == "https://ark.cn-beijing.volces.com/api/v3"
-    assert media_config["image"]["api_key"] == "ARK-K"
-    assert not media_config["backup_image"]
+    assert media_config["image"]["base_url"] == "https://api.wuyinkeji.com"
+    assert media_config["image"]["api_key"] == "WUYIN-K"
+    assert media_config["backup_image"]["base_url"] == "https://relay.example/v1"
+    assert media_config["backup_image"]["api_key"] == "RELAY-K"
 
     pool = ProductImageProcessor._providers(media_config)
-    assert [item["name"] for item in pool] == ["primary:doubao-seedream-5-0-flash-260915"]
+    assert [item["name"] for item in pool] == ["primary:image_gpt", "backup:gpt-image-2-2k"]
 
 
 def test_server_single_image_mode_forces_four_standalone_images() -> None:
@@ -560,7 +557,7 @@ def test_execute_task_direct_freezes_grants_and_settles(
 
     captured: dict[str, str] = {}
 
-    def fake_impl(self, task_id: int, workspace_id: str = "local") -> dict[str, Any]:
+    def fake_impl(self, task_id: int, workspace_id: str = "local", *, preserve_image_budget=False) -> dict[str, Any]:
         captured["wuyin"] = server_ai_proxy.granted_key("wuyin")
         captured["ark"] = server_ai_proxy.granted_key("ark")
         captured["freeze"] = server_ai_proxy.batch_freeze_id()
@@ -605,7 +602,7 @@ def test_execute_task_direct_ignores_legacy_env_switch(
     monkeypatch.setattr(
         ProductProcessingService,
         "_execute_task_impl",
-        lambda self, task_id, workspace_id="local": {"status": "completed"},
+        lambda self, task_id, workspace_id="local", **_kwargs: {"status": "completed"},
     )
     try:
         service._execute_task(task_id, "local")

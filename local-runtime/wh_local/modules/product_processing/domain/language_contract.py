@@ -230,4 +230,6 @@ def _language_audit_text(value: Any) -> str:
 
 
 def _market_label(target_site: Any) -> str:
-    return {"CO": "Colombia", "EC": "Ecuador"}.get(str(target_site or "").strip().upper(), "the selected market")
+    return {"CO": "Colombia", "EC": "Ecuador", "MX": "Mexico"}.get(
+        str(target_site or "").strip().upper(), "the selected market"
+    )

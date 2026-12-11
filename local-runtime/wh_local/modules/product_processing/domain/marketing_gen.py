@@ -1201,6 +1201,7 @@ def generate_best(
     set_count: int = 1,
     people_ok: bool = False,
     usage_action: str = "",
+    require_verified: bool = False,
 ) -> bytes:
     """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
 
@@ -1212,6 +1213,7 @@ def generate_best(
     # 限流，这里只把小批量候选并发起来，不放大上游压力。
     if count > 1:
         from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+        from contextvars import copy_context  # noqa: PLC0415
 
         def _render_one(_index: int) -> bytes:
             try:
@@ -1220,7 +1222,8 @@ def generate_best(
                 return b""
 
         with ThreadPoolExecutor(max_workers=min(2, count)) as pool:
-            results = list(pool.map(_render_one, range(max(1, count))))
+            futures = [pool.submit(copy_context().run, _render_one, index) for index in range(count)]
+            results = [future.result() for future in futures]
     else:
         try:
             results = [render(prompt, refs)]
@@ -1249,8 +1252,10 @@ def generate_best(
             try:
                 if verify(candidates[index]):
                     return candidates[index]
-            except Exception:  # noqa: BLE001 - 终检故障不能阻断出图
+            except Exception:  # noqa: BLE001 - 继续验证其他候选
                 continue
+        if require_verified:
+            return b""
     return candidates[order[0]] if order else candidates[0]
 
 

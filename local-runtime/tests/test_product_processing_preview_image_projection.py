@@ -487,6 +487,64 @@ def test_promoted_source_is_persisted_but_not_exported_until_selected(tmp_path: 
     assert source["id"] not in projected["image_manifest"]["carousel_asset_ids"]
 
 
+def test_saved_manifest_from_previous_task_is_ignored_for_same_draft(tmp_path: Path) -> None:
+    service, first_task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    first_preview = service.task_preview(first_task_id, workspace_id="ws")["items"][0]
+    source = next(asset for asset in first_preview["assets"] if asset["source_kind"] == "gallery")
+    _save_manifest(
+        service,
+        first_task_id,
+        first_preview,
+        manifest={
+            "main_asset_id": source["id"],
+            "carousel_asset_ids": [source["id"]],
+            "detail_asset_ids": [],
+            "library_asset_ids": [source["id"]],
+            "semantic_asset_ids": {},
+        },
+    )
+
+    draft = service.repository.get_draft(draft_id, workspace_id="ws")
+    second_task = service.repository.create_task(
+        title="projection-retry",
+        preflight_only=False,
+        settings={},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="ws",
+    )
+    second_item = second_task["items"][0]
+    service.repository.finish_task(
+        second_task["id"],
+        [{
+            "item_id": second_item["id"],
+            "status": "completed",
+            "reason": "",
+            "result": {
+                "product_draft_id": draft_id,
+                "optimized_title": "Second task product",
+                "source_image_urls": ["https://img.example.com/second-main.jpg"],
+                "carousel_image_paths": [],
+                "detail_image_paths": [],
+                "image_manifest_v2": {
+                    "main_asset_id": "",
+                    "carousel_asset_ids": [],
+                    "detail_asset_ids": [],
+                    "semantic_asset_ids": {},
+                },
+            },
+        }],
+        output_file="",
+        error_report_file="",
+        video_manifest_file="",
+        workspace_id="ws",
+    )
+
+    second_preview = service.task_preview(second_task["id"], workspace_id="ws")["items"][0]
+    assert second_preview["image_manifest"]["main_asset_id"] != source["id"]
+    assert second_preview["image_manifest"]["library_asset_ids"] == []
+
+
 def test_source_selected_as_main_is_serialized_as_first_carousel_item(tmp_path: Path) -> None:
     service, task_id, _draft_id = _seeded_v2_product(tmp_path, materialize=True)
     preview = service.task_preview(task_id, workspace_id="ws")["items"][0]
