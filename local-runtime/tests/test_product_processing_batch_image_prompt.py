@@ -839,22 +839,20 @@ def test_scene_action_is_shared_by_render_ranking_and_qc(title, visible_evidence
         gen.verify_composed_messages(["ref"], "composed", "S1", usage_action=action),
     ):
         rule = value[-1]["content"][-1]["text"]
-        assert action in rule
-        if "shoulder strap actually carrying" in action:
-            assert "a natural stationary pose counts" in rule
-            assert "visibly worn as designed" in rule
-        assert "required use action not visible" in rule
+        assert "Optional preferred use evidence" in rule
+        assert "not a pass/fail requirement" in rule
+        assert "required use action not visible" not in rule
     assert not gen.marketing_usage_action("headline_hero", title)
     assert not gen.marketing_usage_action("infographic_details", title, set_mode=True)
 
 
-def test_scene_qc_rejects_missing_action_and_invalid_verdict(monkeypatch):
+def test_scene_qc_does_not_reject_missing_action_and_still_rejects_invalid_verdict(monkeypatch):
     from wh_local.modules.product_processing import doubao_ark
     from wh_local.modules.product_processing.domain.marketing_gen import product_usage_action
 
     svc = object.__new__(ProductProcessingService)
     responses = iter([
-        '{"pass":false,"issues":["required use action not visible"]}',
+        '{"pass":true,"issues":[]}',
         '{"issues":[]}',
     ])
     monkeypatch.setattr(
@@ -863,12 +861,9 @@ def test_scene_qc_rejects_missing_action_and_invalid_verdict(monkeypatch):
     )
     action = product_usage_action("Raincoat")
     notes = []
-    assert not svc._marketing_verify_candidate(b"dry raincoat", ["ref"], "S1", notes, usage_action=action)
+    assert svc._marketing_verify_candidate(b"dry raincoat", ["ref"], "S1", notes, usage_action=action)
     assert not svc._marketing_verify_candidate(b"raincoat", ["ref"], "S1", notes, usage_action=action)
-    assert notes == [
-        "marketing:qc:hero-failed:required use action not visible",
-        "marketing:qc:hero-failed:invalid quality check response",
-    ]
+    assert notes == ["marketing:qc:hero-failed:invalid quality check response"]
 
 
 def test_person_usage_generation_and_qc_require_visible_cut(monkeypatch):
@@ -895,7 +890,8 @@ def test_person_usage_generation_and_qc_require_visible_cut(monkeypatch):
         vision_identity={"sellable_subject": "Dressmaking Shears", "usage_scene": {"action": "holding closed scissors"}},
     )
     assert paths == ["preview://person-usage"] and via_ai
-    assert processor.prompt.index("REQUIRED REAL USE") > processor.prompt.index("holding closed scissors")
+    assert "OPTIONAL REAL-USE COMPOSITION PREFERENCE" in processor.prompt
+    assert "REQUIRED REAL USE" not in processor.prompt
     assert "cutting a piece of fabric" in processor.prompt
     assert len(checked) == 1
     assert "cutting a piece of fabric" in checked[0][-1]["content"][-1]["text"]

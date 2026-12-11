@@ -265,6 +265,13 @@ def test_candidate_qc_checks_photo_layer_not_finished_layout(skeleton) -> None:
         assert "person (including earrings) is not a product part" in rules
         assert "For wigs, compare the wig itself" in rules
         assert "wig length, color, bangs, hairline or style" in rules
+        assert "camera angle, placement and perspective are NOT" in rules
+        assert "Brand text, logos, engravings and tiny printed markings may be blurred or differ" in rules
+    preferred = verify_candidate_messages(
+        ["reference"], "candidate", skeleton, usage_action="show the product in everyday use",
+    )[1]["content"][-1]["text"]
+    assert "not a pass/fail requirement" in preferred
+    assert "required use action not visible" not in preferred
     cards = verify_composed_messages(["reference"], "composed", skeleton, template="feature_cards")
     assert "accept a complete hero with a separate caption and no markers" in cards[1]["content"][-1]["text"]
     expected_layout = {
@@ -326,7 +333,8 @@ def test_qc_uses_explicit_product_count_without_weakening_parts(composed, set_co
 
     builder = verify_composed_messages if composed else verify_candidate_messages
     text = builder(["reference"], "review", "S1", set_count)[1]["content"][-1]["text"]
-    assert "obvious structural errors or changed part counts" in text
+    assert "substantive shape/structure changes" in text
+    assert "changed part counts" in text
     assert "actual part counts and physical structure" in text
     if set_count == 1:
         assert "exactly ONE product" in text

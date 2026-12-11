@@ -967,15 +967,15 @@ def _qc_correction_prompt(issues: list[str]) -> str:
     """
     lines = ["CRITICAL CORRECTIONS — fix these exact problems in the previous attempt:"]
     if issues:
-        for issue in issues[:4]:
-            lines.append(f"- {issue[:120]}")
+        for issue in issues[:2]:
+            lines.append(f"- {issue[:160]}")
     else:
         lines.extend([
             "- Do NOT add any accessories, chains, straps, decorations or parts not in the reference",
             "- Keep the product colour exactly as shown in the reference — do not recolour",
             "- Keep every part of the product exactly as shown — no deformation",
         ])
-    lines.append("Follow these corrections strictly. The product must match the reference exactly.")
+    lines.append("Treat each correction as targeted guidance. Preserve all other verified product details exactly.")
     return "\n".join(lines)
 
 
@@ -4717,8 +4717,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         usage_action: str = "",
         recompose_without_detail: Callable[[int], bytes] | None = None,
         detail_count: int = 0,
+        targeted_repair: Callable[[list[str]], bytes] | None = None,
     ) -> bytes:
-        """Recheck layout repairs and infographic variants with a rejected thumbnail omitted."""
+        """Recheck composed output and allow one issue-guided hero repair."""
         def check(image: bytes, layout: str) -> tuple[bool, list[str]]:
             return self._marketing_qc_composed(
                 image, refs, template, layout, ai_notes,
@@ -4763,6 +4764,32 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         if ai_notes is not None:
                             ai_notes.append(f"marketing:{template}:qc-fallback:omit-detail:{number}:verified")
                         return replacement
+        if targeted_repair is not None and issues:
+            repair_issues = [
+                issue.strip() for issue in issues
+                if issue.strip() and issue not in {"invalid quality check response", "composed quality check unavailable"}
+            ][:2]
+            if repair_issues:
+                try:
+                    replacement = targeted_repair(repair_issues)
+                except _TaskControlStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - failed repair must keep the hard gate
+                    replacement = b""
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:{template}:qc-repair:error:{str(exc)[:100]}")
+                if replacement:
+                    verified, repair_issues_out = check(replacement, skeleton)
+                    if verified:
+                        if ai_notes is not None:
+                            ai_notes.append(f"marketing:{template}:qc-repair:verified")
+                        return replacement
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:{template}:qc-repair:rejected:{'|'.join(repair_issues_out[:2])[:180]}"
+                        )
+                elif ai_notes is not None:
+                    ai_notes.append(f"marketing:{template}:qc-repair:unavailable")
         if ai_notes is not None:
             ai_notes.append(f"marketing:{template}:hard-reject:composed-qc")
         return b""
@@ -5066,7 +5093,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         from .domain.image_budget import budget_for  # noqa: PLC0415
 
-        # 生图配额（18张/商品）：本商品的 hero / 细节块 / 套装场景 /
+        # 生图配额（20张/商品）：本商品的 hero / 细节块 / 套装场景 /
         # 白底主图 / 逐件白底 / 自动详情图全部共用这一份；同任务其他商品各有独立额度。
         image_budget = budget_for(task_id, draft_id)
         pro_state: dict[str, Any] = {"enabled": True, "image_budget": image_budget}
@@ -5331,11 +5358,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 continue
             skeletons[template] = pick_variant(template, skeleton_order, skeleton_index)
             skeleton_index += 1
-        # ── 生图配额分配（每商品18张硬上限）────────────────────────────
-        # 先保「每张图都出得来」的刚性支出：每版式 1 张 hero + 细节块 + 白底主图
-        # + 自动详情图（普通 + 人物使用）+ 多件逐件白底；剩下的名额才拿去给 hero
-        # 出第 2 张候选择优（按版式重要性从高到低发）。名额真用完时生图层会抛配额
-        # 异常，各块按「少一张候选 / 少一个细节块」降级，绝不超预算。
+        # ── 生图配额分配（每商品20张硬上限）────────────────────────────
+        # 先保每版式1张 hero、真实细节块、白底主图、自动详情/人物图和逐件白底；
+        # 新增额度先进入QC定向修复共享池，不固定分给第二张hero候选。细节卡保护额
+        # 不被修复池挪用；池用尽后按预算如实降级，绝不超过总上限。
         extra_whites = 0
         if not is_set_mode and str(item_source_url or "").strip():
             extra_whites = min(3, max(0, len(list(distinct_items or [])) - 1))
@@ -5354,22 +5380,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         spare = max(0, image_budget.remaining if scoped_budgets else image_budget.remaining - committed)
         essential_cost = image_budget.total - spare if scoped_budgets else image_budget.used + committed
-        # hero 候选（2026-12-05 用户口径：改回 2 张择优）。先给每个版式保 1 张
-        # 「出得来」，剩下的名额按版式重要性发第 2 张——单候选一旦被终检毙掉，
-        # 这个版式整张没图（任务 147 就是 4 个 hero 全灭 → 0/4）；2 候选至少多
-        # 一次过检机会。名额不够时靠后的版式仍只出 1 张，白底/详情图的名额先扣。
         hero_candidates: dict[str, int] = {template: 1 for template in selected}
-        # 至少留两张共享余量用于定向修复；不能全部提前分配成第二候选。
-        hero_spare = max(0, spare - 2) if scoped_budgets else spare
-        for template in _hero_candidate_priority(selected):
-            if hero_spare <= 0:
-                break
-            hero_candidates[template] = 2
-            hero_spare -= 1
         if scoped_budgets:
-            for template, count in hero_candidates.items():
-                if template != "material_macro":
-                    image_budget.protect("hero:" + template, count)
+            # 单品把剩余额度优先用于终检报告的定向修复。
+            image_budget.protect("qc-repair", min(2, spare))
+        else:
+            for template in _hero_candidate_priority(selected)[:spare]:
+                hero_candidates[template] = 2
         if ai_notes is not None:
             doubled = sum(1 for value in hero_candidates.values() if int(value) > 1)
             ai_notes.append(
@@ -6070,6 +6087,59 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         if item not in planned and item != skeleton
                     ]
                     details = list(blocks.get("details") or [])
+
+                    def repair_composed(issues: list[str]) -> bytes:
+                        repair_scope = image_budget.scope("qc-repair")
+                        if repair_scope.remaining <= 0:
+                            if ai_notes is not None:
+                                ai_notes.append("marketing:qc-repair:budget-exhausted")
+                            return b""
+                        correction = _qc_correction_prompt(issues)
+                        repair_qc_sink: list[str] = []
+                        repair_render = _make_render(
+                            structure_hint,
+                            qc_issues=repair_qc_sink,
+                            verify=lambda candidate: self._marketing_candidate_is_clean(
+                                candidate, judge_refs, skeleton, ai_notes,
+                                set_count=set_count, people_ok=people_ok,
+                                issue_sink=repair_qc_sink, usage_action=usage_action,
+                            ),
+                            tier=image_tier,
+                            gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
+                            people_ok=people_ok,
+                            budget_key="qc-repair",
+                            retry_allowed=False,
+                            usage_action=usage_action,
+                        )
+                        repaired_hero = render_hero_block(
+                            replace(plan, candidates=1), copy=copy, refs=template_refs,
+                            render=lambda prompt, block_refs, _count=1: repair_render(
+                                f"{prompt}\n{correction}", block_refs, 1
+                            ),
+                            category_id=category_id, category_seed=category_seed,
+                            subject=str(vision_subject or ""), instructions=instruction_text,
+                            skeleton=skeleton, set_count=set_count, pose=pose,
+                            style_template=style_template, ai_notes=ai_notes,
+                        )
+                        if not repaired_hero:
+                            return b""
+                        repaired_hero = _marketing_lift_hero(repaired_hero)
+                        repaired_blocks = {**blocks, "hero": repaired_hero}
+                        if template == "feature_cards":
+                            # 坐标属于旧主图，保留细节卡及其标签，去除旧编号引线。
+                            repaired_blocks["callout_parts"] = [{"label": label} for _, label in details]
+                        replacement = compose_plan(
+                            plan=plan, copy=copy, blocks=repaired_blocks,
+                            skeleton=skeleton,
+                            style_template=style_template,
+                        )
+                        if replacement:
+                            blocks.clear()
+                            blocks.update(repaired_blocks)
+                            if ai_notes is not None:
+                                ai_notes.append(f"marketing:{template}:qc-repair:hero-generated")
+                        return replacement or b""
+
                     composed = self._marketing_validate_composed(
                         composed, judge_refs, template, skeleton,
                         recompose=lambda layout, contain: compose_plan(
@@ -6085,6 +6155,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             blocks={**blocks, "details": details[:index] + details[index + 1:]},
                             skeleton=skeleton, style_template=style_template,
                         ),
+                        targeted_repair=repair_composed if scoped_budgets else None,
                     )
                 if not composed:
                     if ai_notes is not None:
@@ -6124,6 +6195,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         image_budget.unprotect("feature-details")
                     if template == "infographic_hero":
                         image_budget.unprotect("source-details")
+
+        if scoped_budgets:
+            image_budget.unprotect("qc-repair")
 
         if candidate_context_out is not None:
             candidate_context_out.update(
@@ -6513,6 +6587,53 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 plan=plan, copy=recipe["copy"], blocks=blocks, callout_parts=callouts,
                 skeleton=layout, contain=contain, style_template=context["style_template"],
             )
+
+        def repair_composed(issues: list[str]) -> bytes:
+            budget = context["image_budget"]
+            repair_scope = budget.scope("qc-repair")
+            if repair_scope.remaining <= 0:
+                if notes is not None:
+                    notes.append("marketing:qc-repair:budget-exhausted")
+                return b""
+            repair_render = context["make_render"](
+                recipe["structure_hint"],
+                verify=lambda candidate: self._marketing_candidate_is_clean(
+                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                    usage_action=usage_action,
+                ),
+                tier=context["tier"], people_ok=True,
+                budget_key="qc-repair", retry_allowed=False, usage_action=usage_action,
+            )
+            correction = _qc_correction_prompt(issues)
+            repaired_hero = render_hero_block(
+                replace(plan, candidates=1), copy=recipe["copy"], refs=recipe["refs"],
+                render=lambda prompt, block_refs, _count=1: repair_render(
+                    f"{prompt}\n{correction}", block_refs, 1
+                ),
+                category_id=context["category_id"], category_seed=context["category_seed"],
+                subject=context["subject"], instructions=context["instructions"],
+                skeleton=skeleton, set_count=1, pose=recipe["pose"],
+                style_template=context["style_template"], ai_notes=notes,
+            )
+            if not repaired_hero:
+                return b""
+            if not studio_hero:
+                repaired_hero = _marketing_lift_hero(repaired_hero)
+            repair_blocks = {**blocks, "hero": repaired_hero}
+            if template == "feature_cards":
+                repair_blocks["callout_parts"] = [{"label": label} for _, label in blocks.get("details", [])]
+            replacement = compose(
+                plan=plan, copy=recipe["copy"], blocks=repair_blocks,
+                skeleton=skeleton,
+                style_template=context["style_template"],
+            )
+            if replacement:
+                blocks.clear()
+                blocks.update(repair_blocks)
+                if notes is not None:
+                    notes.append(f"marketing:{template}:qc-repair:hero-generated")
+            return replacement or b""
+
         composed = recompose(skeleton)
         if composed and judge_refs:
             details = list(blocks.get("details") or [])
@@ -6525,6 +6646,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     blocks={**blocks, "details": details[:index] + details[index + 1:]},
                     skeleton=skeleton, style_template=context["style_template"],
                 ),
+                targeted_repair=repair_composed,
             )
         if not composed:
             return ""
@@ -6535,7 +6657,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )], context["task_id"], context["draft_id"], context["workspace_id"])
         if not urls:
             return ""
-        context["winners"][template] = (hero, urls[0])
+        context["winners"][template] = (blocks.get("hero") or hero, urls[0])
         return urls[0]
 
     def _finish_marketing_candidates(

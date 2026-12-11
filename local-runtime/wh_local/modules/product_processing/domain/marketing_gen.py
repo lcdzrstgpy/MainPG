@@ -171,29 +171,22 @@ def append_usage_action(prompt: str, action: str) -> str:
     if not action:
         return prompt
     return (
-        f"{prompt.rstrip()}\n\nREQUIRED REAL USE (overrides earlier scene or pose suggestions): "
-        f"{action} Keep the action and product visible together. "
-        "Merely posing, holding the item for display, or placing it among relevant props is insufficient."
+        f"{prompt.rstrip()}\n\nOPTIONAL REAL-USE COMPOSITION PREFERENCE: {action} "
+        "Use this interaction only when it can be shown naturally while keeping the exact product "
+        "large, complete and unobscured. A clean static product photo is acceptable; do not add "
+        "people, props or interactions that risk changing or hiding the product."
     )
 
 
 def usage_action_qc_rule(action: str) -> str:
     if not action:
         return ""
-    evidence_rule = (
-        "When the prescribed use includes wearing or carrying, a natural stationary pose counts "
-        "if the product is visibly worn as designed and is performing that function. Apply any "
-        "additional visible evidence stated for the selected use, such as a sun hat casting shade. "
-        "An installed or passive product can pass when its working state is visible. "
-    )
     return (
-        f"\nRequired visible use in the main photo: {action} "
-        "Evaluate visible evidence in the main photo itself. Camera angle, crop suggestions and hand "
-        "placement are staging guidance. Only fail them when they hide the product or its functional "
-        "evidence, or violate a separate framing, anatomy or face-visibility rule. "
-        f"{evidence_rule}Reject unrelated display-only handling or a context that merely suggests use. "
-        "If the action or working state is absent or cannot be seen, "
-        "report 'required use action not visible'.\n"
+        f"\nOptional preferred use evidence in the main photo: {action} "
+        "This action is a composition preference, not a pass/fail requirement. Do not reject or "
+        "lower a candidate solely because the action is absent; a clean, complete product photo "
+        "with no visible action may pass. If the action is visible, treat it as a positive tie-breaker. "
+        "Still reject a product that is obscured, structurally wrong, unsafe, or not fully visible.\n"
     )
 
 
@@ -260,10 +253,8 @@ _COMPOSITIONS: dict[str, str] = {
     ),
     # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜、优先不露脸。
     "infographic_details": (
-        "Square editorial proof-of-use photograph of the exact product in the reference images. "
-        "Show one concrete action that proves its function, not a generic posed display: the action "
-        "and product must be visible together, the complete product must remain the clear focal point, "
-        "and the composition must have a deliberate subject scale, useful foreground and believable "
+        "Square editorial photograph of the exact product in the reference images in a believable everyday setting. "
+        "Keep the complete product as the clear focal point, with deliberate subject scale, useful foreground and believable "
         "background depth. Cinematic natural light, warm colour grading, creamy shallow depth of field, "
         "gentle vignette, realistic materials, editorial magazine quality."
     ),
@@ -289,8 +280,8 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a bright airy everyday scene with soft natural window "
-            "light, the clear focal point; luminous clean colour grading, creamy shallow depth "
+            "complete product is the focal point in a bright airy everyday scene with soft natural window "
+            "light, with natural product placement; luminous clean colour grading, creamy shallow depth "
             "of field, gentle vignette, strong subject separation, realistic materials, "
             "editorial magazine quality."
         ),
@@ -304,8 +295,8 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a clean minimal everyday scene with pale neutral "
-            "surroundings and soft high-key light, the clear focal point; airy muted colour "
+            "complete product is the focal point in a clean minimal everyday scene with pale neutral "
+            "surroundings and soft high-key light, with natural product placement; airy muted colour "
             "grading, shallow depth of field, gentle vignette, realistic materials."
         ),
     },
@@ -318,8 +309,8 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a warm believable home or outdoor scene with golden "
-            "natural daylight, the clear focal point; cinematic warm colour grading, creamy "
+            "complete product is the focal point in a warm believable home or outdoor scene with golden "
+            "natural daylight, with natural product placement; cinematic warm colour grading, creamy "
             "shallow depth of field, gentle vignette, realistic materials."
         ),
     },
@@ -577,8 +568,10 @@ Ignore brand text, logos, engraved model numbers and printed markings: their abs
 blur or altered spelling is NOT a failure.
 Compare every candidate with them: shape, parts, colours and proportions must match.
 Then pick the single best candidate. Judge by:
-1. product fidelity — same product as the reference, no missing or extra parts; slight deformation
-   or pose changes of flexible parts (ties, straps, laces, fabric folds) are acceptable
+1. product fidelity — same product as the reference, no missing or extra parts; slight deformation,
+   camera-angle or placement changes, and pose changes of flexible parts (ties, straps, laces, fabric folds)
+   are acceptable. Brand/logo/engraving/printed-text differences are secondary and are not failures.
+   Reject only substantive design changes to shape, structural parts, colour or piece counts.
 2. detail correctness — small features exactly as the reference: holes stay round
    (a round hole is NEVER a slot, notch or split), hole and part counts match,
    small-feature shapes and proportions are right
@@ -671,12 +664,14 @@ _QC_SYSTEM = (
 _QC_USER = """Image 1 is the REAL product reference. The last image is the image under review.
 Check all of them:
 1. product fidelity — same shape, parts, colours and proportions; no missing or extra parts.
-   Tolerance for minor differences (user confirmed slight deformation is acceptable): small pose or
-   orientation changes of flexible parts (ties, straps, laces, cords, fabric folds may hang or tilt
-   differently) and slight deformation are NOT failures — only fail for missing, extra or merged
-   parts, obvious structural errors or changed part counts, or genuinely wrong product colours.
+   Tolerance for minor differences: small pose/orientation changes of flexible parts (ties, straps,
+   laces, cords, fabric folds), slight deformation, camera angle, placement and perspective are NOT
+   failures. Brand text, logos, engravings and tiny printed markings may be blurred or differ and are
+   not failures. Only fail for missing, extra or merged parts, substantive shape/structure changes,
+   changed part counts, or genuinely wrong product colours.
    Lighting, white-balance shifts and minor perspective differences are allowed; do not
-   mistake them for a different product colour or structural error.
+   mistake them for a different product colour or structural error. Ignore tiny brand, engraving
+   or printed-marking differences when judging both the candidate photo and composed image.
    Ignore brand text, logos, engraved model numbers and printed markings: AI re-shooting is NOT expected
    to reproduce them, and their absence, blur or altered spelling is NOT a failure.
    Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.
@@ -864,8 +859,9 @@ def verify_composed_messages(
             + " layout and keeps the product complete.",
             "4. layout — a complete hero product and readable copy. If no close-up cards are "
             "shown, accept a complete hero with a separate caption and no markers. If cards "
-            "are shown, match their markers to the physical product parts shown and reject any "
-            "card depicting unrelated props or the wearer's jewelry. Do not demand a generic S1-S4 layout. "
+            "are shown, check that they show real parts of the product and reject any card depicting "
+            "unrelated props or the wearer's jewelry. When the hero has markers, match them to the "
+            "physical product parts shown. Do not demand a generic S1-S4 layout. "
             "A circular number matching a numbered detail card is a layout overlay, even if "
             "it sits directly on a charm, tag, or strap. Ignore that overlay when comparing "
             "physical markings; still report it if it obscures key structure, and reject any "
@@ -1114,9 +1110,10 @@ def judge_order(
         hint = str(structure_hint or "").strip() or _DEFAULT_JUDGE_HINT
         if usage_action:
             hint += (
-                f". Required visible use: {usage_action} "
-                "Rank candidates that visibly perform this action ahead of static poses, display-only "
-                "handling, or related scenery without visible evidence of the action"
+                f". Optional preferred use evidence: {usage_action} "
+                "A visible action is only a soft tie-breaker; rank a clean static product photo equally "
+                "when it shows the exact complete product more faithfully. Never reward an action that "
+                "adds props or obscures product structure."
             )
         content: list[dict[str, Any]] = []
         for url in list(reference_data_urls or [])[:1]:

@@ -952,9 +952,11 @@ def test_qc_tolerates_minor_deformation_of_flexible_parts() -> None:
     text = verify_composed_messages(
         ["data:image/jpeg;base64,AAAA"], "data:image/jpeg;base64,BBBB", "S1"
     )[1]["content"][-1]["text"]
-    assert "slight deformation" in text and "NOT failures" in text
-    assert "no deformation," not in text  # 旧的零容忍措辞不得回来
-    assert "acceptable" in _SELECT_USER
+    assert "slight deformation" in text
+    assert "camera angle, placement and perspective are NOT" in text
+    assert "no deformation," not in text
+    assert "camera-angle or placement changes" in _SELECT_USER
+    assert "Brand/logo/engraving/printed-text differences are secondary" in _SELECT_USER
 
 
 def test_marketing_callout_refines_grid_anchor(monkeypatch) -> None:
@@ -1449,17 +1451,20 @@ def test_infographic_prompt_follows_category_brightness() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import build_prompt
 
     bag = build_prompt("infographic_hero", "apparel_accessories", 7)
-    assert "bright uncluttered background" in bag
+    assert "pale seamless studio background" in bag
+    assert "bold vertical presentation" in bag
     assert "dark uncluttered background" not in bag
 
     # auto 默认明亮：工具类也不再走暗黑工业风
     tool = build_prompt("infographic_hero", "hand_tools", 7)
-    assert "bright uncluttered background" in tool
+    assert "pale seamless studio background" in tool
+    assert "filling most of the canvas" in tool
     assert "dark uncluttered background" not in tool
 
-    # 显式选「暗色质感」才出暗背景
+    # 暗色风格只影响排版文字配色，不让产品主视觉底板变暗。
     tool_dark = build_prompt("infographic_hero", "hand_tools", 7, style_template="dark")
-    assert "dark uncluttered background" in tool_dark
+    assert "dark uncluttered background" not in tool_dark
+    assert "filling most of the canvas" in tool_dark
 
 
 def test_style_template_overrides_category_default_prompt() -> None:
@@ -1469,12 +1474,13 @@ def test_style_template_overrides_category_default_prompt() -> None:
     tool_bright = build_prompt(
         "infographic_hero", "hand_tools", style_template="bright"
     )
-    assert "bright uncluttered background" in tool_bright
+    assert "pale seamless studio background" in tool_bright
+    assert "bold vertical presentation" in tool_bright
 
     bag_dark = build_prompt(
         "infographic_hero", "apparel_accessories", style_template="dark"
     )
-    assert "dark uncluttered background" in bag_dark
+    assert "dark uncluttered background" not in bag_dark
 
 
 def test_marketing_candidate_rejects_chinese_text(monkeypatch) -> None:
@@ -1627,7 +1633,7 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     )
 
     assert IMAGE_UNIT_YUAN == 0.015
-    assert MARKETING_IMAGE_BUDGET == 18
+    assert MARKETING_IMAGE_BUDGET == 20
 
     prompt = build_person_usage_prompt(
         {
@@ -2055,7 +2061,7 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     monkeypatch.setattr(pipeline, "render_hero_block", lambda *_args, **_kwargs: b"hero")
     from wh_local.modules.product_processing.domain import image_budget
 
-    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=18))
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=20))
     copy_calls: list[tuple] = []
     forwarded: list[dict] = []
 
@@ -2130,8 +2136,9 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     # 只有 2 个版式；白底主图由本地抠图派生，不再多一次生图
     assert len(forwarded) == 2
     # 最高档在商品预算足够时用两张 hero 择优；标准档在下方另验单候选。
-    assert all(item["plan"].candidates == 2 for item in forwarded)
+    assert all(item["plan"].candidates == 1 for item in forwarded)
     assert all(item["subject"] == "two-piece pliers" for item in forwarded)
+    assert all("OPTIONAL REAL-USE COMPOSITION PREFERENCE" not in item["instructions"] for item in forwarded)
     assert all(item["instructions"] == "the handle must have two pieces" for item in forwarded)
     # 每个版式拿到自己的差异化文案（标题互不相同，不再复读同一份）
     assert [item["copy"].headline for item in forwarded] == [
@@ -2228,7 +2235,7 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     )
     assert "Operator key information" not in forwarded[0]["instructions"]
 
-    # 标准档省钱：版式 hero 只出 1 张候选（最高档才二选一）
+    # 所有档位固定每个版式 1 张 hero 候选，保留额度给细节卡与定向修复。
     forwarded.clear()
     notes.clear()
     service._generate_marketing_images(
@@ -3937,7 +3944,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=verify_white))
     monkeypatch.setattr(service_module, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=verify_white))
     photo = _photo_bytes(400, (255, 255, 255))
-    budget = image_budget.ImageBudget(total=18)
+    budget = image_budget.ImageBudget(total=20)
     monkeypatch.setattr(image_budget, "budget_for", lambda *_args: budget)
     render_calls: list[dict] = []
     prefetch_calls: dict[str, tuple[str, int]] = {}
@@ -4046,7 +4053,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     ]
     assert [kwargs["pose"] for kwargs in render_calls] == ["upright", "tilt_right", "diagonal"]
     assert [prefetch_calls[key] for key in ("headline_hero", "feature_cards", "infographic_hero")] == [
-        ("upright", 2), ("tilt_right", 1), ("diagonal", 1)
+        ("upright", 1), ("tilt_right", 1), ("diagonal", 1)
     ]
     assert values == [
         "preview://marketing_infographic_hero",
@@ -4061,16 +4068,18 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     assert len(style_calls) == 6
     assert all(kwargs["allow_people"] is True for kwargs in style_calls)
     # 一张卖点特写已生成，另两张仍有保护额，标注特写保留四个名额。
-    assert "marketing:budget-plan:essential15+spare3/cap18" in notes
-    assert [kwargs["plan"].candidates for kwargs in render_calls] == [2, 1, 1]
-    assert budget.used == 11
-    assert budget.remaining == 3
-    assert budget.scope("auto-detail").remaining == 5
-    assert budget.scope("auto-person").remaining == 5
+    assert "marketing:budget-plan:essential15+spare5/cap20" in notes
+    assert [kwargs["plan"].candidates for kwargs in render_calls] == [1, 1, 1]
+    assert budget.used == 10
+    assert budget.remaining == 6
+    assert budget.scope("auto-detail").remaining == 8
+    assert budget.scope("auto-person").remaining == 8
+    assert budget.scope("feature-details").remaining >= 4
+    assert budget.scope("qc-repair").remaining == 6
     assert not any(":failed:" in note or "budget-exhausted" in note for note in notes)
 
     # 预取失败不把其他模板照片伪装成本模板场景或海报；缺图有明确诊断。
-    budget = image_budget.ImageBudget(total=18)
+    budget = image_budget.ImageBudget(total=20)
     calls = []
 
     def partly_rejected(plan, **kwargs):
@@ -4095,7 +4104,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     assert budget.scope("auto-person").remaining >= 2
 
     # 主图候选用尽共享额度后，标注特写、卖点补图和两类详情仍可用各自保护额。
-    budget = image_budget.ImageBudget(total=18)
+    budget = image_budget.ImageBudget(total=20)
     styles_before = len(style_calls)
 
     def exhausted_heroes(plan, **kwargs):
@@ -4116,10 +4125,10 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         reserved = budget.scope(key)
         assert reserved.try_reserve() and reserved.try_reserve()
         budget.unprotect(key)
-    assert budget.used <= 18
+    assert budget.used <= 20
 
-    # 与#164相同的四版式：真实分块管道+18张预算；网络生成替身必须真实占额。
-    budget = image_budget.ImageBudget(total=18)
+    # 与#164相同的四版式：真实分块管道和20张预算，生图替身实际占额。
+    budget = image_budget.ImageBudget(total=20)
     monkeypatch.setattr(pipeline, "render_hero_block", original_render_hero)
     monkeypatch.setattr(pipeline, "render_blocks", original_render_blocks)
     monkeypatch.setattr(pipeline, "compose", lambda **kwargs: photo if kwargs["blocks"].get("hero") else None)
@@ -4131,7 +4140,34 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         assert state["image_budget"].try_reserve()
         return SimpleNamespace(content=photo)
 
-    service._marketing_render = budgeted_photo
+    repaired_photo = _photo_bytes(400, (245, 245, 245))
+    repair_prompts = []
+    feature_compositions = []
+    feature_verdicts = []
+
+    def render_with_repair(processor, prompt, refs, notes, state, **kwargs):
+        if "CRITICAL CORRECTIONS" not in prompt:
+            return budgeted_photo(processor, prompt, refs, notes, state, **kwargs)
+        assert state["image_budget"] is budget.scope("qc-repair")
+        assert state["image_budget"].try_reserve()
+        repair_prompts.append(prompt)
+        return SimpleNamespace(content=repaired_photo)
+
+    def compose_with_details(*, plan, blocks, **kwargs):
+        if plan.template == "feature_cards":
+            feature_compositions.append(dict(blocks))
+        return blocks.get("hero")
+
+    def qc_composition(image, _refs, template, *_args, **_kwargs):
+        if template == "feature_cards":
+            feature_verdicts.append(image)
+            if image != repaired_photo:
+                return False, ["A blade is missing from the hero"]
+        return True, []
+
+    monkeypatch.setattr(pipeline, "compose", compose_with_details)
+    service._marketing_qc_composed = qc_composition
+    service._marketing_render = render_with_repair
     service._marketing_hero_margins_ok = lambda *_args, **_kwargs: True
     service._marketing_has_chinese = lambda _content: False
     full_status = {}
@@ -4143,16 +4179,24 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     )
     assert len(full) == 4
     assert len(full_status["completed"]) == 4
+    assert feature_verdicts == [photo, repaired_photo]
+    assert len(repair_prompts) == 1
+    assert "\n- A blade is missing from the hero\n" in repair_prompts[0]
+    original, repaired = feature_compositions
+    assert len(original["details"]) == 4
+    assert repaired["details"] == original["details"]
+    assert all("x" not in part and "y" not in part for part in repaired["callout_parts"])
+    assert "marketing:feature_cards:qc-repair:verified" in full_notes
     assert not any("budget-exhausted" in note for note in full_notes)
     assert budget.scope("auto-detail").try_reserve()
     assert budget.scope("auto-person").try_reserve()
-    assert budget.used <= 18
+    assert budget.used <= 20
 
     # 真实管道下，两次候选及补救均被明确判失败时，不能继续输出坏图。
     monkeypatch.setattr(pipeline, "render_hero_block", original_render_hero)
     monkeypatch.setattr(pipeline, "render_blocks", original_render_blocks)
     monkeypatch.setattr(pipeline, "compose", lambda **kwargs: photo if kwargs["blocks"].get("hero") else None)
-    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=18))
+    monkeypatch.setattr(image_budget, "budget_for", lambda *_args: image_budget.ImageBudget(total=20))
     from wh_local.modules.product_processing.domain import marketing_gen
     monkeypatch.setattr(marketing_gen, "judge_order", lambda candidates, **_kwargs: list(range(len(candidates))))
     service._marketing_render = lambda *_args, **_kwargs: SimpleNamespace(content=photo)
@@ -4404,15 +4448,89 @@ def test_composed_qc_rejects_product_errors_without_layout_laundering() -> None:
     for issues in (["Wrong model and handle colour"], ["Product is shorter and truncated"], ["unknown failure"]):
         service._marketing_qc_composed = lambda *args, **kwargs: (False, issues)
         calls = []
+        repairs = []
         notes = []
+        service._marketing_qc_composed = lambda *args, **kwargs: (False, issues)
         result = service._marketing_validate_composed(
             b"bad", ["main"], "headline_hero", "S4",
             recompose=lambda *args: calls.append(args) or b"replacement",
-            alternatives=["S3"], ai_notes=notes,
+            alternatives=["S3"],
+            targeted_repair=lambda reported: repairs.append(reported) or b"still-invalid",
+            ai_notes=notes,
         )
         assert result == b""
         assert calls == []
-        assert "marketing:headline_hero:hard-reject:composed-qc" in notes
+        assert repairs == [[str(issue).strip() for issue in issues[:2]]]
+        assert notes.count("marketing:headline_hero:hard-reject:composed-qc") == 1
+
+
+def test_composed_qc_reports_issues_to_one_targeted_hero_repair_and_rechecks() -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    checked = []
+    repaired = []
+    notes = []
+    verdicts = iter([
+        (False, ["Garment hem is distorted by text overlap", "Printed brand text is garbled", "third issue"]),
+        (True, []),
+    ])
+
+    def qc(image, *_args, **_kwargs):
+        checked.append(image)
+        return next(verdicts)
+
+    def repair(issues):
+        repaired.append(issues)
+        return b"repaired-composition"
+
+    service._marketing_qc_composed = qc
+    result = service._marketing_validate_composed(
+        b"initial", ["main"], "headline_hero", "S4",
+        recompose=lambda *_args: b"recomposed",
+        alternatives=[], targeted_repair=repair, ai_notes=notes,
+    )
+
+    assert repaired == [["Garment hem is distorted by text overlap", "Printed brand text is garbled"]]
+    assert checked == [b"initial", b"repaired-composition"]
+    assert result == b"repaired-composition"
+    assert "marketing:headline_hero:qc-repair:verified" in notes
+
+
+def test_composed_qc_keeps_hard_reject_when_targeted_repair_fails_recheck() -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    checked = []
+    repairs = []
+    verdicts = iter([(False, ["Product handle shape is structurally wrong"]),
+                     (False, ["Product handle shape is structurally wrong"])])
+    service._marketing_qc_composed = lambda image, *_args, **_kwargs: (checked.append(image) or next(verdicts))
+    result = service._marketing_validate_composed(
+        b"initial", ["main"], "headline_hero", "S4",
+        recompose=lambda *_args: b"layout", alternatives=[],
+        targeted_repair=lambda issues: repairs.append(issues) or b"still-wrong",
+    )
+    assert repairs == [["Product handle shape is structurally wrong"]]
+    assert checked == [b"initial", b"still-wrong"]
+    assert result == b""
+
+
+def test_composed_qc_skips_targeted_repair_when_verdict_is_unavailable() -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_qc_composed = lambda *_args, **_kwargs: (False, ["composed quality check unavailable"])
+    repairs = []
+    notes = []
+    result = service._marketing_validate_composed(
+        b"initial", ["main"], "headline_hero", "S4",
+        recompose=lambda *_args: b"layout", alternatives=[],
+        targeted_repair=repairs.append, ai_notes=notes,
+    )
+    assert result == b""
+    assert repairs == []
+    assert "marketing:headline_hero:hard-reject:composed-qc" in notes
 
 
 def test_composed_qc_rechecks_contain_and_rejects_failed_replacement() -> None:
@@ -4483,7 +4601,7 @@ def test_composed_qc_parser_is_strict_but_hero_legacy_is_unchanged() -> None:
     assert "Added text that does not exist" not in composed
     assert "Added text that does not exist" in candidate
     feature = verify_composed_messages(["main"], "output", "S4", template="feature_cards")[1]["content"][-1]["text"]
-    assert "do not demand a generic S1-S4 layout" in feature
+    assert "Do not demand a generic S1-S4 layout" in feature
     assert "a large photo card centred" not in feature
 
 
