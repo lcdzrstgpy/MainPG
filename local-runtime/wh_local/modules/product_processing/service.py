@@ -11948,11 +11948,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         token = self._text(remote_token)
         if billed and not token:
             raise CustomerBillingPermissionError()
+        requested_draft_ids = set(int(value) for value in (draft_ids or []))
         retry_item_ids = [
             int(item.get("id") or item.get("item_id") or 0)
             for item in task["items"]
             if item["status"] in {"failed", "attention_required"}
-            and (not draft_ids or int(item.get("product_draft_id") or 0) in set(draft_ids))
+            and (
+                not requested_draft_ids
+                or int(item.get("product_draft_id") or 0) in requested_draft_ids
+            )
         ]
         self.repository.reset_failed_items(task_id, workspace_id, draft_ids=draft_ids)
         # 手动重试 = 付费重试：无论最终成功或失败，本次重试的链接都按 35-45 积分

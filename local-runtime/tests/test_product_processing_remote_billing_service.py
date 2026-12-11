@@ -723,6 +723,37 @@ def test_retry_attention_keeps_reacquired_token_only_in_memory(
     assert "reacquired-token" not in json.dumps(task, default=str)
 
 
+def test_retry_attention_clears_receipts_only_for_selected_failed_drafts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    task = {
+        "id": 7,
+        "status": "partial_failure",
+        "settings": {"async_mode": True},
+        "items": [
+            {"item_id": 71, "status": "failed", "product_draft_id": 11, "result": {}},
+            {"item_id": 72, "status": "failed", "product_draft_id": 22, "result": {}},
+        ],
+    }
+    cleared: list[int] = []
+    monkeypatch.setattr(service, "_require_task", lambda *_args: task)
+    monkeypatch.setattr(service, "_task_response", lambda _task, message="": {"message": message})
+    monkeypatch.setattr(service.repository, "product_billing_attempts", lambda **_kwargs: [])
+    monkeypatch.setattr(service.repository, "reset_failed_items", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(service.repository, "merge_task_settings", lambda *_args, **_kwargs: task)
+    monkeypatch.setattr(
+        service.repository,
+        "delete_downstream_stage_receipts",
+        lambda _task_id, item_id, _stages, **_kwargs: cleared.append(item_id),
+    )
+    monkeypatch.setattr(service, "_launch_background_execute", lambda *_args, **_kwargs: True)
+
+    service.retry_attention(7, draft_ids=[22])
+
+    assert cleared == [72]
+
+
 def test_billing_attempt_ordinal_and_state_are_durable_without_token(tmp_path: Path) -> None:
     service = _service(tmp_path, file_database=True)
     task, item = _task_with_item(service)
