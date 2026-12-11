@@ -12,8 +12,9 @@ CSV/JSON 里是「语义行」（同类目同一张 PNG 会被复用成多种角
 根目录解析顺序（第一条命中即用）：
     1. 环境变量 ``WH_DESIGN_ASSETS_ROOT``（其下需有 ``backgrounds/``、``components/``；
        或直接指向同时含两个资源目录的父目录，按存在的目录名自动识别）；
-    2. 本机开发默认两路径（``~/PycharmProjects/pythonProject/...``）；
-    3. 仓库内 ``domain/assets/design/``（部署时若要随包发布，把两份资源拷到这里）。
+    2. 打包内置目录（PyInstaller frozen 时 ``_MEIPASS/wh_local/.../domain/assets/design``）；
+    3. 本机开发默认两路径（``~/PycharmProjects/pythonProject/...``）；
+    4. 仓库内 ``domain/assets/design/``（源码运行时用；构建时把两份资源拷到这里随包发布）。
 
 索引惰性构建并缓存；文件缺失/0 字节（如 ``家居、厨房用品\\BKG-01.png`` 是坏文件）
 在加载阶段就剔除，避免下游打开时炸。
@@ -25,6 +26,7 @@ import csv
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -49,6 +51,40 @@ TENSION_TAGS: dict[str, str] = {
 _ENV_ROOT = "WH_DESIGN_ASSETS_ROOT"
 _REPO_ROOT = Path(__file__).resolve().parent / "assets" / "design"
 _LOCAL_ROOT = Path.home() / "PycharmProjects" / "pythonProject"
+
+
+def _bundled_asset_root() -> Path | None:
+    """打包版（PyInstaller frozen）内置资源目录。
+
+    冻结后 ``__file__`` 指向 PYZ 内的虚拟路径，``Path(__file__).parent`` 在磁盘上
+    并不存在，故 ``_REPO_ROOT`` 一定落空。``workbench.spec`` 把
+    ``wh_local/modules/product_processing/domain/assets/design`` 按原相对路径收进
+    ``_MEIPASS``（onedir 下即 ``_internal``），这里据此定位。
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    candidate = (
+        Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        / "wh_local"
+        / "modules"
+        / "product_processing"
+        / "domain"
+        / "assets"
+        / "design"
+    )
+    return candidate if candidate.is_dir() else None
+
+
+def _candidate_roots() -> list[Path]:
+    candidates: list[Path] = []
+    env = os.environ.get(_ENV_ROOT, "").strip()
+    if env:
+        candidates.append(Path(env).expanduser())
+    bundled = _bundled_asset_root()
+    if bundled is not None:
+        candidates.append(bundled)
+    candidates.extend((_LOCAL_ROOT, _REPO_ROOT))
+    return candidates
 
 
 @dataclass(frozen=True)
@@ -130,13 +166,8 @@ def _split_roots(root: Path) -> tuple[Path, Path] | None:
 
 
 def resolve_asset_roots() -> tuple[Path, Path] | None:
-    """按环境变量 → 本机开发路径 → 仓库内置目录的顺序找资源。"""
-    candidates: list[Path] = []
-    env = os.environ.get(_ENV_ROOT, "").strip()
-    if env:
-        candidates.append(Path(env).expanduser())
-    candidates.extend((_LOCAL_ROOT, _REPO_ROOT))
-    for candidate in candidates:
+    """按环境变量 → 打包内置目录 → 本机开发路径 → 仓库内置目录的顺序找资源。"""
+    for candidate in _candidate_roots():
         if candidate.is_dir():
             split = _split_roots(candidate)
             if split:

@@ -89,6 +89,19 @@ for _f in _module_data_files:
     datas.append((str(_f), _f.relative_to(ROOT).as_posix().rsplit("/", 1)[0]))
 print(f"[workbench.spec] bundled {len(_module_data_files)} module data files")
 
+# 设计资源库（底图/组件 PNG）：DesignCompositor 拼图必需。以前只从开发者本机
+# ~/PycharmProjects/pythonProject 读取，装包后找不到资源就退化成「白底+英文兜底
+# 标题」。这里把 domain/assets/design 下的图片按原相对路径打进 _MEIPASS，运行期由
+# design_assets.py::_bundled_asset_root() 定位。
+_design_assets_dir = ROOT / "wh_local" / "modules" / "product_processing" / "domain" / "assets" / "design"
+_design_image_files = [
+    path for path in _design_assets_dir.rglob("*")
+    if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+] if _design_assets_dir.is_dir() else []
+for _f in _design_image_files:
+    datas.append((str(_f), _f.relative_to(ROOT).as_posix().rsplit("/", 1)[0]))
+print(f"[workbench.spec] bundled {len(_design_image_files)} design asset images")
+
 # 麻将 3D 渲染依赖 tools/（render_tile.py 与 presets/ 素材），
 # mahjong_render 按 parents[4]/tools 定位；不收就会静默退化成无牌面素材。
 _tools_dir = ROOT / "tools"

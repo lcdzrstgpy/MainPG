@@ -38,3 +38,21 @@ canonical `release-manifest.json` (uploaded as `manifest.json`) contains `versio
 The signature is base64 Ed25519 over sorted-key, compact UTF-8 JSON containing
 every field except `signature`. Do not hand-author or publish a placeholder
 signature.
+
+## Hard rule: never delete account login state
+
+Collector browser profiles (`/opt/wh-collector/data/profiles/<account>/Default`)
+hold every account's login session. Deleting `Cookies`, `Login Data`,
+`Local Storage`, `Session Storage`, `IndexedDB`, `Network`, `Preferences`,
+`Web Data`, `History`, `Extensions` forces every account to log in again and is
+strictly forbidden.
+
+The publish/replace command (`_publish_175.py`) therefore runs a login-state
+guard before uploading: it counts profiles that still have a non-empty
+`Cookies`, aborts the release when any are missing, and only deletes
+regenerable caches (`Cache`, `Code Cache`, `GPUCache`, `Service Worker`,
+`DawnCache`) when `--clean-disk` is passed. Any candidate path that matches a
+protected name aborts the cleanup. The built installer only removes
+`{app}\_internal` and `{app}\build` on upgrade, so the user-selected data root
+and account sessions are preserved during install-over.
+
