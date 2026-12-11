@@ -20,10 +20,10 @@ from __future__ import annotations
 import threading
 import time
 
-# 单张图的历史成本估算；2026-12-08 用户确认上限18张/商品。
+# 单张图的历史成本估算；2026-12-10 用户确认上限20张/商品。
 IMAGE_UNIT_YUAN = 0.015
 # 一个商品（一次精选任务）最多生成多少张图。
-MARKETING_IMAGE_BUDGET = 18
+MARKETING_IMAGE_BUDGET = 20
 # 仅单品批量精选：正常接口情况下的最低非空产图目标（不是额外预算）。
 SINGLE_MARKETING_IMAGE_TARGET = 14
 # 前端「单独重生这一张」入口：一张版式图最多 2 候选 + 4–8 个细节块。

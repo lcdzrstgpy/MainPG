@@ -89,6 +89,7 @@ def remember_freeze(
     link_count: int,
     scope: list[str],
     item_ids: list[int] | None = None,
+    retry_mode: str = "",
 ) -> None:
     """Record an open batch freeze (metadata only, never tokens or keys).
 
@@ -104,6 +105,7 @@ def remember_freeze(
             "link_count": int(link_count),
             "scope": [str(item) for item in (scope or [])],
             "item_ids": [int(item_id) for item_id in (item_ids or [])],
+            "retry_mode": retry_mode,
             "opened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "settled": False,
         }

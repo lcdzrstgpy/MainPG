@@ -123,7 +123,7 @@ def test_infographic_copy_preserves_sentences_through_parser_and_html(as_set) ->
     )
     from html import escape
 
-    benefit_html = html.split('<div class="benefits">', 1)[1].split('</div>\n</div>', 1)[0]
+    benefit_html = html.split('<div class="benefits">', 1)[1].split('<div class="cases ', 1)[0]
     for sentence in expected:
         assert f"<b>{escape(sentence)}</b>" in benefit_html
     assert "Steel Blades" not in benefit_html
@@ -180,6 +180,12 @@ def test_infographic_headline_uses_product_color_over_scene_background() -> None
         html = build_infographic_html("infographic_hero", hero=hero, copy=MarketingCopy("Product View"))
         assert f'--acc2:{palette["dark"]}' in html
         assert "<span>Product View</span>" in html
+        for style in ("auto", "bright", "white", "lifestyle"):
+            prompt = build_prompt("infographic_hero", "hand_tools", style_template=style)
+            assert "bold vertical presentation" in prompt
+            assert "most of the canvas" in prompt
+            assert "side text panel" in prompt
+            assert "3-5% safety margin" in prompt
     red, green = [tuple(bytes.fromhex(value[1:])) for value in accents]
     assert red[0] > max(red[1:]) and green[1] > max(green[0], green[2])
 
@@ -259,6 +265,13 @@ def test_candidate_qc_checks_photo_layer_not_finished_layout(skeleton) -> None:
         assert "person (including earrings) is not a product part" in rules
         assert "For wigs, compare the wig itself" in rules
         assert "wig length, color, bangs, hairline or style" in rules
+        assert "camera angle, placement and perspective are NOT" in rules
+        assert "Brand text, logos, engravings and tiny printed markings may be blurred or differ" in rules
+    preferred = verify_candidate_messages(
+        ["reference"], "candidate", skeleton, usage_action="show the product in everyday use",
+    )[1]["content"][-1]["text"]
+    assert "not a pass/fail requirement" in preferred
+    assert "required use action not visible" not in preferred
     cards = verify_composed_messages(["reference"], "composed", skeleton, template="feature_cards")
     assert "accept a complete hero with a separate caption and no markers" in cards[1]["content"][-1]["text"]
     expected_layout = {
@@ -320,7 +333,8 @@ def test_qc_uses_explicit_product_count_without_weakening_parts(composed, set_co
 
     builder = verify_composed_messages if composed else verify_candidate_messages
     text = builder(["reference"], "review", "S1", set_count)[1]["content"][-1]["text"]
-    assert "obvious structural errors or changed part counts" in text
+    assert "substantive shape/structure changes" in text
+    assert "changed part counts" in text
     assert "actual part counts and physical structure" in text
     if set_count == 1:
         assert "exactly ONE product" in text

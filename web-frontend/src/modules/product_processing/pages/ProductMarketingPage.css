@@ -463,7 +463,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.pm-processing-notice {
+  flex: 1 1 190px;
+  color: var(--theme-text-secondary, #466079);
+  font-size: 12px;
+  line-height: 1.4;
 }
 .pm-scheme-remove {
   padding: 2px 0;

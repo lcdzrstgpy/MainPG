@@ -171,29 +171,22 @@ def append_usage_action(prompt: str, action: str) -> str:
     if not action:
         return prompt
     return (
-        f"{prompt.rstrip()}\n\nREQUIRED REAL USE (overrides earlier scene or pose suggestions): "
-        f"{action} Keep the action and product visible together. "
-        "Merely posing, holding the item for display, or placing it among relevant props is insufficient."
+        f"{prompt.rstrip()}\n\nOPTIONAL REAL-USE COMPOSITION PREFERENCE: {action} "
+        "Use this interaction only when it can be shown naturally while keeping the exact product "
+        "large, complete and unobscured. A clean static product photo is acceptable; do not add "
+        "people, props or interactions that risk changing or hiding the product."
     )
 
 
 def usage_action_qc_rule(action: str) -> str:
     if not action:
         return ""
-    evidence_rule = (
-        "When the prescribed use includes wearing or carrying, a natural stationary pose counts "
-        "if the product is visibly worn as designed and is performing that function. Apply any "
-        "additional visible evidence stated for the selected use, such as a sun hat casting shade. "
-        "An installed or passive product can pass when its working state is visible. "
-    )
     return (
-        f"\nRequired visible use in the main photo: {action} "
-        "Evaluate visible evidence in the main photo itself. Camera angle, crop suggestions and hand "
-        "placement are staging guidance. Only fail them when they hide the product or its functional "
-        "evidence, or violate a separate framing, anatomy or face-visibility rule. "
-        f"{evidence_rule}Reject unrelated display-only handling or a context that merely suggests use. "
-        "If the action or working state is absent or cannot be seen, "
-        "report 'required use action not visible'.\n"
+        f"\nOptional preferred use evidence in the main photo: {action} "
+        "This action is a composition preference, not a pass/fail requirement. Do not reject or "
+        "lower a candidate solely because the action is absent; a clean, complete product photo "
+        "with no visible action may pass. If the action is visible, treat it as a positive tie-breaker. "
+        "Still reject a product that is obscured, structurally wrong, unsafe, or not fully visible.\n"
     )
 
 
@@ -252,16 +245,16 @@ _COMPOSITIONS: dict[str, str] = {
     ),
     # 信息图 A：商品在右半幅，左半幅留干净背景给文案与左下角小卡。
     "infographic_hero": (
-        "Square product photo of the exact product in the reference images, large and fully visible, "
-        "positioned slightly right of centre with a dark uncluttered background and a clean open area "
-        "on the left for a short headline. Soft studio key light, realistic materials."
+        "Square studio product photo of the exact product in the reference images, shown in a bold "
+        "vertical presentation and filling most of the canvas while remaining fully visible. Use a "
+        "bright soft white or pale neutral seamless studio background with a gentle contact shadow; "
+        "no dark brown or charcoal backdrop, no large empty side panel, no props. Soft even studio "
+        "light, natural colour, crisp realistic materials."
     ),
     # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜、优先不露脸。
     "infographic_details": (
-        "Square editorial proof-of-use photograph of the exact product in the reference images. "
-        "Show one concrete action that proves its function, not a generic posed display: the action "
-        "and product must be visible together, the complete product must remain the clear focal point, "
-        "and the composition must have a deliberate subject scale, useful foreground and believable "
+        "Square editorial photograph of the exact product in the reference images in a believable everyday setting. "
+        "Keep the complete product as the clear focal point, with deliberate subject scale, useful foreground and believable "
         "background depth. Cinematic natural light, warm colour grading, creamy shallow depth of field, "
         "gentle vignette, realistic materials, editorial magazine quality."
     ),
@@ -280,43 +273,44 @@ _COMPOSITIONS: dict[str, str] = {
 _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     "bright": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is "
-            "clean bright uncluttered background with nothing in it; strong subject separation, "
-            "soft contact shadow, rich texture and colour, never washed out."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Bright "
+            "pale seamless studio background, gentle contact shadow, no side text panel or props; "
+            "strong subject separation, rich realistic texture and colour, never washed out."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a bright airy everyday scene with soft natural window "
-            "light, the clear focal point; luminous clean colour grading, creamy shallow depth "
+            "complete product is the focal point in a bright airy everyday scene with soft natural window "
+            "light, with natural product placement; luminous clean colour grading, creamy shallow depth "
             "of field, gentle vignette, strong subject separation, realistic materials, "
             "editorial magazine quality."
         ),
     },
     "white": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is "
-            "clean pure white background with nothing in it, soft shadowless studio light, "
-            "crisp edges and a soft contact shadow so the product separates from the white."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Pure "
+            "white seamless background, crisp edges and a gentle contact shadow; no side text "
+            "panel, props or large empty areas."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a clean minimal everyday scene with pale neutral "
-            "surroundings and soft high-key light, the clear focal point; airy muted colour "
+            "complete product is the focal point in a clean minimal everyday scene with pale neutral "
+            "surroundings and soft high-key light, with natural product placement; airy muted colour "
             "grading, shallow depth of field, gentle vignette, realistic materials."
         ),
     },
     "lifestyle": {
         "infographic_hero": (
-            "Square product photo of the exact product in the reference images, the product "
-            "fills the right 55% of the frame and is the clear focal point, the left 45% is a "
-            "clean softly blurred home background, natural daylight, strong subject separation."
+            "Square studio product photo of the exact product in the reference images, shown in a "
+            "bold vertical presentation and filling most of the canvas while fully visible. Use a "
+            "bright pale neutral studio background with soft natural daylight and a gentle contact "
+            "shadow; no side text panel, dark backdrop, props or large empty areas."
         ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
-            "product worn or used in a warm believable home or outdoor scene with golden "
-            "natural daylight, the clear focal point; cinematic warm colour grading, creamy "
+            "complete product is the focal point in a warm believable home or outdoor scene with golden "
+            "natural daylight, with natural product placement; cinematic warm colour grading, creamy "
             "shallow depth of field, gentle vignette, realistic materials."
         ),
     },
@@ -574,8 +568,10 @@ Ignore brand text, logos, engraved model numbers and printed markings: their abs
 blur or altered spelling is NOT a failure.
 Compare every candidate with them: shape, parts, colours and proportions must match.
 Then pick the single best candidate. Judge by:
-1. product fidelity — same product as the reference, no missing or extra parts; slight deformation
-   or pose changes of flexible parts (ties, straps, laces, fabric folds) are acceptable
+1. product fidelity — same product as the reference, no missing or extra parts; slight deformation,
+   camera-angle or placement changes, and pose changes of flexible parts (ties, straps, laces, fabric folds)
+   are acceptable. Brand/logo/engraving/printed-text differences are secondary and are not failures.
+   Reject only substantive design changes to shape, structural parts, colour or piece counts.
 2. detail correctness — small features exactly as the reference: holes stay round
    (a round hole is NEVER a slot, notch or split), hole and part counts match,
    small-feature shapes and proportions are right
@@ -644,7 +640,7 @@ def _apply_people_rule(text: str, people_ok: bool) -> str:
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 _TEMPLATE_JUDGE_HINTS = {
     "headline_hero": "a single large product on a seamless studio backdrop, with no room or environment",
-    "infographic_hero": "a large complete product on the right, with clean left-side space for the highlights; the photo layer has no lettering or inset cards",
+    "infographic_hero": "a large complete product filling most of a vertical photo area; the photo layer has no lettering, inset cards or large empty side panel",
     "infographic_details": "a believable real use or wearing scene with the product as focal point; prefer no visible face, but a face is allowed",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
     "material_macro": "clean commercial product photography with truthful material texture; material details are photographic evidence, not invented finish",
@@ -668,12 +664,14 @@ _QC_SYSTEM = (
 _QC_USER = """Image 1 is the REAL product reference. The last image is the image under review.
 Check all of them:
 1. product fidelity — same shape, parts, colours and proportions; no missing or extra parts.
-   Tolerance for minor differences (user confirmed slight deformation is acceptable): small pose or
-   orientation changes of flexible parts (ties, straps, laces, cords, fabric folds may hang or tilt
-   differently) and slight deformation are NOT failures — only fail for missing, extra or merged
-   parts, obvious structural errors or changed part counts, or genuinely wrong product colours.
+   Tolerance for minor differences: small pose/orientation changes of flexible parts (ties, straps,
+   laces, cords, fabric folds), slight deformation, camera angle, placement and perspective are NOT
+   failures. Brand text, logos, engravings and tiny printed markings may be blurred or differ and are
+   not failures. Only fail for missing, extra or merged parts, substantive shape/structure changes,
+   changed part counts, or genuinely wrong product colours.
    Lighting, white-balance shifts and minor perspective differences are allowed; do not
-   mistake them for a different product colour or structural error.
+   mistake them for a different product colour or structural error. Ignore tiny brand, engraving
+   or printed-marking differences when judging both the candidate photo and composed image.
    Ignore brand text, logos, engraved model numbers and printed markings: AI re-shooting is NOT expected
    to reproduce them, and their absence, blur or altered spelling is NOT a failure.
    Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.
@@ -861,8 +859,9 @@ def verify_composed_messages(
             + " layout and keeps the product complete.",
             "4. layout — a complete hero product and readable copy. If no close-up cards are "
             "shown, accept a complete hero with a separate caption and no markers. If cards "
-            "are shown, match their markers to the physical product parts shown and reject any "
-            "card depicting unrelated props or the wearer's jewelry. Do not demand a generic S1-S4 layout. "
+            "are shown, check that they show real parts of the product and reject any card depicting "
+            "unrelated props or the wearer's jewelry. When the hero has markers, match them to the "
+            "physical product parts shown. Do not demand a generic S1-S4 layout. "
             "A circular number matching a numbered detail card is a layout overlay, even if "
             "it sits directly on a charm, tag, or strap. Ignore that overlay when comparing "
             "physical markings; still report it if it obscures key structure, and reject any "
@@ -992,6 +991,11 @@ def build_prompt(
         frame_fit = ""
     elif key in _SCENE_TEMPLATES:
         frame_fit = _SCENE_FRAME_FIT
+    elif key == "infographic_hero":
+        frame_fit = (
+            "Keep the full product visible with a slim 3-5% safety margin; let it fill the "
+            "vertical photo area, never shrink it to make large empty text panels."
+        )
     else:
         frame_fit = _FRAME_FIT
     # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认
@@ -1106,9 +1110,10 @@ def judge_order(
         hint = str(structure_hint or "").strip() or _DEFAULT_JUDGE_HINT
         if usage_action:
             hint += (
-                f". Required visible use: {usage_action} "
-                "Rank candidates that visibly perform this action ahead of static poses, display-only "
-                "handling, or related scenery without visible evidence of the action"
+                f". Optional preferred use evidence: {usage_action} "
+                "A visible action is only a soft tie-breaker; rank a clean static product photo equally "
+                "when it shows the exact complete product more faithfully. Never reward an action that "
+                "adds props or obscures product structure."
             )
         content: list[dict[str, Any]] = []
         for url in list(reference_data_urls or [])[:1]:
@@ -1196,6 +1201,7 @@ def generate_best(
     set_count: int = 1,
     people_ok: bool = False,
     usage_action: str = "",
+    require_verified: bool = False,
 ) -> bytes:
     """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
 
@@ -1207,6 +1213,7 @@ def generate_best(
     # 限流，这里只把小批量候选并发起来，不放大上游压力。
     if count > 1:
         from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+        from contextvars import copy_context  # noqa: PLC0415
 
         def _render_one(_index: int) -> bytes:
             try:
@@ -1215,7 +1222,8 @@ def generate_best(
                 return b""
 
         with ThreadPoolExecutor(max_workers=min(2, count)) as pool:
-            results = list(pool.map(_render_one, range(max(1, count))))
+            futures = [pool.submit(copy_context().run, _render_one, index) for index in range(count)]
+            results = [future.result() for future in futures]
     else:
         try:
             results = [render(prompt, refs)]
@@ -1244,8 +1252,10 @@ def generate_best(
             try:
                 if verify(candidates[index]):
                     return candidates[index]
-            except Exception:  # noqa: BLE001 - 终检故障不能阻断出图
+            except Exception:  # noqa: BLE001 - 继续验证其他候选
                 continue
+        if require_verified:
+            return b""
     return candidates[order[0]] if order else candidates[0]
 
 

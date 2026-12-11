@@ -1778,6 +1778,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       const request = await resolveFinalizeRequest({
         workspaceId: ctx.workspaceId,
         taskId,
+        exportFormat: format,
         items: desiredItems,
         storageKey: idempotencyStorageKey,
         storage: { read: readSession, write: writeSession },
@@ -1975,7 +1976,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
 
   const finalizing = finalizeRun?.status === 'queued' || finalizeRun?.status === 'publishing';
   const finalizeNeedsResolution = finalizeRun?.status === 'publish_failed' || finalizeRun?.status === 'stale';
-  const mutationsLocked = Boolean(finalizing || startingFinalize || retrying);
+  const mutationsLocked = Boolean(saving || finalizing || startingFinalize || retrying);
   const dirtyCount = allItems.filter(itemIsDirty).length;
   const exportableCount = itemsFullyLoaded
     ? allItems.filter((item) => item.exportable).length

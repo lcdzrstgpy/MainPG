@@ -9,7 +9,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 MAX_MARKETING_PRODUCTS = 50
 
-SiteCode = Literal["US", "CO", "EC"]
+SiteCode = Literal["US", "CO", "EC", "MX"]
 TargetLanguage = Literal["en", "es"]
 
 

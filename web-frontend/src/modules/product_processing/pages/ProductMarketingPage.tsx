@@ -211,11 +211,19 @@ function saveSchemes(schemes: Scheme[]): void {
 /** 与 AI 处理草稿池完全同口径：待处理池（排除 已处理/处理中/已删除）。 */
 async function fetchDraftPool(ctx: ApiContext, batchId: string): Promise<PoolDraft[]> {
   const batchQuery = batchId === 'all' ? '' : `&selection_run_id=${encodeURIComponent(batchId)}`;
-  const data = await ppRequest<{ drafts: PoolDraft[] }>(
-    ctx,
-    `${API_BASE}/drafts?view=summary&limit=500${batchQuery}`,
-  );
-  return (data.drafts || []).filter(
+  const drafts: PoolDraft[] = [];
+  let offset = 0;
+  while (true) {
+    const data = await ppRequest<{
+      drafts: PoolDraft[];
+      pagination?: { has_more?: boolean; returned?: number };
+    }>(ctx, `${API_BASE}/drafts?view=summary&limit=500&offset=${offset}${batchQuery}`);
+    const pageDrafts = data.drafts || [];
+    drafts.push(...pageDrafts);
+    if (!data.pagination?.has_more || pageDrafts.length === 0) break;
+    offset += data.pagination.returned ?? pageDrafts.length;
+  }
+  return drafts.filter(
     (draft) => draft.status !== 'deleted' && draft.status !== 'processed' && draft.status !== 'processing',
   );
 }
@@ -858,6 +866,9 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         <aside className="pm-panel">
           <div className="pm-panel-head">
             <h2>出图配置</h2>
+            {mode === 'single' && (
+              <span className="pm-processing-notice">（当前版本处理时长较长，请少量处理）</span>
+            )}
             {schemes.length > 1 && (
               <button type="button" className="pm-scheme-remove" onClick={removeScheme}>
                 删除当前方案

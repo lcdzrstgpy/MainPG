@@ -675,12 +675,13 @@ def test_infographic_fills_verified_partial_details_with_distinct_parts() -> Non
         detail_images=[(b"source-jaw", "Jaw")], verified_detail_images=True,
         specs_factory=lambda _hero: specs_from_callout_parts([
             {"label": "jaw", "x": 400, "y": 200},
+            {"label": "Logo", "x": 450, "y": 350},
             {"label": "Pivot", "x": 500, "y": 500},
             {"label": "Grip", "x": 700, "y": 800},
         ]),
-        detail_render=lambda _crop, label: seen.append(label) or label.encode(),
+        detail_render=lambda _crop, label: seen.append(label) or (b"" if label == "Logo" else label.encode()),
     )
-    assert sorted(seen) == ["Grip", "Pivot"]
+    assert sorted(seen) == ["Grip", "Logo", "Pivot"]
     assert blocks["detail_source"] == "generated"
     assert blocks["details"] == [(b"source-jaw", "Jaw"), (b"Pivot", "Pivot"), (b"Grip", "Grip")]
 

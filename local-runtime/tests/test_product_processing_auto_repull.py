@@ -212,7 +212,7 @@ def test_auto_repull_launches_for_billed_task_with_token(monkeypatch: pytest.Mon
     捕获 token（修复前这里会误判为无 token 而跳过，导致用户仍需手动重试）。
     """
     task = _task_with_failures()
-    task["settings"] = {"_billing": {"account_id": "acct-1"}}
+    task["settings"] = {"_billing": {"account_id": "acct-1"}, "_retry_mode": "paid"}
     repository = FakeRepository(task)
     service = _make_service(repository)
     service._task_remote_tokens = {1: "tok-1"}
@@ -228,6 +228,7 @@ def test_auto_repull_launches_for_billed_task_with_token(monkeypatch: pytest.Mon
     service._maybe_launch_auto_repull(1, "local", _retryable_failures())
 
     assert launched == [(1, [100], "tok-1")]
+    assert task["settings"]["_retry_mode"] == "paid"
     state = repository.settings_updates[-1]["_auto_repull"]
     assert state["status"] == "running"
 
@@ -295,12 +296,12 @@ def test_auto_repull_waits_for_original_worker_to_leave(monkeypatch: pytest.Monk
         service._task_workers[("local", 1)] = holder  # key = (workspace_id, task_id)
     holder.start()
 
-    executed: list[tuple[int, bool]] = []
+    executed: list[tuple[int, bool, str]] = []
     monkeypatch.setattr(
         service,
         "_execute_task",
         lambda tid, ws, *, preserve_image_budget=False: executed.append(
-            (int(tid), preserve_image_budget)
+            (int(tid), preserve_image_budget, task["settings"]["_retry_mode"])
         ) or {},
     )
 
@@ -316,8 +317,43 @@ def test_auto_repull_waits_for_original_worker_to_leave(monkeypatch: pytest.Monk
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline and not executed:
         time.sleep(0.1)
-    assert executed == [(1, True)]
+    assert executed == [(1, True, "free")]
     assert repository.reset_calls == [[100]]
+
+
+def test_auto_repull_freeze_failure_leaves_task_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _task_with_failures()
+    task["status"] = "queued"
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    failed = threading.Event()
+
+    def fail_task(task_id, reason, workspace_id):
+        assert (task_id, workspace_id) == (1, "local")
+        task["status"] = "partial_failure"
+        task["items"][0]["status"] = "failed"
+
+    def freeze_failed(*args, **kwargs):
+        raise RuntimeError("freeze unavailable")
+
+    merge_settings = repository.merge_task_settings
+
+    def track_settings(*args, **kwargs):
+        result = merge_settings(*args, **kwargs)
+        if kwargs.get("_auto_repull", {}).get("status") == "failed":
+            failed.set()
+        return result
+
+    monkeypatch.setattr(repository, "fail_task_execution", fail_task, raising=False)
+    monkeypatch.setattr(repository, "merge_task_settings", track_settings)
+    monkeypatch.setattr(service, "_cleanup_terminal_billing_state", lambda *_: None)
+    monkeypatch.setattr(service, "_execute_task", freeze_failed)
+    service._launch_auto_repull(1, "local", [100], remote_token="tok-1")
+
+    assert failed.wait(timeout=5)
+    assert task["status"] == "partial_failure"
+    assert task["items"][0]["status"] == "failed"
+    assert task["items"][2]["status"] == "completed"
 
 
 @pytest.mark.parametrize("retryable", [False, None])

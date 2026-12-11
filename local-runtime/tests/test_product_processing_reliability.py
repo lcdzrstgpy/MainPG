@@ -260,6 +260,26 @@ def test_marketing_batch_service_boundary(tmp_path: Path, monkeypatch, count, sc
     assert response["total_count"] == (max_products or count)
 
 
+def test_non_preflight_submission_claims_draft_atomically_and_rejects_duplicate(tmp_path: Path, monkeypatch) -> None:
+    service = _service(tmp_path)
+    draft = _draft(service, "claim-once")
+    monkeypatch.setattr(service, "_launch_background_execute", lambda *_args: True)
+    payload = {
+        "draft_ids": [draft["id"]],
+        "processing_scope": ["marketing_images"],
+        "async_mode": True,
+    }
+
+    first = service.process_drafts(payload)
+    with pytest.raises(ProductProcessingConflict, match="正在处理"):
+        service.process_drafts(payload)
+
+    assert first["total_count"] == 1
+    assert service.repository.get_drafts([draft["id"]])[0]["status"] == "processing"
+    with service.repository.database.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(ProcessingTaskRow)) == 1
+
+
 def test_single_idempotency_is_checked_before_creating_draft(tmp_path: Path, monkeypatch) -> None:
     service = _service(tmp_path)
     monkeypatch.setattr(service, "_launch_background_execute", lambda *_args: True)
@@ -371,6 +391,9 @@ def test_deferred_media_skips_legacy_workbook(tmp_path: Path) -> None:
         ],
     }
     assert service_module._generated_media_deferred([local_media_row]) is True
+    assert service_module._generated_media_deferred(
+        [{**local_media_row, "processing_scope": ["marketing_images"]}]
+    ) is True
     assert service_module._generated_media_deferred(
         [{**local_media_row, "carousel_image_paths": ["https://cdn.example.com/a.jpg"]}]
     ) is False

@@ -25,6 +25,8 @@ test("精选处理是独立界面（画廊 + 粘性面板），不复用 AI 处�
   assert.match(page, /infographic_details/);
   // 草稿池口径必须与 AI 处理一致：待处理池（view=summary + 排除 processed/processing/deleted）
   assert.match(page, /view=summary&limit=500/);
+  assert.match(page, /pagination\?\.has_more/);
+  assert.match(page, /offset \+= data\.pagination\.returned/);
   assert.match(page, /draft.status !== 'processed'/);
 });
 

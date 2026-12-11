@@ -15,6 +15,7 @@ _SITES: dict[str, dict[str, str]] = {
     "US": {"label": "美国站", "market": "United States", "default_language": "en"},
     "CO": {"label": "哥伦比亚站", "market": "Colombia", "default_language": "es"},
     "EC": {"label": "厄瓜多尔站", "market": "Ecuador", "default_language": "es"},
+    "MX": {"label": "墨西哥站", "market": "Mexico", "default_language": "es"},
 }
 _LANGUAGES: dict[str, dict[str, str]] = {
     "en": {"label": "英语 · English", "native_label": "English"},
@@ -33,7 +34,7 @@ def resolve_site_language(
     """Validate a page selection and return the snapshot stored with a task."""
     site = str(target_site or "US").strip().upper()
     if site not in _SITES:
-        raise ValueError("target_site must be US, CO or EC")
+        raise ValueError("target_site must be US, CO, EC or MX")
     site_profile = _SITES[site]
     default_language = site_profile["default_language"]
     language = _normalize_language(target_language) if target_language not in (None, "") else default_language

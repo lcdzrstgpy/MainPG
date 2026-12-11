@@ -1427,8 +1427,22 @@ class ProductProcessingRepository:
         drafts: list[dict[str, Any]],
         idempotency_key: str | None,
         workspace_id: str = "local",
+        claim_drafts: bool = False,
     ) -> dict[str, Any]:
         with self.database.sessions.begin() as session:
+            if claim_drafts and drafts:
+                draft_ids = list(dict.fromkeys(int(draft["id"]) for draft in drafts))
+                changed = session.execute(
+                    update(ProductDraftRow)
+                    .where(
+                        ProductDraftRow.id.in_(draft_ids),
+                        ProductDraftRow.workspace_id == workspace_id,
+                        ProductDraftRow.status == "draft",
+                    )
+                    .values(status="processing", updated_at=utc_now())
+                )
+                if changed.rowcount != len(draft_ids):
+                    raise ValueError("所选商品中有正在处理的草稿，请勿重复提交")
             task = ProcessingTaskRow(
                 workspace_id=workspace_id,
                 title=title,
