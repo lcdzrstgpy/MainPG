@@ -5850,13 +5850,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             parts = (
                 self._marketing_callout_parts(hero, ai_notes, limit=limit)
                 if callout
-                else self._marketing_detail_parts(hero, ai_notes)[:limit]
+                else self._marketing_detail_parts(hero, ai_notes)
             )
             if not callout and len(parts) < limit:
                 # 记录可用部位数，不把其他图片的坐标或包围盒切段套到当前主图。
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:detail-parts:insufficient:{len(parts)}/{limit}")
-            specs = specs_from_callout_parts(parts, limit=limit)
+            specs = specs_from_callout_parts(parts, limit=limit if callout else len(parts))
             if ai_notes is not None:
                 ai_notes.append(f"marketing:detail-specs:{len(specs)}/{limit}")
             return specs
@@ -7596,7 +7596,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
 
             with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
-                styled_results = list(pool.map(_style_one, prepared))
+                futures = [pool.submit(contextvars.copy_context().run, _style_one, item) for item in prepared]
+                styled_results = [future.result() for future in futures]
 
         for (cropped, label_text, had_person, label_key), styled in zip(
             prepared, styled_results
@@ -9654,7 +9655,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     self._marketing_callout_parts(hero, ai_notes, limit=plan.details),
                     limit=plan.details,
                 ) if template == "feature_cards" else specs_from_callout_parts(
-                    self._marketing_detail_parts(hero, ai_notes), limit=plan.details,
+                    self._marketing_detail_parts(hero, ai_notes), limit=5,
                 )
             ) if template == "feature_cards" or (not is_set_mode and template == "infographic_hero" and len(detail_images) < plan.details) else None,
             detail_render=(

@@ -379,22 +379,29 @@ def render_blocks(
         if confirmed_details:
             existing_labels = {" ".join(label.lower().split()) for _, label in confirmed_details}
             specs = [spec for spec in specs if " ".join(spec.display_label.lower().split()) not in existing_labels]
-        target_specs = list(enumerate(specs[: plan.details - len(confirmed_details)]))
+        target_specs = enumerate(specs)
         detail_results: list[tuple[int, bytes, str, bool]] = []
-        if target_specs:
-            # 细节块并行（2–3 路）：每个块是独立的一次生图，顺序在收集后按 index 还原。
+        needed = plan.details - len(confirmed_details)
+        if specs:
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+            from itertools import islice  # noqa: PLC0415
 
             with ThreadPoolExecutor(
-                max_workers=max(1, min(3, len(target_specs))),
+                max_workers=max(1, min(3, needed, len(specs))),
                 thread_name_prefix="detail-block",
             ) as pool:
-                # 细节线程需要继承本批次的短期生图授权。
-                futures = [pool.submit(copy_context().run, _one_detail, spec) for spec in target_specs]
-                for future in futures:
-                    item = future.result()
-                    if item:
-                        detail_results.append(item)
+                # 只提交当前缺少的张数。信息图优先用剩余真实部位替换失败或重复的卡。
+                seen_contents = {content for content, _ in confirmed_details}
+                while needed and (batch := list(islice(target_specs, needed))):
+                    futures = [pool.submit(copy_context().run, _one_detail, spec) for spec in batch]
+                    for future in futures:
+                        item = future.result()
+                        if item and (not blocks.get("strict_details") or item[1] not in seen_contents):
+                            detail_results.append(item)
+                            seen_contents.add(item[1])
+                            needed -= 1
+                    if not blocks.get("strict_details"):
+                        break
         detail_results.sort(key=lambda item: item[0])
         if mode == "generate" and not detail_results and not callable(detail_render):
             # 生成全失败才回退真实裁切：卡片宁可糊一点，也不能缺位。

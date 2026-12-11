@@ -512,14 +512,15 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   radial-gradient(70% 50% at 84% 8%,var(--acc-light),transparent 62%);opacity:{'.07' if bright else '.18'}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:1;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 30px)}}
-.hero-pane{{position:absolute;left:4%;right:4%;top:3%;height:55%;
+.hero-pane{{position:absolute;left:4%;right:4%;top:3%;height:{49 if cards else 55}%;
   border-radius:{size * 0.018}px;padding:1%;overflow:hidden;
   background:{hero_bg};box-shadow:0 18px 42px rgba(60,48,32,.14)}}
 .hero-pane::before{{content:"";position:absolute;inset:0;
   background:radial-gradient(ellipse at 50% 38%,#ffffff 0%,#f7f5f0 65%,#eeece6 100%)}}
 .hero-pane img{{position:relative;display:block;width:100%;height:100%;object-fit:contain}}
 .hero-pane.has-cutout img{{filter:drop-shadow(0 {size * .018}px {size * .018}px rgba(28,30,34,.20))}}
-.left{{position:absolute;left:5%;right:5%;top:58%;bottom:4%;display:flex;flex-direction:column;z-index:2}}
+.left{{position:absolute;left:5%;right:5%;top:{53 if cards else 58}%;bottom:3%;display:flex;flex-direction:column;z-index:2}}
+.left.has-cases > :not(.mod){{flex-shrink:0}}
 .kicker{{font-family:{body_font};font-size:{size * 0.011}px;letter-spacing:{size * 0.0025}px;
   color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * 0.004}px}}
 h1{{font-size:{size * 0.030}px;line-height:.98;letter-spacing:0;text-transform:uppercase;
@@ -551,18 +552,19 @@ h1 span{{color:{highlight_ink}}}
 .benefit b{{font-size:{size * 0.0105}px;line-height:1.15;text-transform:uppercase;
   letter-spacing:0;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;
   overflow:hidden;overflow-wrap:anywhere}}
-.cases{{position:absolute;left:5%;right:5%;top:88%;height:9%;display:grid;
+.left.has-cases > .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * 0.014}px;
   grid-template-columns:repeat({max(1, card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);
-  gap:{size * 0.012}px;z-index:2}}
-.cases.is-single{{grid-template-columns:minmax(0,1fr)}}
-.case{{position:relative;min-width:0;border:1.5px solid var(--acc);border-radius:{size * 0.008}px;
+  gap:{size * 0.012}px}}
+.cases.is-single .case{{width:min(100%,{size * 0.34}px);justify-self:center}}
+.case{{position:relative;min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;
+  border:1.5px solid var(--acc);border-radius:{size * 0.008}px;
   overflow:hidden;background:{case_bg};box-shadow:{case_shadow}}}
-.case img{{width:100%;height:100%;object-fit:cover;display:block}}
+.case img{{width:100%;height:100%;object-fit:contain;display:block}}
 .case-badge{{position:absolute;left:{size * 0.006}px;top:{size * 0.006}px;
   width:{size * 0.022}px;height:{size * 0.022}px;border-radius:50%;
   background:var(--acc2);display:flex;align-items:center;justify-content:center}}
 .case-badge svg{{width:65%;height:65%}}
-.case-cap{{position:absolute;left:0;right:0;bottom:0;padding:{size * 0.006}px {size * 0.007}px;
+.case-cap{{padding:{size * 0.006}px {size * 0.007}px;
   background:{cap_bg};color:{ink}}}
 .case-cap b,.case-cap span{{display:block;font-size:{size * 0.009}px;line-height:1.08;
   text-transform:uppercase;letter-spacing:0;overflow-wrap:anywhere}}
@@ -577,8 +579,8 @@ h1 span{{color:{highlight_ink}}}
   <div class="ribbon"><b>Product Highlights</b></div>
   {module_html}
   <div class="benefits">{benefits}</div>
+  {cases_html}
 </div>
-{cases_html}
 </div></body></html>"""
 
 

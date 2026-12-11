@@ -858,6 +858,9 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         <aside className="pm-panel">
           <div className="pm-panel-head">
             <h2>出图配置</h2>
+            {mode === 'single' && (
+              <span className="pm-processing-notice">（当前版本处理时长较长，请少量处理）</span>
+            )}
             {schemes.length > 1 && (
               <button type="button" className="pm-scheme-remove" onClick={removeScheme}>
                 删除当前方案

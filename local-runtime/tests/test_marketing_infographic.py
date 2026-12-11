@@ -117,7 +117,8 @@ def test_infographic_hero_renders_only_available_real_cards(count) -> None:
     assert f"grid-template-columns:repeat({count},minmax(0,1fr));grid-template-rows:minmax(0,1fr)" in html
     if count == 1:
         assert 'class="cases is-band is-single"' in html
-        assert ".cases.is-single{grid-template-columns:minmax(0,1fr)}" in html
+        assert ".cases.is-single .case{width:min(100%," in html
+        assert "justify-self:center" in html
     else:
         assert 'class="cases is-band"' in html
     for _content, label in details:
@@ -208,12 +209,13 @@ def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() ->
     )
     assert 'class="hero-pane has-cutout"><img' in html or 'class="hero-pane"><img' in html
     assert 'class="stage layout-vertical"' in html
-    assert ".hero-pane{position:absolute;left:4%;right:4%;top:3%;height:55%;" in html
+    assert ".hero-pane{position:absolute;left:4%;right:4%;top:3%;height:49%;" in html
     assert "background:#f2f0eb" in html
     assert "#0c90" not in html
     assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
-    assert ".cases{position:absolute;left:5%;right:5%;top:88%;height:9%;" in html
-    assert "height:100%;object-fit:cover" in html
+    assert ".left.has-cases > .cases{flex:1 1 0;min-height:0;display:grid" in html
+    assert html.index('<div class="benefits">') < html.index('<div class="cases is-band">')
+    assert ".case img{width:100%;height:100%;object-fit:contain" in html
     assert "border:1.5px solid var(--acc)" in html
     assert "background:rgba(255,255,255,.95);color:#1f2328" in html
     assert '>Handle</b></div></div>' not in html
