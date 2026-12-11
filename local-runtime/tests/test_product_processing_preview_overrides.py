@@ -317,7 +317,7 @@ def test_dxm_export_blocks_incomplete_carousel_or_detail() -> None:
     row["carousel_image_paths"] = ["https://cos.example.com/c1.jpg"]
     row["detail_image_paths"] = []
 
-    with pytest.raises(ValueError, match="轮播图需 4 张"):
+    with pytest.raises(ValueError, match="轮播图至少需 4 张"):
         _dxm_single_export_row(row, None)
 
     row["carousel_image_paths"] = [
@@ -325,6 +325,19 @@ def test_dxm_export_blocks_incomplete_carousel_or_detail() -> None:
     ]
     with pytest.raises(ValueError, match="详情图未生成"):
         _dxm_single_export_row(row, None)
+
+
+def test_dxm_export_allows_extra_carousel_images() -> None:
+    """四格允许追加额外轮播图（第 5 张起），不能因「不是恰好 4 张」整批失败。"""
+    row = _base_result()
+    row["processing_scope"] = ["title", "details", "four_grid"]
+    row["carousel_image_paths"] = [
+        f"https://cos.example.com/c{index}.jpg" for index in range(1, 8)
+    ]
+
+    exported = _dxm_single_export_row(row, None)
+
+    assert any("c7.jpg" in str(cell) for cell in exported)
 
 
 def test_dxm_export_never_falls_back_to_source_images_for_processing_scope() -> None:

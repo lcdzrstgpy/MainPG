@@ -445,7 +445,7 @@ export type PreviewFinalizeRun = {
   failed_count: number;
   errors: Array<{
     asset_id: string;
-    product_draft_id: number;
+    product_draft_id: number | null;
     code: string;
     message: string;
   }>;

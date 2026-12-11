@@ -11304,6 +11304,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     def _launch_media_materialization(self, workspace_id: str) -> bool:
         """Start one bounded materialization worker per workspace."""
 
+        # 内存库（单测/临时实例）由 StaticPool 单连接承载，跨线程并发写会互相打断；
+        # 这类实例也不需要后台物化（测试里的抓图都是同步桩），直接跳过。
+        try:
+            database = str(self.media_assets.repository.database.engine.url.database or "")
+        except Exception:  # noqa: BLE001 - 取不到连接信息时按正常实例处理
+            database = ""
+        if not database or database == ":memory:" or "mode=memory" in database:
+            return False
+
         def _run() -> None:
             try:
                 self.media_assets.materialize_until_idle(workspace_id=workspace_id, batch_size=20)
@@ -12126,6 +12135,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             media_by_id = self.preview_images.media_assets.get_assets(
                 media_ids, workspace_id
             )
+        # 预检/图片懒加载都是只读投影：如果这一页草稿还有没物化完的远程图，
+        # 这里主动拉起物化 worker。否则用户只能看到「等待同步」一直不动——
+        # 此前只有重新入池或手动重试单条才会触发 worker，批量卡住很久才自愈。
+        if any(is_awaiting_sync(asset.get("status")) for asset in media_by_id.values()):
+            self._launch_media_materialization(workspace_id)
         planned_proxies: list[dict[str, Any]] = []
         proxies_by_draft: dict[int, dict[tuple[str, str], dict[str, Any]]] = {}
         for draft_id in draft_ids:
@@ -13875,6 +13889,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             tasks.extend(
                 (draft_id, asset_id, variant_key) for asset_id, variant_key in sku_targets
             )
+
+        # 落 pending_sync 的链接是因为规格图还没物化完；检测本身不会推进物化，
+        # 这里补一次触发，让这批链接在后台同步完成后经 _after_media_materialized 自动补判。
+        if any(plan["status"] == "pending_sync" for plan in plans):
+            self._launch_media_materialization(workspace_id)
 
         if tasks:
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415

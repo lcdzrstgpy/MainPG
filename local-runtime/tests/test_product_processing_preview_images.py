@@ -14,7 +14,10 @@ from wh_local.modules.product_processing.domain.preview_images import (
     PreviewImageManifest,
     replace_carousel_slot,
 )
-from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+from wh_local.modules.product_processing.preview_image_service import (
+    PreviewExportInvalid,
+    PreviewImageService,
+)
 from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
 from wh_local.modules.product_processing.infrastructure.database import create_database
 from wh_local.modules.product_processing.infrastructure.media import GeneratedMedia
@@ -963,3 +966,65 @@ def test_publish_with_retry_logs_each_failure_warning(
     assert len(warnings) == 5
     assert all("finalize publish retry" in record.getMessage() for record in warnings)
     assert all(f"attempt={n}/5" in record.getMessage() for n in range(1, 6) for record in [warnings[n - 1]])
+
+
+def test_export_rows_attributes_each_invalid_draft(tmp_path: Path) -> None:
+    """导出前的逐商品校验失败必须带 product_draft_id，且收集完所有失败再抛错。"""
+    service, task, draft_id = _finished_service(tmp_path)
+    other_draft_id = draft_id + 1
+    service.preview_images.product_repository.get_task = lambda *_args, **_kwargs: {
+        "items": [
+            {
+                "product_draft_id": draft_id,
+                "status": "failed",
+                "result": {"optimized_title": "Broken A"},
+            },
+            {
+                "product_draft_id": other_draft_id,
+                "status": "attention_required",
+                "result": {"optimized_title": "Broken B"},
+            },
+        ]
+    }
+
+    with pytest.raises(PreviewExportInvalid) as excinfo:
+        service.preview_images._export_rows(
+            task["id"],
+            [
+                {"product_draft_id": draft_id, "manifest": {}},
+                {"product_draft_id": other_draft_id, "manifest": {}},
+            ],
+            {},
+            "workspace-a",
+        )
+
+    assert {error["product_draft_id"] for error in excinfo.value.errors} == {
+        draft_id,
+        other_draft_id,
+    }
+    assert all(error["code"] == "preview_export_invalid" for error in excinfo.value.errors)
+
+
+def test_public_finalize_run_keeps_product_draft_id_on_failures(tmp_path: Path) -> None:
+    """失败明细必须把 product_draft_id 透出给前端，否则「只看失败链接/一键剔除」全部失效。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+
+    run = service.preview_images._public_run(
+        {
+            "id": "run-1",
+            "task_id": 1,
+            "status": "publish_failed",
+            "errors": [
+                {"code": "preview_export_invalid", "message": "boom", "product_draft_id": 7},
+                {
+                    "code": "preview_publish_failed",
+                    "message": "boom",
+                    "asset_id": "asset-1",
+                    "product_draft_id": 8,
+                },
+            ],
+        }
+    )
+
+    assert [error["product_draft_id"] for error in run["errors"]] == [7, 8]
+    assert run["errors"][1]["asset_id"] == "asset-1"

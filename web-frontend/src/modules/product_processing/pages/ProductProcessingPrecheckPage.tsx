@@ -1016,6 +1016,8 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         item.core_fields?.sku,
         String(item.item_id),
         item.product_draft_id != null ? String(item.product_draft_id) : '',
+        // 生成（AI 优化）标题同样可搜：用户通常记得的是处理后的标题。
+        item.title,
       ];
       return candidates.some((value) => value && value.toLowerCase().includes(keyword));
     });
@@ -2273,7 +2275,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           <input
             type="search"
             className="precheck-search"
-            placeholder="按序列号 / SKU / 商品编号搜索"
+            placeholder="按序列号 / SKU / 商品编号 / 生成标题搜索"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />

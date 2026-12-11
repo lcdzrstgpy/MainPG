@@ -89,6 +89,19 @@ class _PublishUntrustedUrlError(RuntimeError):
     """COS 返回的 URL 暂未被判定为公开可信（CDN 传播中或网络节点切换），应重试重新发布。"""
 
 
+class PreviewExportInvalid(ValueError):
+    """导出阶段发现不可导出的商品。
+
+    ``errors`` 逐商品归因（含 ``product_draft_id``），供预检页定位失败链接并
+    「一键剔除失败商品」后重新导出；此前只报一条无归属的错误，前端无从定位。
+    """
+
+    def __init__(self, errors: list[dict[str, Any]]):
+        first = errors[0].get("message") if errors else ""
+        super().__init__(str(first or "export invalid"))
+        self.errors = errors
+
+
 @contextlib.contextmanager
 def _instance_recover_lock(directory: Path, *, timeout: float = 5.0):
     """Cross-process mutex so only one instance performs finalize recovery.
@@ -1939,9 +1952,14 @@ class PreviewImageService:
                         try:
                             published[digest] = future.result()
                         except Exception as exc:
+                            failed_asset = by_hash.get(digest) or {}
                             errors.append(
                                 {
                                     "content_hash": digest,
+                                    "asset_id": str(failed_asset.get("id") or ""),
+                                    "product_draft_id": (
+                                        int(failed_asset.get("product_draft_id") or 0) or None
+                                    ),
                                     "code": "preview_publish_failed",
                                     "message": self._bounded_error(exc),
                                 }
@@ -2017,7 +2035,26 @@ class PreviewImageService:
                 for asset in materialized
             }
             rows = self._export_rows(int(claimed["task_id"]), snapshot, asset_urls, workspace_id)
-            exports = [value for row in rows for value in _dxm_export_rows(row)]
+            # _export_rows 只返回全部商品都合格时的行，顺序与 snapshot 一一对应；
+            # 这里按商品归因工作簿阶段（如轮播图数量不足）的失败。
+            row_draft_ids = [
+                int(entry.get("product_draft_id") or 0) for entry in snapshot
+            ]
+            exports: list[list[Any]] = []
+            export_errors: list[dict[str, Any]] = []
+            for row, draft_id in zip(rows, row_draft_ids):
+                try:
+                    exports.extend(_dxm_export_rows(row))
+                except ValueError as exc:
+                    export_errors.append(
+                        {
+                            "code": "preview_export_invalid",
+                            "message": self._bounded_error(exc),
+                            "product_draft_id": draft_id,
+                        }
+                    )
+            if export_errors:
+                raise PreviewExportInvalid(export_errors)
             if not exports:
                 raise ValueError("task has no exportable rows")
             logger.info(
@@ -2103,10 +2140,17 @@ class PreviewImageService:
         except Exception as exc:
             if candidate_workbook is not None:
                 candidate_workbook.unlink(missing_ok=True)
-            error = {
-                "code": "preview_finalize_failed",
-                "message": self._bounded_error(exc),
-            }
+            if isinstance(exc, PreviewExportInvalid):
+                # 导出阶段逐商品归因的失败：保留每条的 product_draft_id，
+                # 前端据此定位失败链接并一键剔除。
+                errors = exc.errors
+            else:
+                errors = [
+                    {
+                        "code": "preview_finalize_failed",
+                        "message": self._bounded_error(exc),
+                    }
+                ]
             logger.exception(
                 "preview finalize run=%s: failed after %.1fs: %s",
                 run_id,
@@ -2118,7 +2162,7 @@ class PreviewImageService:
                     run_id,
                     workspace_id,
                     token,
-                    [error],
+                    errors,
                 )
                 return self._public_run(failed)
             except PreviewPublicationConflict:
@@ -2664,89 +2708,118 @@ class PreviewImageService:
             )
         }
         rows: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
         for entry in snapshot:
             draft_id = int(entry["product_draft_id"])
-            item = by_draft.get(draft_id) or {}
-            result = dict(item.get("result") or {})
-            # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
-            status = str(item.get("status") or result.get("status") or "")
-            media_integrity = result.get("media_integrity")
-            if (
-                status in {"failed", "attention_required"}
-                or bool(result.get("partial_result"))
-                or (
-                    isinstance(media_integrity, Mapping)
-                    and media_integrity.get("ok") is False
+            try:
+                rows.append(
+                    self._export_row(
+                        draft_id, entry, by_draft, drafts_by_id, asset_urls, workspace_id
+                    )
                 )
-            ):
-                title = str(result.get("optimized_title") or "").strip()
-                # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
-                grid_status = str(
-                    ((result.get("provider_status_classes") or {}).get("four_grid") or "")
+            except ValueError as exc:
+                # 逐商品归因：单个商品不满足导出条件时保留 product_draft_id，
+                # 收集完再整体抛错，前端才能「只看失败链接」并一键剔除。
+                errors.append(
+                    {
+                        "code": "preview_export_invalid",
+                        "message": self._bounded_error(exc),
+                        "product_draft_id": draft_id,
+                    }
                 )
-                hint = (
-                    AI_GENERATION_FAILED_HINT
-                    if grid_status == "source_fallback"
-                    else FAILED_LINK_OPERATOR_HINT
-                )
-                raise ValueError(f"{title or '商品'}：{hint}")
-            manifest = PreviewImageManifest.from_value(entry.get("manifest"))
-            main = asset_urls.get(manifest.main_asset_id, "")
-            if not main:
-                # 未生成/未选择主图时回退来源主图（同强制入库回退来源图），保证可直接导出。
-                main = self._source_main_fallback(
-                    draft_id, result, workspace_id, drafts_by_id
-                )
-            carousel = [asset_urls.get(asset_id, "") for asset_id in manifest.carousel_asset_ids]
-            details = [asset_urls.get(asset_id, "") for asset_id in manifest.detail_asset_ids]
-            require_final_public_image_urls([main, *carousel, *details])
-            overrides = dict(entry.get("overrides") or {})
-            overrides.update(
-                {
-                    "main_image": main,
-                    "carousel_images": carousel,
-                    "detail_images": details,
-                }
-            )
-            overrides.pop("image_slot_overrides", None)
-            # 逐个 SKU 换图：原始值可能是预览资产 ID，这里统一解析成公网地址，
-            # 供工作簿按 variantKey 直接取用（http(s) 直链原样保留）。
-            variant_image_urls = self._resolve_variant_image_urls(
-                overrides.get("variant_image_overrides"), asset_urls
-            )
-            if variant_image_urls:
-                overrides["variant_image_urls"] = variant_image_urls
-            # 草稿 SKU 结论随行下发（指纹校验需要当前图集，工作簿是纯函数模块拿不到）：
-            # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
-            # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
-            # 也照样过滤。
-            sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
-            sku_availability.merge_excluded_variant_keys(
-                overrides, sku_state.get("chinese_variant_keys") or [],
-            )
-            # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
-            # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
-            self._normalize_sku_source_images(
-                records=result.get("source_variant_records") or [],
-                overrides=overrides,
-                sku_state=sku_state,
-                draft=drafts_by_id.get(draft_id) or {},
-                workspace_id=workspace_id,
-            )
-            result["preview_overrides"] = overrides
-            # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
-            # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
-            if not result.get("source_variant_records"):
-                draft = drafts_by_id.get(draft_id) or {}
-                raw_payload = draft.get("raw_payload")
-                if isinstance(raw_payload, Mapping):
-                    variants = raw_payload.get("source_variant_records")
-                    if variants:
-                        result["source_variant_records"] = variants
-            # auto 策略：原图是否可用（口径与 service.mark_row_sku_availability 一致）。
-            result["sku_source_usable"] = bool(sku_state.get("usable_source"))
-            rows.append(result)
+        if errors:
+            raise PreviewExportInvalid(errors)
         return rows
+
+    def _export_row(
+        self,
+        draft_id: int,
+        entry: Mapping[str, Any],
+        by_draft: Mapping[int, Mapping[str, Any]],
+        drafts_by_id: Mapping[int, Mapping[str, Any]],
+        asset_urls: Mapping[str, str],
+        workspace_id: str,
+    ) -> dict[str, Any]:
+        item = by_draft.get(draft_id) or {}
+        result = dict(item.get("result") or {})
+        # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
+        status = str(item.get("status") or result.get("status") or "")
+        media_integrity = result.get("media_integrity")
+        if (
+            status in {"failed", "attention_required"}
+            or bool(result.get("partial_result"))
+            or (
+                isinstance(media_integrity, Mapping)
+                and media_integrity.get("ok") is False
+            )
+        ):
+            title = str(result.get("optimized_title") or "").strip()
+            # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
+            grid_status = str(
+                ((result.get("provider_status_classes") or {}).get("four_grid") or "")
+            )
+            hint = (
+                AI_GENERATION_FAILED_HINT
+                if grid_status == "source_fallback"
+                else FAILED_LINK_OPERATOR_HINT
+            )
+            raise ValueError(f"{title or '商品'}：{hint}")
+        manifest = PreviewImageManifest.from_value(entry.get("manifest"))
+        main = asset_urls.get(manifest.main_asset_id, "")
+        if not main:
+            # 未生成/未选择主图时回退来源主图（同强制入库回退来源图），保证可直接导出。
+            main = self._source_main_fallback(
+                draft_id, result, workspace_id, drafts_by_id
+            )
+        carousel = [asset_urls.get(asset_id, "") for asset_id in manifest.carousel_asset_ids]
+        details = [asset_urls.get(asset_id, "") for asset_id in manifest.detail_asset_ids]
+        require_final_public_image_urls([main, *carousel, *details])
+        overrides = dict(entry.get("overrides") or {})
+        overrides.update(
+            {
+                "main_image": main,
+                "carousel_images": carousel,
+                "detail_images": details,
+            }
+        )
+        overrides.pop("image_slot_overrides", None)
+        # 逐个 SKU 换图：原始值可能是预览资产 ID，这里统一解析成公网地址，
+        # 供工作簿按 variantKey 直接取用（http(s) 直链原样保留）。
+        variant_image_urls = self._resolve_variant_image_urls(
+            overrides.get("variant_image_overrides"), asset_urls
+        )
+        if variant_image_urls:
+            overrides["variant_image_urls"] = variant_image_urls
+        # 草稿 SKU 结论随行下发（指纹校验需要当前图集，工作簿是纯函数模块拿不到）：
+        # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
+        # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
+        # 也照样过滤。
+        sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
+        sku_availability.merge_excluded_variant_keys(
+            overrides, sku_state.get("chinese_variant_keys") or [],
+        )
+        # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
+        # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
+        self._normalize_sku_source_images(
+            records=result.get("source_variant_records") or [],
+            overrides=overrides,
+            sku_state=sku_state,
+            draft=drafts_by_id.get(draft_id) or {},
+            workspace_id=workspace_id,
+        )
+        result["preview_overrides"] = overrides
+        # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
+        # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
+        if not result.get("source_variant_records"):
+            draft = drafts_by_id.get(draft_id) or {}
+            raw_payload = draft.get("raw_payload")
+            if isinstance(raw_payload, Mapping):
+                variants = raw_payload.get("source_variant_records")
+                if variants:
+                    result["source_variant_records"] = variants
+        # auto 策略：原图是否可用（口径与 service.mark_row_sku_availability 一致）。
+        result["sku_source_usable"] = bool(sku_state.get("usable_source"))
+        return result
 
     def _record_listed_titles(
         self, workspace_id: str, rows: Sequence[Mapping[str, Any]]
@@ -3195,6 +3268,12 @@ class PreviewImageService:
             "errors": [
                 {
                     "content_hash": str(error.get("content_hash") or ""),
+                    "asset_id": str(error.get("asset_id") or ""),
+                    "product_draft_id": (
+                        int(error["product_draft_id"])
+                        if str(error.get("product_draft_id") or "").strip().isdigit()
+                        else None
+                    ),
                     "code": str(error.get("code") or "preview_finalize_failed"),
                     "message": str(error.get("message") or "")[:240],
                 }

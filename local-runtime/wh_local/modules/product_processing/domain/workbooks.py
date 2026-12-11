@@ -740,9 +740,12 @@ def _dxm_single_export_row(row: dict[str, Any], variant: dict[str, Any] | None) 
     export_title = str(row.get("optimized_title") or row.get("title") or "").strip()
     grid_status = str((row.get("provider_status_classes") or {}).get("four_grid") or "")
     if "four_grid" in scope:
-        if len(carousel_urls) != 4:
+        # 与预检 readiness 同口径：四格至少 4 张，允许用户追加原尺寸图等额外图
+        # （第 5 张起）。此前要求「恰好 4 张」，导致预检显示可导出、finalize 却报
+        # 「轮播图需 4 张，当前 7 张」并整批导出失败。
+        if len(carousel_urls) < 4:
             raise ValueError(
-                f"{export_title or '商品'}: 轮播图需 4 张，当前 {len(carousel_urls)} 张；"
+                f"{export_title or '商品'}: 轮播图至少需 4 张，当前 {len(carousel_urls)} 张；"
                 "请先在预检页补齐或重试图片分支"
             )
         if grid_status == "source_fallback" and not (slot_overrides or override_carousel):
