@@ -10,6 +10,12 @@ import {
   variantLabel,
   type SkuFilterState,
 } from '../utils/skuFilter';
+import {
+  REDRAW_CREDITS_PER_GROUP,
+  REDRAW_GROUP_SIZE,
+  planRedraw,
+  summarizeRedraw,
+} from '../utils/skuRedraw';
 import { PrecheckSkuImageCropper } from './PrecheckSkuImageCropper';
 
 export type VariantImageMode = 'source' | 'main' | 'auto';
@@ -71,9 +77,6 @@ type Scope = 'all' | 'missing' | 'replaced' | 'excluded' | 'text';
 
 /** 单条来源链接（即一个商品）最多允许修改的 SKU 图片数。 */
 const MAX_EDITED_VARIANT_IMAGES_PER_LINK = 6;
-
-/** 单条来源链接最多 AI 重绘张数，与后端 `sku_redraw.MAX_REDRAW_PER_LINK` 保持一致。 */
-const MAX_REDRAW_VARIANTS_PER_LINK = 4;
 
 /** 关键词分隔符：中英文逗号、分号、顿号、空白（含换行）。 */
 const KEYWORD_SEPARATOR = /[,，;；、\s]+/;
@@ -164,6 +167,8 @@ export function PrecheckSkuManager({
   const [cropBusy, setCropBusy] = useState(false);
   const [cropPreparing, setCropPreparing] = useState(false);
   const [cropError, setCropError] = useState('');
+  /** 用户是否已确认本批次 AI 重绘规模（张数 / 组数 / 额外积分）；未确认不触发生图。 */
+  const [redrawAck, setRedrawAck] = useState(false);
 
   const rows = items
     .map((item) => {
@@ -194,14 +199,19 @@ export function PrecheckSkuManager({
       });
       /** 商品主图：策略回退商品的最终取图（与导出侧 preview_image 同源）。 */
       const mainImageUrl = safeImageUrl(item.main_image);
+      const mode = modeOf(draftId);
+      const availability = item.sku_availability ?? null;
       return {
         item,
         draftId,
         title: itemTitle(item, draftId),
         variants,
         mainImageUrl,
+        mode,
         /** 草稿池可用性判定结论（后端 task_preview 已带出），用于解释 auto 的实际取值。 */
-        availability: item.sku_availability ?? null,
+        availability,
+        /** 本链接导出时需要 AI 重绘的变种与张数（同图复用只算 1 张）。 */
+        redraw: planRedraw(variants, availability, mode !== 'main'),
         /** 变种网格缺口（后端导出前会自动补齐），用于提前告知补齐组数。 */
         variantGrid: item.variant_grid ?? null,
         /** 本商品已换图的 SKU 数，用于对照「单条链接最多修改 6 个」的限制。 */
@@ -231,6 +241,8 @@ export function PrecheckSkuManager({
   const excludedVariants = allEntries.filter((entry) => entry.excluded).length;
   /** 原图检出中文、建议重新锚定规格图的 SKU 数。 */
   const textReviewVariants = allEntries.filter((entry) => entry.textReview === 'flagged').length;
+  /** 本批次 AI 重绘规模：SKU 图张数、四宫格组数与额外积分（处理前提醒用户）。 */
+  const redrawSummary = summarizeRedraw(rows.map((row) => row.redraw));
   const active = filterActive(filter);
   const hitEntries = allEntries.filter((entry) => entry.hit);
   const hitVariantCount = hitEntries.length;
@@ -281,42 +293,6 @@ export function PrecheckSkuManager({
         : { url: entry.sourceImage, kind: 'source' };
     }
     return { url: entry.sourceImage, kind: 'source' };
-  };
-
-  /**
-   * 「检测不通过、导出时会 AI 重绘」的变种：含中文（含中文铺满）、非 1:1、最小边 < 800，
-   * 以及裁不动的信息图。导出侧对这些变种调用生图重绘成无文字 800×800 方图；重绘失败或
-   * 校验不通过才回退原来的避让裁剪（裁不动仍是商品主图）。
-   */
-  const redrawsForExport = (key: string, availability: StoredSkuAvailability | null): boolean => {
-    if (!availability) return false;
-    if (availability.all_sku_chinese) return true;
-    return (availability.text_box_variant_keys || []).includes(key)
-      || (availability.needs_normalize_variant_keys || []).includes(key)
-      || (availability.uncropable_variant_keys || []).includes(key)
-      || (availability.chinese_variant_keys || []).includes(key);
-  };
-
-  /**
-   * 每条链接最多重绘 4 张，同一张原图被多个变种共用只算 1 张（出图后复用），
-   * 超出上限的变种导出回退裁剪 / 主图。与后端 `MAX_REDRAW_PER_LINK` 同口径。
-   */
-  const redrawKeysOfRow = (
-    variants: Array<{ key: string; overrideValue: string; sourceImage?: string }>,
-    availability: StoredSkuAvailability | null,
-  ): Set<string> => {
-    const images = new Set<string>();
-    const keys = new Set<string>();
-    for (const entry of variants) {
-      if (entry.overrideValue || !redrawsForExport(entry.key, availability)) continue;
-      const image = entry.sourceImage || entry.key;
-      if (!images.has(image)) {
-        if (images.size >= MAX_REDRAW_VARIANTS_PER_LINK) continue;
-        images.add(image);
-      }
-      keys.add(entry.key);
-    }
-    return keys;
   };
 
   /** 勾选项中是否已有换图 / 已删除：决定勾选栏只显示当前有意义的动作按钮。 */
@@ -632,6 +608,28 @@ export function PrecheckSkuManager({
             {' '}提示：点击图片可放大查看；「换图」可从处理之后的图片里挑选或框选裁剪。
           </div>
 
+          {redrawSummary.images > 0 && (
+            <div className={`sku-batch-redraw${redrawAck ? ' is-confirmed' : ''}`}>
+              <div>
+                <strong>本批次需重做 {redrawSummary.images} 张 SKU 图</strong>
+                <span>
+                  单张或整合后不足 {REDRAW_GROUP_SIZE} 张也按 4 宫格出图，空白格自动留白；
+                  每重做 {REDRAW_GROUP_SIZE} 张为一组，额外计费 {REDRAW_CREDITS_PER_GROUP} 积分 ——
+                  本批次共 {redrawSummary.groups} 组，合计 <b>{redrawSummary.credits}</b> 积分。
+                </span>
+              </div>
+              {redrawAck
+                ? <span className="sku-batch-redraw-state">已确认计费，正在生成重绘图…</span>
+                : (
+                  <button
+                    type="button"
+                    className="btn-mini primary"
+                    onClick={() => setRedrawAck(true)}
+                  >确认生成（{redrawSummary.credits} 积分）</button>
+                )}
+            </div>
+          )}
+
           {textReviewVariants > 0 && (
             <div className="sku-batch-review">
               检测到 <strong>{textReviewVariants}</strong> 个 SKU 原图带中文（尺寸/款式等标注），
@@ -794,11 +792,11 @@ export function PrecheckSkuManager({
                     && row.availability?.usable_source
                     && (row.availability?.needs_normalize_variant_keys?.length ?? 0) > 0 && (
                     <p className="sku-mode-hint">
-                      {`本商品有 ${row.availability?.needs_normalize_variant_keys?.length} 个变种的规格原图不是 1:1 方图：导出时会 AI 重绘成 800×800 方图，每个链接最多重绘 4 张（同图复用），其余变种回退裁剪或商品主图。`}
+                      {`本商品有 ${row.availability?.needs_normalize_variant_keys?.length} 个变种的规格原图不是 1:1 方图：导出时会 AI 重绘成 800×800 方图（不足 4 张拼 4 宫格、空白格留白），每个链接最多重绘 4 张（同图复用），其余变种回退裁剪或商品主图。`}
                     </p>
                   )}
                   <div className="precheck-sku-grid">
-                    {(() => { const redrawKeys = redrawKeysOfRow(row.variants, row.availability); return row.variants.map((entry) => {
+                    {row.variants.map((entry) => {
                       const id = `${row.draftId}::${entry.key}`;
                       const checked = selected.has(id);
                       /** 中文铺满、裁不出可用正方形：导出优先 AI 重绘，重绘失败才回退商品主图。 */
@@ -808,14 +806,16 @@ export function PrecheckSkuManager({
                         && (row.availability?.uncropable_variant_keys || []).includes(entry.key);
                       /** 该 SKU 当前策略下实际会导出的图（与后端取值口径一致）。 */
                       const resolved = resolveExportImage(mode, entry, row.mainImageUrl, row.availability);
+                      /** 该 SKU 是否属于「导出时要 AI 重绘」的目标（尚未确认前不触发生图）。 */
+                      const redrawTarget = mode !== 'main'
+                        && !entry.overrideUrl
+                        && row.redraw.keys.has(entry.key);
                       /**
                        * 检测不通过的规格图导出时会先 AI 重绘（无文字 800×800 方图），这里直接
                        * 显示导出成品，不必先导出表格才知道效果。超出每链接 4 张上限、重绘失败
                        * 或校验不通过的变种回退避让裁剪 / 商品主图，预览同样照实显示。
                        */
-                      const willRedraw = mode !== 'main'
-                        && !entry.overrideUrl
-                        && redrawKeys.has(entry.key);
+                      const willRedraw = redrawAck && redrawTarget;
                       const effective = willRedraw
                         ? {
                           ...resolved,
@@ -878,7 +878,7 @@ export function PrecheckSkuManager({
                           <span className="precheck-sku-label" title={entry.label}>{entry.label || '—'}</span>
                           <div className="precheck-sku-badges">
                             {effective.kind === 'manual' && <span className="precheck-sku-badge tone-replaced">已换图</span>}
-                            {effective.kind === 'main' && !uncropable && !willRedraw && (
+                            {effective.kind === 'main' && !uncropable && !redrawTarget && (
                               <span className="precheck-sku-badge tone-main" title="当前策略下该 SKU 导出时使用商品主图">
                                 导出用主图
                               </span>
@@ -886,6 +886,11 @@ export function PrecheckSkuManager({
                             {willRedraw && (
                               <span className="precheck-sku-badge tone-cropped" title="该 SKU 规格图检测不通过（含中文/非方图），导出时会 AI 重绘成无文字的 800×800 方图，此处显示的就是导出成品">
                                 导出 AI 重绘
+                              </span>
+                            )}
+                            {redrawTarget && !redrawAck && (
+                              <span className="precheck-sku-badge tone-cropped" title={`该 SKU 规格图检测不通过；确认本批次 ${redrawSummary.credits} 积分后会 AI 重绘成无文字 800×800 方图`}>
+                                AI 重绘待确认
                               </span>
                             )}
                             {uncropable && (
@@ -935,7 +940,7 @@ export function PrecheckSkuManager({
                           </div>
                         </div>
                       );
-                    }); })()}
+                    })}
                   </div>
                 </section>
               );

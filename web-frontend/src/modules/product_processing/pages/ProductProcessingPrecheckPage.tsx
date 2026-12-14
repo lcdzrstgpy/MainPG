@@ -42,6 +42,7 @@ import {
   type VariantRef,
 } from '../components/PrecheckSkuManager';
 import { variantLabel } from '../utils/skuFilter';
+import { REDRAW_CREDITS_PER_GROUP, summarizeItems } from '../utils/skuRedraw';
 import {
   addAssets,
   assetThumbUrl,
@@ -1781,6 +1782,34 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       const missingMainItems = exportableItems.filter((item) => !effectiveManifest(item).main_asset_id);
       if (missingMainItems.length > 0) {
         setMessage(`${missingMainItems.length} 个商品未选择主图，导出时将自动回退使用来源主图`);
+      }
+
+      // 处理前提醒本批次要出多少张 SKU 重绘图：每 4 张一组，额外计费 2 积分/组。
+      const redraw = summarizeItems(
+        exportableItems,
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return !item || effectiveVariantImageMode(item) !== 'main';
+        },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveVariantImageOverrides(item) : {};
+        },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveExcludedVariants(item) : [];
+        },
+      );
+      if (redraw.images > 0) {
+        const confirmed = window.confirm(
+          `本批次需重做 ${redraw.images} 张 SKU 图（单张或不足 4 张也按 4 宫格出图，空白格自动留白）。\n`
+          + `每重做 4 张为一组，额外计费 ${REDRAW_CREDITS_PER_GROUP} 积分：共 ${redraw.groups} 组，合计 ${redraw.credits} 积分。\n\n`
+          + '确认继续完成预检并导出？',
+        );
+        if (!confirmed) {
+          setMessage('已暂缓导出：本次 SKU 图 AI 重绘需要确认额外积分后再继续。');
+          return;
+        }
       }
 
       const desiredItems = exportableItems.map(collectDesiredState);

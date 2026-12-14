@@ -5024,6 +5024,46 @@
   color: #0a8fca;
 }
 
+.sku-batch-redraw {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff4e8;
+  border: 1px solid #f3d3a8;
+  color: #8a5414;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.sku-batch-redraw > div {
+  display: grid;
+  gap: 2px;
+}
+
+.sku-batch-redraw strong {
+  color: #c2700e;
+  font-size: 0.86rem;
+}
+
+.sku-batch-redraw b {
+  color: #c2700e;
+}
+
+.sku-batch-redraw.is-confirmed {
+  background: #eefaf1;
+  border-color: #bfe6cb;
+  color: #2f6b43;
+}
+
+.sku-batch-redraw-state {
+  font-size: 0.76rem;
+  color: #2f6b43;
+}
+
 .sku-batch-limit {
   padding: 8px 12px;
   border-radius: 8px;

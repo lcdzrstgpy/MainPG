@@ -441,7 +441,7 @@ export function variantExportPreviewUrl(draftId: number, variantKey: string, rev
   const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
   // 缓存键带上处理算法版本：改成 AI 重绘后旧图仍在浏览器缓存里（后端给了 10 分钟
   // max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级这个版本号。
-  const version = `sku3${revision ? `-${revision.slice(0, 12)}` : ""}`;
+  const version = `sku4${revision ? `-${revision.slice(0, 12)}` : ""}`;
   params.set("v", version);
   return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
 }

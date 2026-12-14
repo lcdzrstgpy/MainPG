@@ -3217,7 +3217,6 @@ class PreviewImageService:
         draft_id: int,
         records: Sequence[Mapping[str, Any]],
         sku_state: Mapping[str, Any],
-        main_image: str,
         draft: Mapping[str, Any],
         manual_keys: set[str],
         excluded_keys: set[str] | None = None,
@@ -3228,9 +3227,6 @@ class PreviewImageService:
             return None
         excluded = excluded_keys or set()
         slots: list[sku_redraw_domain.RedrawSlot] = []
-        filler: list[str] = []
-        if self._safe_public_value(main_image):
-            filler.append(main_image.strip())
         for record in records:
             if not isinstance(record, Mapping):
                 continue
@@ -3245,23 +3241,9 @@ class PreviewImageService:
                         draft_id=int(draft_id), variant_key=key, image_url=image,
                     )
                 )
-            elif image not in filler:
-                # 判定干净/人工换过图的其它规格图是天然的补格候选：它们无文字、方图，
-                # 正好用来把不足 4 条的尾组凑满。
-                filler.append(image)
         if not slots:
             return None
-        raw_payload = draft.get("raw_payload") if isinstance(draft, Mapping) else None
-        if isinstance(raw_payload, Mapping):
-            for value in raw_payload.get("source_image_urls") or []:
-                url = str(value or "").strip()
-                if url and is_safe_external_url(url) and url not in filler:
-                    filler.append(url)
-        return sku_redraw_domain.RedrawLink(
-            draft_id=int(draft_id),
-            slots=tuple(slots),
-            filler_images=tuple(filler),
-        )
+        return sku_redraw_domain.RedrawLink(draft_id=int(draft_id), slots=tuple(slots))
 
     @staticmethod
     def _sku_redraw_budget_key(workspace_id: str, task_id: int, draft_id: int) -> str:
@@ -3283,7 +3265,7 @@ class PreviewImageService:
 
         在既有避让裁剪之后执行：重绘成功的变种覆盖 ``variant_image_urls``，失败/未生成的
         变种保留裁剪结果（裁剪也失败时由原有逻辑回退商品主图）。重绘结果按「一批链接」
-        统一编排：1 张单独生、2~4 张与同批次其它链接拼四宫格，拼不满用主图补格。
+        统一编排成四宫格：所有不合格规格图混拼，每 4 张一组，不足 4 张留白补齐。
         """
         service = self.sku_redraw
         if service is None or not rows:
@@ -3310,7 +3292,6 @@ class PreviewImageService:
                 draft_id=int(draft_id),
                 records=row.get("source_variant_records") or [],
                 sku_state=sku_state,
-                main_image=str(overrides.get("main_image") or ""),
                 draft=draft,
                 manual_keys=manual,
                 excluded_keys={
@@ -3478,16 +3459,10 @@ class PreviewImageService:
             overrides = draft.get("image_overrides")
             overrides = overrides if isinstance(overrides, Mapping) else {}
             sku_state = self._row_sku_availability(current_id, workspace_id, drafts_by_id)
-            main_image = str(overrides.get("main_image") or "").strip()
-            if not main_image:
-                main_image = self._source_main_fallback(
-                    current_id, result, workspace_id, drafts_by_id,
-                )
             link = self._sku_redraw_link(
                 draft_id=current_id,
                 records=records,
                 sku_state=sku_state,
-                main_image=main_image,
                 draft=draft,
                 manual_keys={
                     str(key).strip()

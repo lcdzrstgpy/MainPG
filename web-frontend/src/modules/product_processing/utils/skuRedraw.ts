@@ -1,0 +1,100 @@
+// SKU 规格图 AI 重绘口径：与后端 domain/sku_redraw.py 保持一致，供 SKU 侧栏与导出确认共用。
+import type { PreviewItem, StoredSkuAvailability } from '../types';
+import { variantKey, variantLabel } from './skuFilter';
+
+/** 单条链接最多 AI 重绘张数（同图复用只算 1 张）。 */
+export const MAX_REDRAW_VARIANTS_PER_LINK = 4;
+
+/** 每 4 张重绘 SKU 图拼一组四宫格；单张或不足 4 张也按 1 组算。 */
+export const REDRAW_GROUP_SIZE = 4;
+
+/** 每重做 4 张 SKU 图（一组）额外计费 2 积分。 */
+export const REDRAW_CREDITS_PER_GROUP = 2;
+
+export type RedrawPlan = {
+  /** 需要重绘的变种导出键（同图多变种都算，导出后按原图复用同一成品）。 */
+  keys: Set<string>;
+  /** 实际要生成的 SKU 图张数（同图只算 1 张，每链接最多 4 张）。 */
+  images: number;
+};
+
+export type RedrawSummary = RedrawPlan & {
+  /** 本批次组数（向上取整）。 */
+  groups: number;
+  /** 本批次额外计费积分 = 组数 × 2。 */
+  credits: number;
+};
+
+/** 该变种的原图是否属于「检测不通过、需要 AI 重绘」的一类。 */
+export function isRedrawTarget(key: string, availability: StoredSkuAvailability | null): boolean {
+  if (!availability) return false;
+  if (availability.all_sku_chinese) return true;
+  return (availability.text_box_variant_keys || []).includes(key)
+    || (availability.needs_normalize_variant_keys || []).includes(key)
+    || (availability.uncropable_variant_keys || []).includes(key)
+    || (availability.chinese_variant_keys || []).includes(key);
+}
+
+/**
+ * 单条链接的重绘计划：跳过已换图 / 已删除 / 当前策略为「全部用主图」的变种，
+ * 同一张原图只算 1 张，超过每链接上限的部分回退裁剪。
+ */
+export function planRedraw(
+  variants: Array<{ key: string; overrideValue?: string; excluded?: boolean; sourceImage?: string }>,
+  availability: StoredSkuAvailability | null,
+  enabled: boolean,
+): RedrawPlan {
+  const keys = new Set<string>();
+  const images = new Set<string>();
+  if (!enabled || !availability) return { keys, images: 0 };
+  for (const entry of variants) {
+    if (entry.overrideValue || entry.excluded) continue;
+    if (!isRedrawTarget(entry.key, availability)) continue;
+    const image = entry.sourceImage || entry.key;
+    if (!images.has(image)) {
+      if (images.size >= MAX_REDRAW_VARIANTS_PER_LINK) continue;
+      images.add(image);
+    }
+    keys.add(entry.key);
+  }
+  return { keys, images: images.size };
+}
+
+/** 合并多条链接的重绘计划，换算成组数与额外积分。 */
+export function summarizeRedraw(plans: RedrawPlan[]): RedrawSummary {
+  const keys = new Set<string>();
+  let images = 0;
+  for (const plan of plans) {
+    images += plan.images;
+    plan.keys.forEach((key) => keys.add(key));
+  }
+  const groups = Math.ceil(images / REDRAW_GROUP_SIZE);
+  return { keys, images, groups, credits: groups * REDRAW_CREDITS_PER_GROUP };
+}
+
+/** 按预检项统计本批次重绘规模（导出前提醒用）。 */
+export function summarizeItems(
+  items: PreviewItem[],
+  enabledOf: (draftId: number) => boolean,
+  overridesOf: (draftId: number) => Record<string, string>,
+  excludedOf: (draftId: number) => string[],
+): RedrawSummary {
+  const plans = items.map((item) => {
+    const draftId = item.product_draft_id ?? item.item_id;
+    const overrides = overridesOf(draftId);
+    const excluded = new Set(excludedOf(draftId));
+    const variants = (Array.isArray(item.source_variant_records) ? item.source_variant_records : [])
+      .map((variant, index) => {
+        const label = variantLabel(variant) || variant.display_name || `SKU ${index + 1}`;
+        const key = variantKey(variant, label) || `index-${index}`;
+        return {
+          key,
+          overrideValue: String(overrides[key] ?? '').trim(),
+          excluded: excluded.has(key),
+          sourceImage: String(variant.image_url ?? variant.imageUrl ?? '').trim(),
+        };
+      });
+    return planRedraw(variants, item.sku_availability ?? null, enabledOf(draftId));
+  });
+  return summarizeRedraw(plans);
+}

@@ -44,7 +44,7 @@ DEFAULT_MAX_GROUPS_PER_TASK = 20
 
 @dataclass(frozen=True)
 class RedrawOutcome:
-    """一组重绘的结果：``panels`` 只包含真实槽位（补格出图已丢弃）。"""
+    """一组重绘的结果：``panels`` 只包含真实槽位（留白格出图已丢弃）。"""
 
     panels: dict[tuple[int, str], bytes]
     reason: str = ""
@@ -261,8 +261,8 @@ class SkuRedrawService:
             except Exception as exc:  # noqa: BLE001 - 单组生图失败只影响该组
                 reason = str(exc)[:200] or exc.__class__.__name__
                 logger.warning(
-                    "sku redraw generate failed sig=%s kind=%s reason=%s",
-                    group.signature[:12], group.kind, reason,
+                    "sku redraw generate failed sig=%s reason=%s",
+                    group.signature[:12], reason,
                 )
                 self._write_failure(group, reason)
                 return None
@@ -277,52 +277,61 @@ class SkuRedrawService:
         media = self._media_provider() if self._media_provider is not None else None
         if media is None:
             raise RuntimeError("image provider is not configured")
-        urls = [cell.image_url for cell in group.cells]
-        if group.kind == sku_redraw.KIND_SINGLE:
-            generated = media.generate(
-                stage="sku_single",
-                prompt=sku_redraw.build_single_prompt(),
-                reference_values=urls,
-                image_size=REDRAW_IMAGE_SIZE,
-            )
-            panels = [self._square_800(generated.content)]
-        else:
-            generated = media.generate(
-                stage="sku_grid",
-                prompt=sku_redraw.build_grid_prompt(),
-                reference_values=urls,
-                image_size=REDRAW_IMAGE_SIZE,
-            )
-            panels = self._split_grid(media, generated)
-        if len(panels) != len(group.cells):
-            raise RuntimeError("redraw panel count mismatch")
-        # 四格互不重复：模型偶发把同一格复制四份，这种图直接判失败回退裁剪。
-        fingerprints = [self._fingerprint(panel) for panel in panels]
+        # 只把有商品的格子当参考图送入生图；留白格靠提示词要求纯白，不占参考位。
+        filled = group.filled_cells
+        generated = media.generate(
+            stage="sku_grid",
+            prompt=sku_redraw.build_grid_prompt(len(filled)),
+            reference_values=[cell.image_url for cell in filled],
+            image_size=REDRAW_IMAGE_SIZE,
+        )
+        panels = self._split_grid(generated)
+        if len(panels) != sku_redraw.GRID_CELL_COUNT:
+            raise RuntimeError("generated grid cannot be split into four panels")
+        # 只校验有商品的格子：留白格天然相似，按整组比会把正常留白图误判成重复。
+        filled_panels = [panel for cell, panel in zip(group.cells, panels) if not cell.blank]
+        fingerprints = [self._fingerprint(panel) for panel in filled_panels]
         if len(set(fingerprints)) != len(fingerprints):
             raise RuntimeError("redraw contains repeated panels")
-        if self._panels_too_similar(panels):
+        if self._panels_too_similar(filled_panels):
             raise RuntimeError("redraw panels are nearly identical")
-        for index, panel in enumerate(panels):
+        for index, panel in enumerate(filled_panels):
             problem = self._panel_problem(panel)
             if problem:
                 raise RuntimeError(f"redraw panel {index + 1} rejected: {problem}")
         result: dict[tuple[int, str], bytes] = {}
-        for cell, panel in zip(group.cells, panels):
+        for cell, panel in zip(group.filled_cells, filled_panels):
             if cell.slot is None:
                 continue
             result[_slot_key(cell.slot)] = panel
         return result
 
-    def _split_grid(self, media: Any, generated: Any) -> list[bytes]:
-        """拆四宫格：优先「整数 50/50 拆 + 重复格校验」，回退自适应分隔线检测。"""
-        try:
-            parts = media.split_premium_four_grid(generated)[: sku_redraw.GRID_CELL_COUNT]
-        except Exception:  # noqa: BLE001 - 非方形/尺寸不足时走自适应拆分
-            parts = media.split_four_grid(generated, include_summary=False)
-        parts = list(parts)[: sku_redraw.GRID_CELL_COUNT]
-        if len(parts) != sku_redraw.GRID_CELL_COUNT:
-            raise RuntimeError("generated grid cannot be split into four panels")
-        return [self._square_800(part.content) for part in parts]
+    def _split_grid(self, generated: Any) -> list[bytes]:
+        """按整数 50/50 四象限裁切四宫格。
+
+        不能用带「重复格校验」的 premium 拆格器：留白格本来就是同样的纯白，会被判成
+        「四格重复」而整组失败。这里只做几何裁切，重复/近似校验在 ``_generate`` 里只对
+        有商品的格子做。
+        """
+        with Image.open(BytesIO(generated.content)) as opened:  # type: ignore[union-attr]
+            opened.load()
+            image = opened.convert("RGB")
+        width, height = image.size
+        if width < sku_redraw.GRID_CELL_COUNT or height < sku_redraw.GRID_CELL_COUNT:
+            raise RuntimeError("generated grid is too small")
+        half_x, half_y = width // 2, height // 2
+        boxes = (
+            (0, 0, half_x, half_y),
+            (half_x, 0, width, half_y),
+            (0, half_y, half_x, height),
+            (half_x, half_y, width, height),
+        )
+        panels: list[bytes] = []
+        for box in boxes:
+            buffer = BytesIO()
+            image.crop(box).save(buffer, format="PNG")
+            panels.append(self._square_800(buffer.getvalue()))
+        return panels
 
     @staticmethod
     def _square_800(content: bytes) -> bytes:
@@ -463,7 +472,6 @@ class SkuRedrawService:
                 json.dumps(
                     {
                         "status": "ok",
-                        "kind": group.kind,
                         "signature": group.signature,
                         "created_at": time.time(),
                         "panels": entries,
@@ -482,7 +490,6 @@ class SkuRedrawService:
                 json.dumps(
                     {
                         "status": "failed",
-                        "kind": group.kind,
                         "signature": group.signature,
                         "created_at": time.time(),
                         "reason": reason,

@@ -2,9 +2,9 @@
 
 覆盖用户 2026-12-14 拍板的口径：
 1. 只重绘检测不通过的变种（调用方按 ``RedrawLink`` 传进来）；
-2. 单张 → 单独整图，2~4 张 → 与其它链接拼四宫格；
-3. 不足 4 格用补格图凑满，凑不齐就不重绘（回退裁剪）；
-4. 生图/校验失败落失败标记且不再重复付费；成功结果落盘复用。
+2. 一律按 4 宫格出图：单张、2~3 张都拼 4 宫格，不足的格子留白（不放商品、不用主图补格）；
+3. 每 4 张一组额外计费 2 积分（``summarize`` 供处理前提醒）；
+4. 生图/校验失败落失败标记且不再重复付费；成功结果落盘复用，留白格不参与重复校验。
 """
 from __future__ import annotations
 
@@ -22,21 +22,22 @@ def _slot(draft_id: int, key: str, url: str) -> sku_redraw.RedrawSlot:
     return sku_redraw.RedrawSlot(draft_id=draft_id, variant_key=key, image_url=url)
 
 
-def _link(draft_id: int, slots: list[sku_redraw.RedrawSlot], fillers: tuple[str, ...] = ()) -> sku_redraw.RedrawLink:
-    return sku_redraw.RedrawLink(
-        draft_id=draft_id, slots=tuple(slots), filler_images=fillers,
-    )
+def _link(draft_id: int, slots: list[sku_redraw.RedrawSlot]) -> sku_redraw.RedrawLink:
+    return sku_redraw.RedrawLink(draft_id=draft_id, slots=tuple(slots))
 
 
-def test_single_slot_link_uses_whole_image_group() -> None:
-    """只有 1 张不合格：单张整图重绘，不拼四宫格。"""
+def test_single_slot_link_still_outputs_four_grid_with_blank_cells() -> None:
+    """只有 1 张不合格：照样出 4 宫格，其余 3 格留白。"""
     groups = sku_redraw.build_groups(
         [_link(1, [_slot(1, "A", "https://cdn/a.jpg")])], max_groups=20,
     )
 
     assert len(groups) == 1
-    assert groups[0].kind == sku_redraw.KIND_SINGLE
-    assert [cell.image_url for cell in groups[0].cells] == ["https://cdn/a.jpg"]
+    cells = groups[0].cells
+    assert len(cells) == sku_redraw.GRID_CELL_COUNT
+    assert cells[0].image_url == "https://cdn/a.jpg"
+    assert [cell.blank for cell in cells[1:]] == [True, True, True]
+    assert [cell.image_url for cell in groups[0].filled_cells] == ["https://cdn/a.jpg"]
 
 
 def test_two_links_pair_into_one_four_grid() -> None:
@@ -49,22 +50,20 @@ def test_two_links_pair_into_one_four_grid() -> None:
     groups = sku_redraw.build_groups(links, max_groups=20)
 
     assert len(groups) == 1
-    assert groups[0].kind == sku_redraw.KIND_GRID
     assert [cell.image_url for cell in groups[0].cells] == [
         "https://cdn/a.jpg", "https://cdn/b.jpg", "https://cdn/c.jpg", "https://cdn/d.jpg",
     ]
-    assert groups[0].kind == sku_redraw.KIND_GRID
+    assert groups[0].filled_cells == groups[0].cells
 
 
-def test_leftover_slots_are_padded_with_main_image() -> None:
-    """3 张不合格：用主图补第 4 格，补格不带槽位（出图后丢弃）。"""
+def test_leftover_slots_are_left_blank_instead_of_main_image() -> None:
+    """3 张不合格：第 4 格留白，不再用商品主图补格。"""
     groups = sku_redraw.build_groups(
         [
             _link(
                 1,
                 [_slot(1, "A", "https://cdn/a.jpg"), _slot(1, "B", "https://cdn/b.jpg"),
                  _slot(1, "C", "https://cdn/c.jpg")],
-                fillers=("https://cdn/main.jpg",),
             )
         ],
         max_groups=20,
@@ -73,18 +72,20 @@ def test_leftover_slots_are_padded_with_main_image() -> None:
     assert len(groups) == 1
     cells = groups[0].cells
     assert len(cells) == 4
+    assert cells[3].blank
     assert cells[3].slot is None
-    assert cells[3].image_url == "https://cdn/main.jpg"
+    assert len(groups[0].slots) == 3
 
 
-def test_leftover_without_filler_is_skipped() -> None:
-    """拼不满又没有补格图：这一组不重绘（回退裁剪），不浪费一次生图。"""
+def test_two_slots_also_pad_to_four_cells() -> None:
+    """2 张不合格且没有可配对的链接：一样出 4 宫格，后两格留白。"""
     groups = sku_redraw.build_groups(
         [_link(1, [_slot(1, "A", "https://cdn/a.jpg"), _slot(1, "B", "https://cdn/b.jpg")])],
         max_groups=20,
     )
 
-    assert groups == []
+    assert len(groups) == 1
+    assert [cell.blank for cell in groups[0].cells] == [False, False, True, True]
 
 
 def test_shared_image_counts_once_and_variants_beyond_cap_are_dropped() -> None:
@@ -101,21 +102,49 @@ def test_shared_image_counts_once_and_variants_beyond_cap_are_dropped() -> None:
     groups = sku_redraw.build_groups([_link(1, slots)], max_groups=20)
 
     urls = [cell.image_url for cell in groups[0].cells]
-    assert len(urls) == 4
-    assert "https://cdn/e.jpg" not in urls
-    assert len(set(urls)) == 4
+    assert urls == [
+        "https://cdn/a.jpg", "https://cdn/b.jpg", "https://cdn/c.jpg", "https://cdn/d.jpg",
+    ]
 
 
 def test_group_limit_caps_generation() -> None:
-    """成本闸门：组数超过上限时只保留前 N 组。"""
+    """成本闸门：组数超过上限时只保留前 N 组（12 张 → 3 组，上限 2）。"""
     links = [
         _link(index, [_slot(index, f"K{index}", f"https://cdn/{index}.jpg")])
-        for index in range(1, 4)
+        for index in range(1, 13)
     ]
 
     groups = sku_redraw.build_groups(links, max_groups=2)
 
     assert len(groups) == 2
+
+
+def test_summarize_reports_sku_images_groups_and_credits() -> None:
+    """处理前提醒用：5 张不合格 → 2 组（4+1）→ 额外 4 积分。"""
+    links = [
+        _link(1, [_slot(1, f"K{index}", f"https://cdn/a{index}.jpg") for index in range(1, 5)]),
+        _link(2, [_slot(2, "B", "https://cdn/b.jpg")]),
+    ]
+
+    summary = sku_redraw.summarize(links)
+
+    assert summary == {
+        "sku_images": 5,
+        "groups": 2,
+        "credits": 2 * sku_redraw.CREDITS_PER_GROUP,
+    }
+    assert sku_redraw.CREDITS_PER_GROUP == 2
+
+
+def test_grid_prompt_requires_blank_cells_for_unfilled_slots() -> None:
+    """留白格必须写进提示词，否则模型会自行补满四格。"""
+    prompt = sku_redraw.build_grid_prompt(2)
+
+    assert "本次只有 2 件商品" in prompt
+    assert "其余 2 格" in prompt
+    assert "纯白空白" in prompt
+    # 四格全满时不该再出现留白要求。
+    assert "其余" not in sku_redraw.build_grid_prompt(4)
 
 
 def _grid_bytes(colors: tuple[str, str, str, str], *, size: int = 2048) -> bytes:
@@ -139,34 +168,14 @@ class _FakeMedia:
 
     def __init__(self, grid: bytes | None = None) -> None:
         self.calls = 0
+        self.prompts: list[str] = []
         self._grid = grid
 
     def generate(self, **kwargs: object) -> SimpleNamespace:
         self.calls += 1
+        self.prompts.append(str(kwargs.get("prompt") or ""))
         content = self._grid or _grid_bytes(("red", "green", "blue", "yellow"))
         return SimpleNamespace(content=content)
-
-    def split_premium_four_grid(self, media: SimpleNamespace) -> list[SimpleNamespace]:
-        with Image.open(io.BytesIO(media.content)) as opened:
-            image = opened.convert("RGB")
-        width, height = image.size
-        half_x, half_y = width // 2, height // 2
-        boxes = (
-            (0, 0, half_x, half_y),
-            (half_x, 0, width, half_y),
-            (0, half_y, half_x, height),
-            (half_x, half_y, width, height),
-        )
-        panels: list[SimpleNamespace] = []
-        for box in boxes:
-            buffer = io.BytesIO()
-            image.crop(box).save(buffer, format="PNG")
-            panels.append(SimpleNamespace(content=buffer.getvalue()))
-        panels.append(SimpleNamespace(content=media.content))  # 汇总图，调用方会丢弃
-        return panels
-
-    def split_four_grid(self, media: SimpleNamespace, **kwargs: object) -> list[SimpleNamespace]:
-        return self.split_premium_four_grid(media)[:4]
 
 
 def _service(tmp_path, media: _FakeMedia, *, inspector=None, max_groups: int = 20) -> tuple[SkuRedrawService, list[bytes]]:
@@ -216,8 +225,24 @@ def test_redraw_publishes_four_800_panels_and_reuses_cache(tmp_path) -> None:
         assert image.size == (800, 800)
 
 
-def test_repeated_panels_are_rejected_and_cached_as_failure(tmp_path) -> None:
-    """四格重复 = 结构性坏图：判失败、回退裁剪，并落失败标记避免反复撞。"""
+def test_blank_cells_are_not_checked_against_duplicate_panels(tmp_path) -> None:
+    """留白格天然是同样的纯白：只校验有商品的格子，不能被判成「四格重复」。"""
+    media = _FakeMedia(grid=_grid_bytes(("red", "green", "white", "white")))
+    service, published = _service(tmp_path, media)
+
+    result = service.redraw(
+        [_link(1, [_slot(1, "A", "https://cdn/a.jpg"), _slot(1, "B", "https://cdn/b.jpg")])],
+        workspace_id="local",
+        budget_key="t1",
+    )
+
+    assert sorted(result) == [(1, "A"), (1, "B")]
+    assert len(published) == 2
+    assert "本次只有 2 件商品" in media.prompts[0]
+
+
+def test_repeated_filled_panels_are_rejected_and_cached_as_failure(tmp_path) -> None:
+    """有商品的格子重复 = 结构性坏图：判失败、回退裁剪，并落失败标记避免反复撞。"""
     media = _FakeMedia(grid=_grid_bytes(("red", "red", "red", "red")))
     service, published = _service(tmp_path, media)
 
