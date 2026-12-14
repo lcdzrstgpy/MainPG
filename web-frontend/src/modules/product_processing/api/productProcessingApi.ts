@@ -429,19 +429,19 @@ export function checkDraftSkuAvailability(
 }
 
 /**
- * 某个 SKU 导出时会写进表格的图（避让中文裁剪 + 整条链接统一缩放的成品）。
+ * 某个 SKU 导出时会写进表格的图（AI 重绘成品，重绘失败回退避让裁剪）。
  *
- * 预检页直接用它当缩略图，不必先导出表格才能判断裁剪效果；`revision` 只用于
- * 缓存击穿（判定指纹变化后重新取图），不影响服务端计算。
+ * 预检页直接用它当缩略图，不必先导出表格才能判断效果；首次请求会触发生图并落盘缓存，
+ * 导出时复用同一份缓存；`revision` 只用于缓存击穿（判定指纹变化后重新取图）。
  */
 export function variantExportPreviewUrl(draftId: number, variantKey: string, revision?: string): string {
   const ctx = productProcessingApiContext();
   const base = ctx.baseUrl.replace(/\/$/, "");
   // <img> 不会带 X-Workspace-ID 头，工作区改由查询参数传，否则会落到 "local" 空间查不到链接。
   const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
-  // 缓存键带上裁剪算法版本：改了裁剪落位后旧图仍在浏览器缓存里（后端给了 10 分钟
+  // 缓存键带上处理算法版本：改成 AI 重绘后旧图仍在浏览器缓存里（后端给了 10 分钟
   // max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级这个版本号。
-  const version = `crop2${revision ? `-${revision.slice(0, 12)}` : ""}`;
+  const version = `sku3${revision ? `-${revision.slice(0, 12)}` : ""}`;
   params.set("v", version);
   return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
 }

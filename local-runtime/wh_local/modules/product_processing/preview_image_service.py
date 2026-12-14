@@ -11,9 +11,12 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 from uuid import NAMESPACE_URL, uuid5
+
+if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用，避免与执行器互相导入
+    from .sku_redraw_service import SkuRedrawService
 
 try:  # Pillow 是可选依赖：缺了只影响规格图规范化，不影响其余导出能力
     from PIL import Image
@@ -38,6 +41,7 @@ from .domain.policy import (
     is_safe_external_url,
 )
 from .domain import sku_availability
+from .domain import sku_redraw as sku_redraw_domain
 from .domain.sku_image_crop import (
     crop_scale_reference,
     find_text_free_square,
@@ -286,6 +290,7 @@ class PreviewImageService:
         media_assets: MediaAssetService | None = None,
         finalize_deadline_seconds: int = 1200,
         finalize_export_timeout_seconds: int = 900,
+        sku_redraw: "SkuRedrawService | None" = None,
     ):
         if not 1 <= int(max_publish_workers) <= 6:
             raise ValueError("preview publish workers must be between 1 and 6")
@@ -316,6 +321,13 @@ class PreviewImageService:
         # 它只是只读检测，不持租约、不参与恢复流程。
         self._text_review_worker_lock = threading.Lock()
         self._text_review_workers: dict[tuple[str, int], threading.Thread] = {}
+        # SKU 规格图「AI 重绘」执行器：只救检测不通过的原图，失败回退避让裁剪。
+        self.sku_redraw = sku_redraw
+        # 预检侧按任务复用同一份重绘计划（避免每张变种图都重算一遍分组）。
+        self._sku_redraw_plan_cache: dict[
+            tuple[str, int, int], tuple[float, list[Any]]
+        ] = {}
+        self._sku_redraw_plan_lock = threading.Lock()
 
     def require_task_draft(self, task_id: int, product_draft_id: int, workspace_id: str) -> None:
         task = self.product_repository.get_task(int(task_id), str(workspace_id))
@@ -2829,6 +2841,18 @@ class PreviewImageService:
                 )
         if errors:
             raise PreviewExportInvalid(errors)
+        # 规格图 AI 重绘：只救「检测不通过」的 SKU（判定干净的原图不动），失败保留避让裁剪。
+        # 重绘是增益能力，任何异常都不能把用户已经跑完的导出搞挂。
+        try:
+            self.apply_sku_redraw_rows(
+                rows,
+                [int(entry.get("product_draft_id") or 0) for entry in snapshot],
+                drafts_by_id,
+                workspace_id,
+                task_id=task_id,
+            )
+        except Exception:  # noqa: BLE001 - 重绘失败按未重绘处理，导出继续
+            logger.warning("sku redraw export pass skipped", exc_info=True)
         return rows
 
     def _export_row(
@@ -3154,6 +3178,326 @@ class PreviewImageService:
                 "sku image normalize publish skipped digest=%s", digest[:16], exc_info=True
             )
             return ""
+
+    # ------------------------------------------------------------ SKU 触发式重绘
+    def _sku_redraw_targets(
+        self, draft: Mapping[str, Any], sku_state: Mapping[str, Any],
+    ) -> set[str]:
+        """该链接里「原图不能直接用、值得 AI 重绘」的变种导出键。
+
+        只重绘检测确实判不通过的图（非 1:1 / 最小边 < 800 / 检出中文 / 裁不动），判定干净
+        且尺寸合格的规格图保持原样——用户明确要求「只对不通过的 SKU 图做重生图处理」。
+        结论未判定 / 指纹失效时不重绘：此时根本不知道哪几张不合格，全量生图纯属白烧额度。
+        """
+        if not sku_state.get("judged"):
+            return set()
+        targets = {
+            str(key).strip()
+            for key in (
+                list(sku_state.get("needs_normalize_variant_keys") or [])
+                + list(sku_state.get("text_box_variant_keys") or [])
+                + list(sku_state.get("uncropable_variant_keys") or [])
+            )
+            if str(key).strip()
+        }
+        stored = sku_availability.load(
+            draft.get("sku_availability_raw") if isinstance(draft, Mapping) else None
+        )
+        # ``all_sku_chinese`` 时访问器会隐藏这些键（导出整条回退主图），但重绘恰恰要救它们。
+        targets.update(
+            str(key).strip()
+            for key in (stored.get("chinese_variant_keys") or [])
+            if str(key).strip()
+        )
+        return targets
+
+    def _sku_redraw_link(
+        self,
+        *,
+        draft_id: int,
+        records: Sequence[Mapping[str, Any]],
+        sku_state: Mapping[str, Any],
+        main_image: str,
+        draft: Mapping[str, Any],
+        manual_keys: set[str],
+        excluded_keys: set[str] | None = None,
+    ) -> sku_redraw_domain.RedrawLink | None:
+        """把一条链接里不合格的规格原图整理成重绘槽位（同图只留一个槽位）。"""
+        targets = self._sku_redraw_targets(draft, sku_state)
+        if not targets:
+            return None
+        excluded = excluded_keys or set()
+        slots: list[sku_redraw_domain.RedrawSlot] = []
+        filler: list[str] = []
+        if self._safe_public_value(main_image):
+            filler.append(main_image.strip())
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            image = str(record.get("image_url") or "").strip()
+            if not image or not is_safe_external_url(image):
+                continue
+            key = variant_export_key(record)
+            # 已被剔除的变种不会进表格，重绘它们纯属浪费生图额度。
+            if key and key in targets and key not in manual_keys and key not in excluded:
+                slots.append(
+                    sku_redraw_domain.RedrawSlot(
+                        draft_id=int(draft_id), variant_key=key, image_url=image,
+                    )
+                )
+            elif image not in filler:
+                # 判定干净/人工换过图的其它规格图是天然的补格候选：它们无文字、方图，
+                # 正好用来把不足 4 条的尾组凑满。
+                filler.append(image)
+        if not slots:
+            return None
+        raw_payload = draft.get("raw_payload") if isinstance(draft, Mapping) else None
+        if isinstance(raw_payload, Mapping):
+            for value in raw_payload.get("source_image_urls") or []:
+                url = str(value or "").strip()
+                if url and is_safe_external_url(url) and url not in filler:
+                    filler.append(url)
+        return sku_redraw_domain.RedrawLink(
+            draft_id=int(draft_id),
+            slots=tuple(slots),
+            filler_images=tuple(filler),
+        )
+
+    @staticmethod
+    def _sku_redraw_budget_key(workspace_id: str, task_id: int, draft_id: int) -> str:
+        """生图额度按任务计（同一批链接共用 20 次），无任务时按草稿计。"""
+        if int(task_id or 0) > 0:
+            return f"{workspace_id}:task:{int(task_id)}"
+        return f"{workspace_id}:draft:{int(draft_id)}"
+
+    def apply_sku_redraw_rows(
+        self,
+        rows: Sequence[dict[str, Any]],
+        draft_ids: Sequence[int],
+        drafts_by_id: Mapping[int, Mapping[str, Any]],
+        workspace_id: str,
+        *,
+        task_id: int = 0,
+    ) -> None:
+        """导出收尾：把「检测不通过」的规格图重绘成无文字的 800×800 并回填。
+
+        在既有避让裁剪之后执行：重绘成功的变种覆盖 ``variant_image_urls``，失败/未生成的
+        变种保留裁剪结果（裁剪也失败时由原有逻辑回退商品主图）。重绘结果按「一批链接」
+        统一编排：1 张单独生、2~4 张与同批次其它链接拼四宫格，拼不满用主图补格。
+        """
+        service = self.sku_redraw
+        if service is None or not rows:
+            return
+        links: list[sku_redraw_domain.RedrawLink] = []
+        for row, draft_id in zip(rows, draft_ids):
+            draft = drafts_by_id.get(int(draft_id)) or {}
+            overrides = row.get("preview_overrides")
+            overrides = overrides if isinstance(overrides, Mapping) else {}
+            # 用户主动放弃规格原图（全部用主图）或要求严格用原图时不重绘：这两类都是显式
+            # 策略，覆盖它们等于违背操作意图，也白烧生图额度。
+            if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+                continue
+            draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+            if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
+                continue
+            manual = {
+                str(key).strip()
+                for key in (overrides.get("variant_image_urls") or {})
+                if str(key or "").strip()
+            }
+            sku_state = self._row_sku_availability(int(draft_id), workspace_id, drafts_by_id)
+            link = self._sku_redraw_link(
+                draft_id=int(draft_id),
+                records=row.get("source_variant_records") or [],
+                sku_state=sku_state,
+                main_image=str(overrides.get("main_image") or ""),
+                draft=draft,
+                manual_keys=manual,
+                excluded_keys={
+                    str(key).strip()
+                    for key in (overrides.get("excluded_variant_keys") or [])
+                    if str(key or "").strip()
+                },
+            )
+            if link is not None:
+                links.append(link)
+        if not links:
+            return
+        budget_key = self._sku_redraw_budget_key(workspace_id, int(task_id or 0), int(draft_ids[0] or 0))
+        urls = service.redraw(
+            links,
+            workspace_id=workspace_id,
+            budget_key=budget_key,
+            # 导出侧的硬预算：导出收尾还有表格/发布等活要干，不能把整批时间都压在生图上；
+            # 超时的组后台继续跑完并写缓存，下次导出/预检直接命中。
+            timeout_seconds=max(60.0, float(self.finalize_export_timeout_seconds) * 0.5),
+        )
+        if not urls:
+            return
+        # 同一张原图被多个变种共用：按被重绘的那个槽位把结果复用给同图的所有变种。
+        by_image: dict[tuple[int, str], str] = {}
+        for link in links:
+            for slot in link.slots:
+                url = urls.get((slot.draft_id, slot.variant_key))
+                if url:
+                    by_image[(slot.draft_id, slot.image_url)] = url
+        applied = 0
+        for row, draft_id in zip(rows, draft_ids):
+            overrides = row.get("preview_overrides")
+            if not isinstance(overrides, dict):
+                continue
+            resolved = dict(overrides.get("variant_image_urls") or {})
+            changed = False
+            for record in row.get("source_variant_records") or []:
+                if not isinstance(record, Mapping):
+                    continue
+                key = variant_export_key(record)
+                if not key:
+                    continue
+                url = by_image.get((int(draft_id), str(record.get("image_url") or "").strip()))
+                if url and resolved.get(key) != url:
+                    resolved[key] = url
+                    changed = True
+                    applied += 1
+            if changed:
+                overrides["variant_image_urls"] = resolved
+        if applied:
+            logger.info(
+                "sku redraw export applied draft=%s variants=%d groups=%d",
+                list(draft_ids), applied, len(links),
+            )
+
+    def sku_redraw_preview(
+        self, draft_id: int, variant_key: str, workspace_id: str,
+    ) -> bytes | None:
+        """预检单图：命中 AI 重绘目标时返回重绘成品（缓存优先，未生成则现场生成一次）。"""
+        service = self.sku_redraw
+        if service is None:
+            return None
+        groups, budget_key = self._sku_redraw_groups_for_draft(int(draft_id), workspace_id)
+        if not groups:
+            return None
+        # 同图多变种：非槽位变种按原图 URL 命中同一格成品（结果本来就完全相同）。
+        image_url = ""
+        try:
+            draft = self.product_repository.get_draft(int(draft_id), workspace_id) or {}
+            raw_payload = draft.get("raw_payload")
+            if isinstance(raw_payload, Mapping):
+                for record in raw_payload.get("source_variant_records") or []:
+                    if isinstance(record, Mapping) and variant_export_key(record) == str(variant_key):
+                        image_url = str(record.get("image_url") or "").strip()
+                        break
+        except Exception:  # noqa: BLE001 - 取不到原图地址时只按变种键匹配
+            image_url = ""
+        for group in groups:
+            matched = any(
+                slot.variant_key == str(variant_key) for slot in group.slots
+            ) or bool(
+                image_url and any(cell.slot is not None and cell.image_url == image_url for cell in group.cells)
+            )
+            if not matched:
+                continue
+            try:
+                return service.preview_panel(
+                    group, str(variant_key), workspace_id=workspace_id,
+                    budget_key=budget_key, image_url=image_url,
+                )
+            except Exception:  # noqa: BLE001 - 重绘失败一律回退避让裁剪
+                logger.warning("sku redraw preview failed draft=%s", draft_id, exc_info=True)
+                return None
+        return None
+
+    def _sku_redraw_groups_for_draft(
+        self, draft_id: int, workspace_id: str,
+    ) -> tuple[list[sku_redraw_domain.RedrawGroup], str]:
+        """预检侧的重绘分组：与导出同一套编排（有任务时按整批链接配对）。"""
+        service = self.sku_redraw
+        if service is None:
+            return [], ""
+        task_id = 0
+        try:
+            item = self.product_repository.latest_task_item_for_draft(draft_id, workspace_id)
+            task_id = int((item or {}).get("task_id") or 0)
+        except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
+            task_id = 0
+        budget_key = self._sku_redraw_budget_key(workspace_id, task_id, draft_id)
+        cache_key = (str(workspace_id), task_id, int(draft_id))
+        now = time.monotonic()
+        with self._sku_redraw_plan_lock:
+            cached = self._sku_redraw_plan_cache.get(cache_key)
+        if cached is not None and cached[0] > now:
+            return list(cached[1]), budget_key
+        links = self._sku_redraw_links(task_id, draft_id, workspace_id)
+        groups = service.plan(links, budget_key=budget_key)
+        with self._sku_redraw_plan_lock:
+            self._sku_redraw_plan_cache[cache_key] = (now + 120.0, list(groups))
+            if len(self._sku_redraw_plan_cache) > 256:
+                self._sku_redraw_plan_cache.clear()
+        return groups, budget_key
+
+    def _sku_redraw_links(
+        self, task_id: int, draft_id: int, workspace_id: str,
+    ) -> list[sku_redraw_domain.RedrawLink]:
+        """按任务收集各链接的重绘槽位；任务不可用时只收集当前链接。"""
+        items: list[Mapping[str, Any]] = []
+        if task_id:
+            try:
+                task = self.product_repository.get_task(int(task_id), workspace_id)
+            except Exception:  # noqa: BLE001 - 任务读失败按单链接处理
+                task = None
+            items = [
+                item for item in (task or {}).get("items") or []
+                if item.get("product_draft_id") is not None
+            ]
+        if not items:
+            items = [{"product_draft_id": int(draft_id)}]
+        draft_ids = [int(item["product_draft_id"]) for item in items]
+        if int(draft_id) not in draft_ids:
+            draft_ids.append(int(draft_id))
+        try:
+            drafts_by_id = {
+                int(draft["id"]): draft
+                for draft in self.product_repository.get_drafts(
+                    draft_ids, workspace_id=workspace_id
+                )
+            }
+        except Exception:  # noqa: BLE001 - 草稿读失败时无法重绘，回退裁剪
+            return []
+        links: list[sku_redraw_domain.RedrawLink] = []
+        for item in items:
+            current_id = int(item.get("product_draft_id") or 0)
+            draft = drafts_by_id.get(current_id) or {}
+            result = item.get("result") if isinstance(item.get("result"), Mapping) else {}
+            records = result.get("source_variant_records")
+            if not records:
+                raw_payload = draft.get("raw_payload")
+                if isinstance(raw_payload, Mapping):
+                    records = raw_payload.get("source_variant_records")
+            if not records:
+                continue
+            overrides = draft.get("image_overrides")
+            overrides = overrides if isinstance(overrides, Mapping) else {}
+            sku_state = self._row_sku_availability(current_id, workspace_id, drafts_by_id)
+            main_image = str(overrides.get("main_image") or "").strip()
+            if not main_image:
+                main_image = self._source_main_fallback(
+                    current_id, result, workspace_id, drafts_by_id,
+                )
+            link = self._sku_redraw_link(
+                draft_id=current_id,
+                records=records,
+                sku_state=sku_state,
+                main_image=main_image,
+                draft=draft,
+                manual_keys={
+                    str(key).strip()
+                    for key in (overrides.get("variant_image_urls") or {})
+                    if str(key or "").strip()
+                },
+            )
+            if link is not None:
+                links.append(link)
+        return links
 
     def _normalize_sku_source_images(
         self,

@@ -177,10 +177,13 @@ def inspect_sku_text(content: bytes) -> dict[str, Any] | None:
     inspection = _inspect_content(content)
     if inspection is None:
         return None
-    chinese, _prominent = inspection
+    chinese, prominent = inspection
     result = {
         "chinese": chinese,
         "has_chinese": bool(chinese),
+        # 显著排版文字（大号英文字母/数字/卖点标题）：SKU 重绘成品的质检依据——
+        # 重绘要求「全图无任何文字」，只查中文会漏掉尺寸标注和英文卖点。
+        "prominent": prominent,
         # 复用同一份 inspection 里的坐标，避免为了裁剪再跑一次 OCR。
         "chinese_boxes": _chinese_boxes(content) if chinese else [],
     }

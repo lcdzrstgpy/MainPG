@@ -213,6 +213,7 @@ from .infrastructure.preview_image_repository import (
 )
 from . import preview_image_service
 from .preview_image_service import PreviewImageService
+from .sku_redraw_service import SkuRedrawService
 from .infrastructure.media_asset_repository import MediaAssetRepository, MediaMaterializationConflict
 from .media_asset_service import MediaAssetService, canonical_source_url, is_awaiting_sync
 from .provider_config import (
@@ -2558,6 +2559,19 @@ class ProductProcessingService:
             public_image_fetcher=public_image_fetcher,
             max_publish_workers=4,
             media_assets=self.media_assets,
+            sku_redraw=SkuRedrawService(
+                # 缓存落盘：预检页生成过的成品，导出时直接复用，不重复付费。
+                cache_root=assets.output_root / "sku-redraw",
+                media_provider=self._media_processor,
+                # 发布复用预览资产的公共发布回执表（同内容 digest 只上传一次）。
+                publisher=lambda content, content_type, workspace_id: (
+                    self.preview_images._publish_bytes_best_effort(
+                        content, content_type, workspace_id
+                    )
+                ),
+                # 逐格质检直接复用 SKU 原图那套 OCR（带内容哈希缓存，不额外推理开销）。
+                inspector=inspect_sku_text,
+            ),
         )
         self.custom_backgrounds = CustomBackgroundStore(assets.output_root)
         self._doubao_subject_cache: dict[str, SubjectAnalysis] = {}
@@ -14325,6 +14339,31 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             fetched = self.preview_images.public_image_fetcher(manual)
             return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
 
+        # 「检测不通过」的规格图走 AI 重绘：命中缓存直接返回，未生成则现场生成一次并落盘
+        # （导出复用同一份缓存）；重绘失败/校验不通过时回退下面的避让裁剪。
+        try:
+            redrawn = self.preview_images.sku_redraw_preview(draft_id, variant_key, workspace_id)
+        except Exception:  # noqa: BLE001 - 重绘只是增益，任何异常都回退裁剪
+            redrawn = None
+        if redrawn:
+            return redrawn, "image/jpeg"
+
+        # 重绘没成：裁不动的变种（中文铺满的信息图）导出侧本来就改用商品主图，这里照实
+        # 返回主图，避免预览显示一张带中文的原图、导出却给主图。
+        stored = sku_availability_domain.load(draft.get("sku_availability_raw"))
+        uncropable = set(
+            sku_availability_domain.uncropable_variant_keys(stored) if stored else []
+        )
+        if variant_key in uncropable:
+            main = str(overrides.get("main_image") or "").strip()
+            if not main:
+                main = self.preview_images._source_main_fallback(
+                    draft_id, draft, workspace_id,
+                )
+            if main and is_safe_external_url(main):
+                fetched = self.preview_images.public_image_fetcher(main)
+                return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+
         raw_payload = draft.get("raw_payload") or {}
         if not isinstance(raw_payload, Mapping):
             raw_payload = {}
@@ -14341,7 +14380,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         content = bytes(self.preview_images.public_image_fetcher(source).content)
 
         # 中文框：优先用已落库的检测结论，缺失时现场跑一次 OCR（不落库，避免预览改动判定）。
-        stored = sku_availability_domain.load(draft.get("sku_availability_raw"))
         boxes = sku_availability_domain.text_boxes_for(stored, variant_key)
         if boxes is None:
             outcome = inspect_sku_text(content) or {}

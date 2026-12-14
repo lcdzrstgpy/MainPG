@@ -196,6 +196,10 @@ def _resolve_reference_limit(config: dict[str, Any], stage: str) -> int:
     """
     limits = config.get("limits") or {}
     default_limit = 1 if stage == "grid_image" else 2
+    # SKU 规格图重绘要把一条链接里最多 4 张原图同时作为参考图送入生图（逐格锚定），
+    # 默认给满 4；仍受 reference_max_cap 硬上限约束。
+    if stage == "sku_grid":
+        default_limit = 4
     cap = max(1, int(limits.get("reference_max_cap") or 4))
     return max(1, min(int(limits.get(f"{stage}_reference_max_count") or default_limit), cap))
 
