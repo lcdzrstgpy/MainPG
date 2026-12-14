@@ -133,6 +133,9 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
   const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(new Set());
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [batchesOpen, setBatchesOpen] = useState(false);
+  // 工具栏次要操作收纳抽屉：「更多操作」（全选/采集批次/批量 SKU/删除/刷新）
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   // 批次面板自身的加载态：打开/刷新批次不再“静默等待”，避免看起来像卡死。
   const [batchesLoading, setBatchesLoading] = useState(false);
@@ -146,7 +149,25 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     if (isActive) return;
     setSkuDrawerDraftId(null);
     setSkuBatchOpen(false);
+    setMoreOpen(false);
   }, [isActive]);
+
+  // 点「更多操作」以外的区域 / 按 Esc 收起抽屉
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreOpen]);
 
   const dirtyCount = useMemo(
     () => drafts.filter((d) => draftDirty(d, edits)).length,
@@ -638,12 +659,39 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
         <div className="verify-section-head">
           <h2><i className="iconfont icon-database" aria-hidden="true" />草稿池</h2>
           <div className="verify-actions">
-            <button className={batchesOpen ? 'is-active' : ''} onClick={() => { setBatchesOpen((value) => !value); if (!batchesOpen) refreshBatches(); }} disabled={batchBusy}><i className="iconfont icon-appstore" aria-hidden="true" />采集批次{draftBatches.length ? `（${draftBatches.length}）` : ''}</button>
-            <button onClick={toggleSelectAllPage} disabled={!pageDrafts.length}><i className={`iconfont ${allPageSelected ? 'icon-close-circle' : 'icon-select'}`} aria-hidden="true" />{allPageSelected ? '取消全选' : '全选本页'}</button>
-            <button onClick={openSkuBatch} disabled={!selectedIds.size}><i className="iconfont icon-barcode" aria-hidden="true" />批量管理 SKU</button>
+            {/* 主操作常驻；其余低频操作收进「更多操作」抽屉，避免顶部一排按钮挤成小字 */}
             <button className="primary" onClick={() => handleProcess(false)} disabled={loading || !selectedIds.size}>{loading ? <><i className="app-spinner is-sm" aria-hidden="true" />处理中…</> : <><i className="iconfont icon-rocket" aria-hidden="true" />开始处理</>}</button>
-            <button className={canUndoDelete ? 'undo-delete' : ''} onClick={handleDeleteOrUndo} disabled={loading || (!selectedIds.size && !deletedBatch)} title={canUndoDelete ? `恢复最近删除的 ${deletedBatch?.ids.length || 0} 条草稿` : '删除已勾选草稿'}>{loading ? <i className="app-spinner is-sm" aria-hidden="true" /> : canUndoDelete ? <span aria-hidden="true">↶</span> : <i className="iconfont icon-delete" aria-hidden="true" />}{canUndoDelete ? `撤回删除（${deletedBatch?.ids.length || 0}）` : '删除选择'}</button>
-            <button onClick={() => refresh().catch(fail)} disabled={loading}>{loading ? <i className="app-spinner is-sm" aria-hidden="true" /> : <i className="iconfont icon-sync" aria-hidden="true" />}刷新</button>
+            <div className={`verify-actions-more${moreOpen ? ' is-open' : ''}`} ref={moreRef}>
+              <button
+                className={moreOpen ? 'is-active' : ''}
+                onClick={() => setMoreOpen((value) => !value)}
+                aria-expanded={moreOpen}
+                aria-haspopup="menu"
+                title="全选本页 / 采集批次 / 批量管理 SKU / 删除选择 / 刷新"
+              >
+                <i className="iconfont icon-setting" aria-hidden="true" />更多操作
+                {selectedIds.size > 0 && <em className="verify-actions-more-badge">{selectedIds.size}</em>}
+              </button>
+              {moreOpen && (
+                <div className="verify-actions-more-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => { toggleSelectAllPage(); setMoreOpen(false); }} disabled={!pageDrafts.length}><i className={`iconfont ${allPageSelected ? 'icon-close-circle' : 'icon-select'}`} aria-hidden="true" />{allPageSelected ? '取消全选本页' : '全选本页'}</button>
+                  <button type="button" role="menuitem" className={batchesOpen ? 'is-active' : ''} onClick={() => { setMoreOpen(false); setBatchesOpen((value) => !value); if (!batchesOpen) refreshBatches(); }} disabled={batchBusy}><i className="iconfont icon-appstore" aria-hidden="true" />采集批次{draftBatches.length ? `（${draftBatches.length}）` : ''}</button>
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); openSkuBatch(); }} disabled={!selectedIds.size}><i className="iconfont icon-barcode" aria-hidden="true" />批量管理 SKU</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={canUndoDelete ? 'undo-delete' : 'danger'}
+                    onClick={() => { setMoreOpen(false); handleDeleteOrUndo(); }}
+                    disabled={loading || (!selectedIds.size && !deletedBatch)}
+                    title={canUndoDelete ? `恢复最近删除的 ${deletedBatch?.ids.length || 0} 条草稿` : '删除已勾选草稿'}
+                  >
+                    {loading ? <i className="app-spinner is-sm" aria-hidden="true" /> : canUndoDelete ? <span aria-hidden="true">↶</span> : <i className="iconfont icon-delete" aria-hidden="true" />}
+                    {canUndoDelete ? `撤回删除（${deletedBatch?.ids.length || 0}）` : selectedIds.size ? `删除选择（${selectedIds.size}）` : '删除选择'}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); refresh().catch(fail); }} disabled={loading}>{loading ? <i className="app-spinner is-sm" aria-hidden="true" /> : <i className="iconfont icon-sync" aria-hidden="true" />}刷新草稿池</button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

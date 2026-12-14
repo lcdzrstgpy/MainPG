@@ -4,6 +4,7 @@ import { ppDownload, ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
 import { checkDraftSkuAvailability } from '../api/productProcessingApi';
 import { ImageComboPicker } from '../components/ImageComboPicker';
+import { ProcessingLivePanel } from '../components/ProcessingLivePanel';
 import {
   DEFAULT_PANEL_SELECTIONS,
   SIMPLE_PRESETS,
@@ -383,6 +384,8 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   };
 
   const [batch, setBatch] = useState<TaskOutputsResponse | null>(null);
+  // 「处理详情」实时侧边栏：处理中也能看到每条链接走到哪一步、已经产出哪些图。
+  const [liveOpen, setLiveOpen] = useState(false);
   // 打开历史任务详情时，数据回来前显示加载块，避免误显示「尚未提交处理批次」。
   const [taskLoading, setTaskLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -488,6 +491,16 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const taskPaused = batch?.task.status === 'paused';
   const taskCancelled = batch?.task.status === 'cancelled';
   const taskActive = batchProcessing || taskPaused;
+  // 冷启动阶段（刚点开始处理，第一条还没跑完）最容易让人以为「没反应」：
+  // 每个任务首次进入处理中时自动展开处理详情，之后完全交给用户手动开合。
+  const liveAutoOpenedRef = useRef<number | null>(null);
+  useEffect(() => {
+    const taskId = batch?.task_id;
+    if (!taskId || !batchProcessing) return;
+    if (liveAutoOpenedRef.current === taskId) return;
+    liveAutoOpenedRef.current = taskId;
+    setLiveOpen(true);
+  }, [batch?.task_id, batchProcessing]);
   const marketingWarnings = useMemo(() => {
     if (!batch || taskActive) return [];
     return batch.items.flatMap((item) => {
@@ -1127,6 +1140,18 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     <div className="verify-page verify-task-page">
       {/* 顶部「正在处理 x%」横条已移除：进度统一由标签栏右侧的全局进度按钮呈现，
           避免同一个任务在两处各画一遍。页面内的大进度环（ProgressRing）保留。 */}
+      {/** 处理详情侧边栏：挂在 body 上，避免被页面容器的 overflow/transform 裁掉。 */}
+      {liveOpen && batch && createPortal(
+        <ProcessingLivePanel
+          ctx={ctx}
+          taskId={batch.task_id}
+          open={liveOpen}
+          isActive={isActive}
+          taskActive={taskActive}
+          onClose={() => setLiveOpen(false)}
+        />,
+        document.body,
+      )}
       {startConfirmOpen && createPortal(
         <div
           className="pp-start-confirm-mask"
@@ -1709,6 +1734,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
             <div className="verify-section-head">
               <h2>处理结果</h2>
               <span className="verify-sub">{batch ? (taskActive ? (taskPaused ? '已暂停' : '处理中') : taskStatusLabel(batch.task.status)) : '暂无任务'}</span>
+              {batch && (
+                <button
+                  type="button"
+                  className={`verify-live-toggle${liveOpen ? ' is-on' : ''}`}
+                  onClick={() => setLiveOpen((open) => !open)}
+                  title="打开处理详情：实时查看每条链接的处理阶段与已经生成的图片"
+                >
+                  <i className="iconfont icon-infomation" aria-hidden="true" />
+                  处理详情
+                </button>
+              )}
             </div>
             {batch && (
               <>

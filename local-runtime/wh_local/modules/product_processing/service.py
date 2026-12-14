@@ -11557,6 +11557,166 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         response["item_count"] = len(task["items"])
         return response
 
+    def task_live_snapshot(
+        self,
+        task_id: int,
+        *,
+        workspace_id: str = "local",
+        draft_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """处理中也能读的实时快照：每条链接的阶段 + 已生成的图片。
+
+        为什么不复用 ``task_preview``：那个接口要求任务已终态，处理中直接 409，
+        前端「边处理边看图」「逐张返回及时止损」就无从实现。这里只读已落库的
+        数据（任务项 status/reason 与预览资产），不做任何投影重算，开销很小。
+
+        ``draft_ids`` 为空时默认取「处理中 + 最近完成」的若干条，避免几百条
+        链接的任务每次轮询都把所有草稿的资产全查一遍。
+        """
+        task = self._require_task_meta(task_id, workspace_id)
+        items = self.repository.get_task_items_light(task_id)
+        wanted = {int(value) for value in (draft_ids or []) if str(value).strip().isdigit()}
+        if not wanted:
+            running = [item for item in items if str(item.get("status")) == "running"]
+            finished = [
+                item
+                for item in reversed(items)
+                if str(item.get("status")) in {"completed", "failed", "skipped"}
+            ]
+            wanted = {
+                int(item["product_draft_id"])
+                for item in [*running, *finished[:16]]
+                if item.get("product_draft_id")
+            }
+        assets_by_draft = (
+            self.preview_images.repository.list_assets_for_drafts(
+                task_id, workspace_id, sorted(wanted)
+            )
+            if wanted
+            else {}
+        )
+        # 生成图的业务归类（主图/轮播/详情/规格）不落资产表，只在绑定表的 role/slot 上，
+        # 这里一次批量取回，避免前端把每张图都显示成「其他」。
+        bindings_by_draft = (
+            self.media_assets.list_bindings_for_drafts(workspace_id, sorted(wanted))
+            if wanted
+            else {}
+        )
+        live_items: list[dict[str, Any]] = []
+        for item in items:
+            draft_id = int(item.get("product_draft_id") or 0)
+            if draft_id not in wanted:
+                continue
+            roles = {
+                str(binding.get("asset_id") or ""): (
+                    str(binding.get("role") or ""),
+                    str(binding.get("slot_id") or ""),
+                )
+                for binding in bindings_by_draft.get(draft_id, [])
+            }
+            media = []
+            for asset in assets_by_draft.get(draft_id, []):
+                origin = str(asset.get("origin") or "").casefold()
+                # 采集来的源图（origin=source）也在同一张资产表里，但它们不是本次处理的
+                # 产出：混进来会让面板一次冒出几十张原图，真正的生成结果反而被淹没。
+                if origin not in {"generated", "composite"}:
+                    continue
+                projected = self.preview_images.public_asset(asset)
+                # 处理中的图片可能还在物化（publication_status != local/ready），
+                # 这类先不推给前端，避免出现一堆打不开的占位图。
+                if str(projected.get("publication_status") or "") not in {"local", "ready"}:
+                    continue
+                if not str(projected.get("preview_url") or ""):
+                    continue
+                # 代理行没有 stage 字段，只能靠 origin / source_kind 归类。
+                stage = str(
+                    asset.get("stage")
+                    or (asset.get("metadata") or {}).get("stage")
+                    or asset.get("source_kind")
+                    or ""
+                )
+                media_asset_id = str(projected.get("media_asset_id") or "")
+                role, slot_id = roles.get(media_asset_id, ("", ""))
+                media.append(
+                    {
+                        "asset_id": str(projected.get("id") or ""),
+                        "media_asset_id": media_asset_id,
+                        "preview_url": str(projected.get("preview_url") or ""),
+                        "stage": stage,
+                        "kind": self._live_media_kind(
+                            role=role,
+                            slot_id=slot_id,
+                            stage=stage,
+                            origin=origin,
+                        ),
+                        "width": int(projected.get("width") or 0),
+                        "height": int(projected.get("height") or 0),
+                        "text_review_status": str(projected.get("text_review_status") or ""),
+                    }
+                )
+            # 已绑定到最终版式的图（主图/轮播/详情）排在最前，中间候选图随后；
+            # 单条最多回传 24 张，避免超大任务把响应和前端 DOM 撑爆。
+            _kind_order = {"main": 0, "carousel": 1, "detail": 2, "sku": 3, "summary": 4}
+            media.sort(key=lambda row: _kind_order.get(str(row["kind"]), 5))
+            media = media[:24]
+            status = str(item.get("status") or "")
+            live_items.append(
+                {
+                    "item_id": int(item.get("item_id") or 0),
+                    "product_draft_id": draft_id,
+                    "skc": str(item.get("skc") or ""),
+                    "title": str(item.get("title") or ""),
+                    "status": status,
+                    "stage_text": str(item.get("reason") or ""),
+                    "media": media,
+                    "media_count": len(media),
+                    "updated_at": str(item.get("updated_at") or ""),
+                }
+            )
+        return {
+            "task_id": int(task_id),
+            "task_status": str(task.get("status") or ""),
+            "total_count": int(task.get("total_count") or len(items)),
+            "processed_count": sum(
+                1 for item in items if str(item.get("status")) in {"completed", "failed", "skipped"}
+            ),
+            # 阶段计数基于全量 items 统计：返回的明细只有「处理中 + 最近完成」，
+            # 前端若按明细算已完成/失败会在几百条的任务上严重偏低。
+            "status_counts": {
+                status: sum(1 for item in items if str(item.get("status")) == status)
+                for status in ("pending", "running", "completed", "failed", "skipped")
+            },
+            "items": live_items,
+        }
+
+    @staticmethod
+    def _live_media_kind(
+        *, role: str, slot_id: str, stage: str, origin: str
+    ) -> str:
+        """把生成资产归入前端展示用的几类：主图 / 轮播 / 详情 / 规格 / 生成图。"""
+        role = role.casefold()
+        slot = slot_id.casefold()
+        if "summary" in slot or "summary" in stage.casefold():
+            return "summary"
+        if slot == "carousel.hero" or role == "main":
+            return "main"
+        if role == "carousel" or slot.startswith("carousel"):
+            return "carousel"
+        if role == "detail" or slot.startswith("detail"):
+            return "detail"
+        if role == "sku":
+            return "sku"
+        text = stage.casefold()
+        if "grid_image" in text or "carousel" in text:
+            return "carousel"
+        if "detail" in text:
+            return "detail"
+        if "sku" in text or "variant" in text:
+            return "sku"
+        if "main" in text:
+            return "main"
+        return "generated" if origin in {"generated", "composite"} else "other"
+
     def task_history(
         self,
         limit: int,
@@ -15740,6 +15900,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         batch_image_prompt=item_image_prompt,
                         panel_plan_override=item_panel_plan,
                     ),
+                    draft_id=int(item["product_draft_id"]),
                 )
             except _TaskControlStopped:
                 # 暂停/取消：本条目保持原状态（pending/running），等待恢复后断点续跑；
@@ -16405,6 +16566,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         item_id: int,
         workspace_id: str,
         operation: Callable[[], dict[str, Any]],
+        draft_id: int | None = None,
     ) -> dict[str, Any]:
         """Run one long item while keeping its employee-visible stage fresh."""
         stage = "AI 文本与图片处理"
@@ -16418,15 +16580,33 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         stopped = threading.Event()
         started_at = time.monotonic()
 
+        def _generated_media_count() -> int:
+            """本条目已经落库的图片数：心跳里带上出图进度，用户能看到「正在逐张出图」。"""
+            if not draft_id:
+                return 0
+            try:
+                assets = self.preview_images.repository.list_assets_for_drafts(
+                    task_id, workspace_id, [int(draft_id)]
+                )
+            except Exception:  # noqa: BLE001 心跳是观测辅助，读失败不打断业务
+                return 0
+            return len(assets.get(int(draft_id)) or [])
+
         def _heartbeat() -> None:
             while not stopped.wait(_TASK_HEARTBEAT_SECONDS):
                 elapsed_seconds = max(1, round(time.monotonic() - started_at))
+                media_count = _generated_media_count()
+                stage_text = (
+                    f"{stage}中 · 已出图 {media_count} 张"
+                    if media_count
+                    else f"{stage}中 · 文本与提示词阶段"
+                )
                 try:
                     self.repository.update_item_progress(
                         task_id,
                         item_id,
                         status="running",
-                        reason=f"{stage}中 · 心跳正常 · 已持续 {elapsed_seconds} 秒",
+                        reason=f"{stage_text} · 心跳正常 · 已持续 {elapsed_seconds} 秒",
                         workspace_id=workspace_id,
                     )
                 except Exception:

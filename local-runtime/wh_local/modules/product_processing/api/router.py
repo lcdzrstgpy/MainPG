@@ -803,6 +803,25 @@ def create_product_processing_router(
             workspace_id=_workspace(workspace_id),
         )
 
+    @router.get("/tasks/{task_id}/live")
+    def task_live(
+        task_id: int,
+        draft_ids: str = Query(default=""),
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        """处理中实时快照：各链接阶段 + 已生成的图片（不像 preview 那样要求终态）。"""
+        parsed = [
+            int(chunk)
+            for chunk in draft_ids.split(",")
+            if chunk.strip().isdigit()
+        ]
+        return _call(
+            service.task_live_snapshot,
+            task_id,
+            draft_ids=parsed,
+            workspace_id=_workspace(workspace_id),
+        )
+
     @router.get("/tasks/{task_id}/summary")
     def task_summary(
         task_id: int,

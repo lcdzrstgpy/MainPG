@@ -171,6 +171,9 @@
 .verify-actions button,
 .verify-history button,
 .verify-row-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 7px 12px;
   border: 1px solid var(--theme-module-border, #cfe0eb);
   border-radius: 9px;
@@ -224,6 +227,77 @@
   font-size: 17px;
   line-height: 1;
   font-weight: 700;
+}
+
+/* ── 工具栏「更多操作」收纳抽屉：主操作常驻，低频操作收进下拉菜单 ── */
+.verify-actions-more {
+  position: relative;
+  display: inline-flex;
+}
+
+.verify-actions-more-badge {
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--theme-primary, #1677ff);
+  color: #fff;
+  font-size: 0.7rem;
+  font-style: normal;
+  line-height: 16px;
+}
+
+.verify-actions-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 196px;
+  padding: 6px;
+  border: 1px solid var(--theme-module-border, #dce9f2);
+  border-radius: 12px;
+  background: var(--theme-module-surface-raised, #fff);
+  box-shadow: 0 14px 34px #0a3a6326;
+}
+
+/* 菜单内按钮统一左对齐成整行，覆盖外层按钮的胶囊内边距 */
+.verify-actions .verify-actions-more-menu button {
+  justify-content: flex-start;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.verify-actions .verify-actions-more-menu button:hover:not(:disabled) {
+  background: var(--theme-module-surface-soft, #f2f8fd);
+  box-shadow: none;
+}
+
+.verify-actions .verify-actions-more-menu button.danger {
+  color: #cf6068;
+}
+
+.verify-actions .verify-actions-more-menu button.is-active {
+  color: var(--theme-primary, #0aa6cc);
+  background: var(--theme-primary-light, #e9f9fd);
+}
+
+/* 单按钮带上 em 数字角标时不撑高按钮 */
+.verify-actions-more > button em {
+  display: inline-flex;
+}
+
+/* 窄屏：抽屉贴右边缘，避免超出视口 */
+@media (max-width: 640px) {
+  .verify-actions-more-menu {
+    right: 0;
+    min-width: 172px;
+  }
 }
 
 .verify-download-hint {
@@ -7429,4 +7503,307 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ══════════ 处理详情实时侧边栏 ══════════ */
+.verify-live-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border: 1px solid #bcd8e8;
+  border-radius: 999px;
+  background: #f4fafe;
+  color: #0a8fca;
+  font-size: 0.76rem;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.verify-live-toggle:hover { background: #e6f4fd; border-color: #8cc7e6; }
+
+.verify-live-toggle.is-on {
+  background: #0a8fca;
+  border-color: #0a8fca;
+  color: #fff;
+}
+
+.pp-live-root {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 94vw);
+  z-index: 1150;
+  display: flex;
+  flex-direction: column;
+  background: #f6f9fc;
+  border-left: 1px solid #d6e3ee;
+  box-shadow: -12px 0 32px rgba(15, 45, 75, 0.18);
+  animation: pp-live-slide 0.22s ease;
+}
+
+@keyframes pp-live-slide {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.pp-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #e0eaf3;
+  background: #fff;
+}
+
+.pp-live-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pp-live-head-title strong { font-size: 0.95rem; color: #0a3a63; }
+
+.pp-live-head-sub { font-size: 0.74rem; color: #7c91a6; }
+
+.pp-live-close {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: #eef4fa;
+  color: #51677d;
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pp-live-close:hover { background: #e0eaf3; color: #0a3a63; }
+
+.pp-live-error {
+  margin: 10px 16px 0;
+  padding: 8px 10px;
+  border: 1px solid #f4c9c9;
+  border-radius: 8px;
+  background: #fef4f4;
+  color: #b3554f;
+  font-size: 0.76rem;
+}
+
+.pp-live-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #e0eaf3;
+  background: #fbfdff;
+}
+
+.pp-live-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eef4fa;
+  font-size: 0.72rem;
+  color: #526a82;
+}
+
+.pp-live-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9fb6c9;
+}
+
+.pp-live-step-count { font-weight: 600; color: #0a3a63; }
+
+.pp-live-step-running .pp-live-step-dot {
+  background: #0a8fca;
+  animation: pp-live-pulse 1.4s ease-in-out infinite;
+}
+
+.pp-live-step-running { background: #e6f4fd; }
+
+.pp-live-step-completed .pp-live-step-dot { background: #23a06b; }
+
+.pp-live-step-failed .pp-live-step-dot { background: #d9534f; }
+
+.pp-live-step-media .pp-live-step-dot {
+  background: #2fe0e6;
+  animation: pp-live-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pp-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+
+.pp-live-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-live-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 0;
+  justify-content: center;
+  color: #8aa0b4;
+  font-size: 0.78rem;
+}
+
+.pp-live-item {
+  border: 1px solid #e0eaf3;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.pp-live-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pp-live-item-head:hover { background: #f7fbff; }
+
+.pp-live-status {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eef4fa;
+  color: #526a82;
+  font-size: 0.68rem;
+}
+
+.pp-live-status-running { background: #e6f4fd; color: #0a8fca; }
+.pp-live-status-completed { background: #e9f8f0; color: #1f8b5c; }
+.pp-live-status-failed { background: #fdeeee; color: #c0504b; }
+
+.pp-live-item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.78rem;
+  color: #0a3a63;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-live-item-count {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.7rem;
+  color: #7c91a6;
+}
+
+.pp-live-caret {
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.16s ease;
+}
+
+.pp-live-caret.is-collapsed { transform: rotate(-45deg) translateX(-2px); }
+
+.pp-live-item-stage {
+  padding: 0 10px 8px;
+  font-size: 0.7rem;
+  color: #7c91a6;
+  line-height: 1.5;
+}
+
+.pp-live-media-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 10px 10px;
+}
+
+.pp-live-media {
+  position: relative;
+  margin: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #eef4fa;
+  border: 1px solid #e0eaf3;
+  cursor: zoom-in;
+}
+
+.pp-live-media.is-qc-failed { border-color: #e08b86; }
+
+.pp-live-media img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+}
+
+.pp-live-media figcaption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 4px;
+  background: linear-gradient(180deg, rgba(10, 58, 99, 0), rgba(10, 58, 99, 0.72));
+  color: #fff;
+  font-size: 0.62rem;
+  text-align: center;
+}
+
+.pp-live-media-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 10px;
+  color: #9fb6c9;
+  font-size: 0.72rem;
+}
+
+.pp-live-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: rgba(8, 24, 40, 0.82);
+  cursor: zoom-out;
+}
+
+.pp-live-zoom img {
+  max-width: 90vw;
+  max-height: 82vh;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
+}
+
+.pp-live-zoom-hint { color: rgba(255, 255, 255, 0.72); font-size: 0.76rem; }
+
 
