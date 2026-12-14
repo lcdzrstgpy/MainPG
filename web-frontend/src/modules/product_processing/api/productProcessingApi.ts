@@ -439,6 +439,9 @@ export function variantExportPreviewUrl(draftId: number, variantKey: string, rev
   const base = ctx.baseUrl.replace(/\/$/, "");
   // <img> 不会带 X-Workspace-ID 头，工作区改由查询参数传，否则会落到 "local" 空间查不到链接。
   const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
-  if (revision) params.set("v", revision.slice(0, 16));
+  // 缓存键带上裁剪算法版本：改了裁剪落位后旧图仍在浏览器缓存里（后端给了 10 分钟
+  // max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级这个版本号。
+  const version = `crop2${revision ? `-${revision.slice(0, 12)}` : ""}`;
+  params.set("v", version);
   return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
 }

@@ -56,10 +56,20 @@ def inflate_boxes(
     return inflated
 
 
-def _candidate_starts(limit: int) -> list[int]:
-    """正方形横向落位的候选起点：贴左、贴右、居中（去重后保持顺序）。"""
-    starts = [0, limit, limit // 2]
-    return [start for start in dict.fromkeys(starts) if 0 <= start <= limit]
+def _candidate_starts(limit: int, size: int, spans: Sequence[tuple[int, int]]) -> list[int]:
+    """正方形在某个轴上的候选起点（去重排序）。
+
+    只有「贴边 / 居中」三个位置远远不够：上下各有一条中文带时（上排卖点 + 底部
+    卖点小图），可用高度往往只有原图的六成多，任何贴顶/居中/贴底的落位都会压到
+    其中一条带子，于是整张图放弃裁剪。空正方形的极限位置一定贴着某条文字框的
+    边或图像边界，因此把每条框的「框后」「框前」也作为候选起点，才能找到真正
+    可用的最大正方形。
+    """
+    starts = {0, limit, limit // 2}
+    for start, end in spans:
+        starts.add(end)
+        starts.add(start - size)
+    return [start for start in sorted(starts) if 0 <= start <= limit]
 
 
 def find_text_free_square(
@@ -102,9 +112,9 @@ def find_text_free_square(
         windows = _free_windows(width, height, size, inflated)
         if not windows:
             continue
-        # 同样大的正方形里优先靠近顶部（卖点/尺码表多压在底部），其次靠左。
-        windows.sort(key=lambda item: (item[1], item[0]))
-        start_x, start_y = windows[0]
+        # 同样大的正方形里优先离画面中心最近，其次靠上、靠左：贴左/贴顶的落位常把
+        # 主体切掉一半（例如中文全在左侧时贴右，中文在上下时贴中间）。
+        start_x, start_y = _pick_window(windows, size, width, height)
         return (start_x, start_y, start_x + size, start_y + size)
 
     best = _largest_free_size(width, height, inflated, minimum)
@@ -113,9 +123,24 @@ def find_text_free_square(
     windows = _free_windows(width, height, best, inflated)
     if not windows:
         return None
-    windows.sort(key=lambda item: (item[1], item[0]))
-    start_x, start_y = windows[0]
+    start_x, start_y = _pick_window(windows, best, width, height)
     return (start_x, start_y, start_x + best, start_y + best)
+
+
+def _pick_window(
+    windows: Sequence[tuple[int, int]], size: int, width: int, height: int
+) -> tuple[int, int]:
+    """在等大落位里挑一个：离画面中心最近，距离相同则靠上、靠左。"""
+    center_x = width / 2.0
+    center_y = height / 2.0
+    return min(
+        windows,
+        key=lambda item: (
+            abs(item[0] + size / 2.0 - center_x) + abs(item[1] + size / 2.0 - center_y),
+            item[1],
+            item[0],
+        ),
+    )
 
 
 def _largest_free_size(
@@ -142,18 +167,19 @@ def _free_windows(width: int, height: int, size: int, inflated: Sequence[Box]) -
     if size <= 0 or size > width or size > height:
         return []
     result: list[tuple[int, int]] = []
-    # 纵向同样试「贴顶 / 贴底 / 居中」三种；中文多在上下两端，干扰区不会遍布全图。
-    for top in _candidate_starts(height - size):
-        candidate_rows: list[int] = []
+    # 纵向同样试「贴顶 / 贴底 / 居中」，并补上每条框的上下沿（见 _candidate_starts）。
+    for top in _candidate_starts(height - size, size, [(box[1], box[3]) for box in inflated]):
+        candidate_rows: list[Box] = []
         for box in inflated:
             if box[3] <= top or box[1] >= top + size:
                 continue
             candidate_rows.append(box)
-        for left in _candidate_starts(width - size):
+        for left in _candidate_starts(width - size, size, [(box[0], box[2]) for box in inflated]):
             window = (left, top, left + size, top + size)
             if not any(_overlap(window, box) for box in candidate_rows):
+                # 不 break：同一行可能有多个可用落位，交给 _pick_window 按「离中心最近」
+                # 挑选，否则永远只会取最靠左的那个，把右侧主体切掉。
                 result.append((left, top))
-                break
     return result
 
 

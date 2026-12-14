@@ -60,6 +60,30 @@ def test_find_text_free_square_avoids_bottom_text_band() -> None:
     assert 0 <= x0 and x1 <= width
 
 
+def test_find_text_free_square_between_top_and_bottom_bands_is_centered() -> None:
+    """上下各一条中文带（真实 800×800 规格图）：仍要裁出可用正方形，且居中不贴左。
+
+    实测草稿 1000000000569 的框就是这个形状。此前的落位只试「贴顶 / 居中 / 贴底」，
+    可用高度约 497 而候选只有 0 / 151 / 303，全部会压到其中一条带子，于是整张图
+    放弃裁剪；修好后同时要求横向居中，避免把右侧主体切掉。
+    """
+    boxes = [
+        (29, 53, 278, 98), (381, 59, 562, 95), (579, 62, 762, 90),
+        (148, 612, 284, 637), (498, 612, 659, 637),
+    ]
+
+    square = find_text_free_square(800, 800, boxes)
+
+    assert square is not None
+    x0, y0, x1, y1 = square
+    assert x1 - x0 == y1 - y0
+    # 上带下沿约 109、下带上沿约 606：正方形整体落在两条带子之间。
+    assert y0 >= 109 and y1 <= 606
+    assert 480 <= x1 - x0 <= 500
+    # 居中落位（左右各留白），而不是贴左的 x0=0。
+    assert x0 >= 100 and x1 <= 700
+
+
 def test_find_text_free_square_prefers_uniform_ladder_size() -> None:
     """边长取短边整分位：750 宽 / 1000 高，无遮挡时优先 750 或 500，不会出现零散尺寸。"""
     square = find_text_free_square(750, 1000, [(700, 950, 740, 990)])
