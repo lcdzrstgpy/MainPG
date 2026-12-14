@@ -751,6 +751,13 @@ export function PrecheckSkuManager({
                       {row.availability?.reason === 'not_square_image' && ' 如需保留规格原图，请把下方标红的图片裁成正方形后重新换图。'}
                     </p>
                   )}
+                  {mode === 'auto'
+                    && row.availability?.usable_source
+                    && (row.availability?.needs_normalize_variant_keys?.length ?? 0) > 0 && (
+                    <p className="sku-mode-hint">
+                      {`本商品有 ${row.availability?.needs_normalize_variant_keys?.length} 个变种的规格原图不是 1:1 方图：导出时会自动转成 800×800，每个链接最多处理前 5 个，其余变种回退商品主图（图床成本不随 SKU 数量无限增长）。`}
+                    </p>
+                  )}
                   <div className="precheck-sku-grid">
                     {row.variants.map((entry) => {
                       const id = `${row.draftId}::${entry.key}`;

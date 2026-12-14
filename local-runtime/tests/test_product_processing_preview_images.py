@@ -14,6 +14,7 @@ from wh_local.modules.product_processing.domain.preview_images import (
     PreviewImageManifest,
     replace_carousel_slot,
 )
+from wh_local.data_collection.public_image_fetch import FetchedPublicImage
 from wh_local.modules.product_processing.preview_image_service import (
     PreviewExportInvalid,
     PreviewImageService,
@@ -1028,3 +1029,71 @@ def test_public_finalize_run_keeps_product_draft_id_on_failures(tmp_path: Path) 
 
     assert [error["product_draft_id"] for error in run["errors"]] == [7, 8]
     assert run["errors"][1]["asset_id"] == "asset-1"
+
+
+def _portrait_jpeg(color: str = "blue") -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (400, 320), color).save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
+
+
+def test_sku_normalize_is_capped_per_draft_and_falls_back_to_main(tmp_path: Path) -> None:
+    """规格图规范化有每链接上限：超出上限的变种不上传图床，直接用商品主图。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    # 每张内容不同，避免 sha256 去重把多次上传合并成一次（真实规格图也各不相同）。
+    palette = ["red", "green", "blue", "black", "white", "gray", "orange"]
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _portrait_jpeg(palette[int(str(url).rsplit("-", 1)[-1].split(".")[0])]),
+        "image/jpeg",
+        url,
+    )
+
+    records = [
+        {"sku_id": f"SKU-{index}", "image_url": f"https://src.example.com/sku-{index}.jpg"}
+        for index in range(7)
+    ]
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=records,
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [record["sku_id"] for record in records],
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    resolved = overrides["variant_image_urls"]
+    assert len(published) == 5
+    assert [key for key, url in resolved.items() if "/sku/" in url] == [
+        "SKU-0",
+        "SKU-1",
+        "SKU-2",
+        "SKU-3",
+        "SKU-4",
+    ]
+    assert resolved["SKU-5"] == "https://bucket.cos.test/preview/main.jpg"
+    assert resolved["SKU-6"] == "https://bucket.cos.test/preview/main.jpg"
+
+
+def test_infer_failed_draft_id_only_matches_snapshot(tmp_path: Path) -> None:
+    """兜底异常的归属推断：能对上快照草稿才归因，否则保持整批失败。"""
+    service, _task, draft_id = _finished_service(tmp_path)
+    snapshot = [{"product_draft_id": draft_id}, {"product_draft_id": draft_id + 1}]
+
+    assert service.preview_images._infer_failed_draft_id(KeyError(str(draft_id)), snapshot) == draft_id
+    assert service.preview_images._infer_failed_draft_id(RuntimeError("boom"), snapshot) is None
+    assert service.preview_images._infer_failed_draft_id(KeyError("999999"), snapshot) is None
+

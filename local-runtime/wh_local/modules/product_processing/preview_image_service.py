@@ -84,6 +84,12 @@ _PUBLISH_FAST_MAX_ATTEMPTS = 2
 _PUBLISH_RETRY_BASE_DELAY = 0.5
 _PUBLISH_RETRY_MAX_DELAY = 4.0
 
+# 规格图规范化的每链接上限：导出时把「非 1:1 / 最小边 < 800」的规格原图重编码后上传
+# 图床，是整条链路里唯一按 SKU 数量线性增长的成本（下载 + 重编码 + 上传 + 存储流量）。
+# 默认每个链接最多为 5 个变种保留规范化后的规格原图，其余变种一律回退商品主图，
+# 既保证店小秘能整单导入，又让图床成本有上限；改成 0 即完全不做规范化（全部用主图）。
+_SKU_NORMALIZE_LIMIT_PER_DRAFT = 5
+
 
 class _PublishUntrustedUrlError(RuntimeError):
     """COS 返回的 URL 暂未被判定为公开可信（CDN 传播中或网络节点切换），应重试重新发布。"""
@@ -2843,6 +2849,7 @@ class PreviewImageService:
             sku_state=sku_state,
             draft=drafts_by_id.get(draft_id) or {},
             workspace_id=workspace_id,
+            main_image=main,
         )
         result["preview_overrides"] = overrides
         # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
@@ -3042,12 +3049,17 @@ class PreviewImageService:
         sku_state: Mapping[str, Any],
         draft: Mapping[str, Any],
         workspace_id: str,
+        main_image: str = "",
     ) -> None:
         """宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800。
 
         店小秘要求变种预览图 1:1 且 ≥ 800px，否则整单发布失败。宽松模式不因尺寸问题判死，
         而是在导出前把这些规格原图重编码成 800×800（白底补方 + LANCZOS），发布到 COS 后
         覆写对应变种的 ``variant_image_urls``；发布失败时保留原图（绝不因规范化失败丢图）。
+
+        成本闸门：规范化是整个导出链路里唯一按 SKU 数量线性增长的上传成本，因此每个链接
+        最多处理前 ``_SKU_NORMALIZE_LIMIT_PER_DRAFT`` 个变种；超出上限（或上限为 0）的变种
+        不再下载/重编码/上传，直接覆写成商品主图地址，保证店小秘仍能整单导入。
 
         跳过条件（任一）：
         - 严格模式（``strict_sku_source``）：不合格原图已在预检判不可用并回退主图，无需规范化；
@@ -3071,8 +3083,13 @@ class PreviewImageService:
         }
         if not needs or self.publisher is None:
             return
+        limit = _SKU_NORMALIZE_LIMIT_PER_DRAFT
+        # 超出上限的变种回退主图；主图地址不可用时宁可保留原图，也不写脏值。
+        fallback_main = main_image.strip() if self._safe_public_value(main_image) else ""
         resolved = dict(overrides.get("variant_image_urls") or {})
         changed = False
+        attempted = 0
+        capped: list[str] = []
         for record in records:
             if not isinstance(record, Mapping):
                 continue
@@ -3084,6 +3101,13 @@ class PreviewImageService:
             source = str(record.get("image_url") or "").strip()
             if not source or not is_safe_external_url(source):
                 continue
+            if attempted >= limit:
+                if fallback_main:
+                    resolved[key] = fallback_main
+                    changed = True
+                    capped.append(key)
+                continue
+            attempted += 1
             try:
                 fetched = self.public_image_fetcher(source)
                 normalized = _normalize_sku_image_800(bytes(fetched.content))
@@ -3095,6 +3119,13 @@ class PreviewImageService:
                     changed = True
             except Exception:  # noqa: BLE001 - 单张规格图规范化失败不影响其余变种
                 logger.warning("sku image normalize skipped key=%s", key, exc_info=True)
+        if capped:
+            logger.info(
+                "sku image normalize capped draft=%s limit=%s keys=%s",
+                draft.get("id") if isinstance(draft, Mapping) else "",
+                limit,
+                capped,
+            )
         if changed:
             overrides["variant_image_urls"] = resolved
 
