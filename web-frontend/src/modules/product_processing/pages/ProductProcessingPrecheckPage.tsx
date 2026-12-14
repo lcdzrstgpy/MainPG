@@ -982,7 +982,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   );
   // 带失败标记的商品数：导出前提示先剔除，避免把回退来源图的商品一起导出去。
   const localFailedItemCount = useMemo(
-    () => allItems.filter(itemHasFailure).length,
+    () => allItems.filter((item) => !item.excluded && itemHasFailure(item)).length,
     [allItems, itemHasFailure],
   );
   const failedItemCount = itemsFullyLoaded
@@ -1018,14 +1018,23 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         item.product_draft_id != null ? String(item.product_draft_id) : '',
         // 生成（AI 优化）标题同样可搜：用户通常记得的是处理后的标题。
         item.title,
+        edits[item.item_id]?.title,
       ];
       return candidates.some((value) => value && value.toLowerCase().includes(keyword));
     });
-  }, [allItems, search, onlySuccess, onlyFailed, onlyEstimated, onlyDimensionIssues, itemHasFailure]);
+  }, [allItems, search, onlySuccess, onlyFailed, onlyEstimated, onlyDimensionIssues, itemHasFailure, edits]);
 
   useEffect(() => {
     setPage(1);
   }, [search, pageSize]);
+
+  // 只加载了首屏 30 条时，搜索和「只看失败链接」会漏掉后面页里的链接：
+  // 一旦用户开始筛选，先把全部元数据补齐（图片仍按页懒加载）。
+  useEffect(() => {
+    if (!preview || itemsLoading || allItems.length >= totalItemCount) return;
+    if (!search.trim() && !onlyFailed && !onlySuccess && !onlyEstimated && !onlyDimensionIssues) return;
+    void ensureAllItemsLoaded();
+  }, [preview, itemsLoading, allItems.length, totalItemCount, search, onlyFailed, onlySuccess, onlyEstimated, onlyDimensionIssues, ensureAllItemsLoaded]);
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -1960,11 +1969,14 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   };
 
   const excludeFailedItems = async () => {
-    const failedItems = allItems.filter(itemHasFailure);
+    const failedItems = allItems.filter((item) => !item.excluded && itemHasFailure(item));
     const failedDraftIds = failedItems
       .map((item) => item.product_draft_id)
       .filter((id): id is number => id != null);
-    if (failedDraftIds.length === 0) return;
+    if (failedDraftIds.length === 0) {
+      notify('当前没有可剔除的失败商品');
+      return;
+    }
     const previewLabels = failedItems
       .slice(0, 5)
       .map((item) => item.skc || `商品 #${item.product_draft_id}`)
@@ -2433,7 +2445,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       )}
 
       {filteredItems.length === 0 && allItems.length > 0 && !onlyFailed && (
-        <p className="verify-empty">没有匹配「{search}」的商品，请检查序列号 / SKU / 商品编号。</p>
+        <p className="verify-empty">没有匹配「{search}」的商品，请检查序列号 / SKU / 商品编号 / 生成标题。</p>
       )}
 
       {pagedItems.map((item) => {

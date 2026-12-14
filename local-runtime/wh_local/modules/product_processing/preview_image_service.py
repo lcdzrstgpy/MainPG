@@ -2157,6 +2157,9 @@ class PreviewImageService:
                     {
                         "code": "preview_finalize_failed",
                         "message": self._bounded_error(exc),
+                        # 兜底失败也要带归属：导出阶段的异常（工作簿生成、写盘等）
+                        # 只影响单个商品时，前端才能「只看失败链接」并一键剔除。
+                        "product_draft_id": self._infer_failed_draft_id(exc, snapshot),
                     }
                 ]
             logger.exception(
@@ -2690,6 +2693,32 @@ class PreviewImageService:
             if url:
                 resolved[variant_key] = url
         return resolved
+
+    def _infer_failed_draft_id(
+        self, exc: BaseException, snapshot: Sequence[Mapping[str, Any]]
+    ) -> int | None:
+        """从异常里推断失败商品。
+
+        工作簿阶段的部分异常（如 ``KeyError('12')``、消息里带草稿 id）只归咎某一个
+        商品；能对上快照里的草稿就返回该 id，否则返回 None（整批失败，无法定位）。
+        """
+        candidate = getattr(exc, "product_draft_id", None)
+        tokens = [candidate]
+        for arg in exc.args:
+            tokens.append(arg)
+        draft_ids = {
+            int(entry.get("product_draft_id") or 0)
+            for entry in snapshot
+            if entry.get("product_draft_id") is not None
+        }
+        for token in tokens:
+            try:
+                value = int(str(token).strip())
+            except (TypeError, ValueError):
+                continue
+            if value in draft_ids:
+                return value
+        return None
 
     def _export_rows(
         self,
