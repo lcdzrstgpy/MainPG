@@ -618,7 +618,11 @@ def test_check_draft_sku_availability_flags_not_square_sku(tmp_path: Path) -> No
         AssertionError("非 1:1 的链接不应触发 OCR")
     )
 
-    plan = service.check_draft_sku_availability([draft_id], workspace_id="local")["results"][0]
+    # 严格模式（用户勾选「严格使用原 SKU 原图」）下非 1:1 才判不可用并跳过 OCR；
+    # 宽松模式会物理规范化到 800×800 后照常进 OCR，本用例覆盖严格口径。
+    plan = service.check_draft_sku_availability(
+        [draft_id], workspace_id="local", strict_sku_source=True
+    )["results"][0]
     assert plan["status"] == sku_availability.STATUS_UNAVAILABLE
     assert plan["reason"] == "not_square_image"
     assert plan["not_square_variant_keys"] == ["sku-b"]

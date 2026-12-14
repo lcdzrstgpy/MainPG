@@ -275,11 +275,51 @@ def _excluded_variant_keys(row: Mapping[str, Any]) -> set[str]:
 MAX_GRID_FILL_COMBOS = 200
 
 
-def _grid_value_key(value: Any) -> str:
-    """网格比较键：忽略空白与尾部括号说明（尺码常带「（建议体重8-11斤）」备注）。"""
+# 计量单位：先长后短，避免「inches」被当成「in」、「grams」被当成「g」。
+# 拉丁字母单位后加 (?![a-z])，防止 "inches" / "grams" 这类词尾被误判。
+_GRID_MEASURE_UNIT = (
+    r"(?:kilograms?|kgs?|kg|milligrams?|mgs?|mg|grams?|g|克|千克|公斤|斤|两|"
+    r"pounds?|lbs?|lb|ounces?|oz|millilit(?:er|re)s?|mls?|ml|毫升|"
+    r"centimet(?:er|re)s?|cms?|cm|millimet(?:er|re)s?|mms?|mm|"
+    r"inches?|inch|in|英寸|寸)"
+)
+
+# 规格值尾部混进的重量/尺寸备注（「Style C, 18g」「B款式 15克」）不是规格轴，
+# 不剥掉会把同一个款式拆成多个取值，凭空多出一个「应有 N 组」的假缺口。
+_GRID_NOISE_SUFFIX = re.compile(
+    r"(?:[\s,，;；/·:：\-]*\d+(?:\.\d+)?\s*" + _GRID_MEASURE_UNIT + r"(?![a-z]))[\s.。]*$",
+    re.IGNORECASE,
+)
+
+# 一条取值里出现两处以上计量（「15g x 20cm」）说明这条轴是尺寸/重量描述，
+# 不是规格维度，按它凑网格只会生成语义垃圾的 SKU。
+_GRID_NOISE_ANY = re.compile(
+    r"\d+(?:\.\d+)?\s*" + _GRID_MEASURE_UNIT + r"(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def _grid_axis_text(value: Any) -> str:
+    """规格轴取值去掉尾部括号说明与重量/尺寸备注后的展示文本。"""
     text = str(value or "").strip()
     text = re.sub(r"[（(][^（()）]*[)）]\s*$", "", text).strip()
-    return re.sub(r"\s+", "", text).casefold()
+    current = text
+    while True:
+        stripped = _GRID_NOISE_SUFFIX.sub("", current).strip()
+        if stripped == current:
+            # 整个取值就是计量本身（「30CM」）：保留原值，别把合法轴抹成空串。
+            return current or text
+        current = stripped
+
+
+def _grid_axis_is_dimension_blob(value: Any) -> bool:
+    """取值里带两处以上计量单位：这条轴是尺寸/重量描述，不做补齐也不做标注。"""
+    return len(_GRID_NOISE_ANY.findall(str(value or ""))) >= 2
+
+
+def _grid_value_key(value: Any) -> str:
+    """网格比较键：忽略空白、尾部括号说明与重量/尺寸备注。"""
+    return re.sub(r"\s+", "", _grid_axis_text(value)).casefold()
 
 
 def _grid_export_axis_values(
@@ -344,6 +384,10 @@ def _variant_grid_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         key2 = _grid_value_key(values[1][1])
         if not key1 or not key2:
             return {}
+        # 一条取值里带两处以上计量（「15g x 20cm」）：这条轴是尺寸/重量描述，
+        # 按它凑网格只会生成语义垃圾的 SKU，直接放弃补齐与标注。
+        if _grid_axis_is_dimension_blob(values[0][1]) or _grid_axis_is_dimension_blob(values[1][1]):
+            return {}
         if key1 not in seen1:
             seen1.add(key1)
             order1.append((key1, values[0][1]))
@@ -390,7 +434,7 @@ def variant_grid_gaps(row: Mapping[str, Any]) -> dict[str, Any]:
         "present": int(analysis["present"]),
         "missing_count": len(missing),
         "excluded_count": sum(1 for item in missing if item[2]),
-        "sample": [f"{value1} / {value2}" for value1, value2, _ in missing[:3]],
+        "sample": [f"{_grid_axis_text(value1)} / {_grid_axis_text(value2)}" for value1, value2, _ in missing[:3]],
     }
 
 

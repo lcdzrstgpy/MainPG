@@ -17668,7 +17668,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     for value in candidate.get("detail_image_paths") or []
                     if str(value).strip()
                 ]
-                if (not need_grid or len(receipt_grid) == 4) and (
+                if (not need_grid or len(receipt_grid) >= 4) and (
                     not need_detail or bool(receipt_details)
                 ):
                     images_receipt_output = dict(candidate)
@@ -18137,7 +18137,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 图片编排与尺寸/规格补全并行。普通新任务固定一张四宫格，历史任务仍兼容
         # 旧的 1 / 2 / 4 设置；精品任务由专用单次 4K 四宫格流水线处理。
         # 详情图优先由轮播图本地合成，只有本地合成不可用时才回退 AI 详情图生成。
-        grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+        # 四格只要求「至少 4 张」：精品/精选处理会在 4 张底图后追加营销图或设计图，
+        # 用 != 4 会把 5~7 张的成品误判成「轮播未完成」并转失败。
+        grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
         image_failure_detail = ""
         if need_grid and not images_receipt_hit:
             if grid_future is not None:
@@ -18194,7 +18196,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             provider_attempts["four_grid"] = grid_output.attempt_count
             provider_status_classes["four_grid"] = grid_output.provider_status_class
             stage_timings_ms.update(grid_output.stage_timings_ms)
-            grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+            grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
             if grid_incomplete:
                 # 轮播图未凑满 4 张（含生成超时 / 本地质量门未过 / 槽位重绘失败）：
                 # 不再静默放行成 completed。保留可用图供预检查看，但任务转
@@ -18300,7 +18302,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append("detail_images:ai")
         detail_incomplete = bool(need_detail and not detail_image_paths)
         detail_failure_detail = self._latest_ai_failure_detail(ai_notes) if detail_incomplete else ""
-        grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+        grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
         # 底图张数（设计师模式会在其后追加设计图，不能让 7 张误判轮播未完成）。
         base_grid_count = len(grid_image_paths)
         if detail_incomplete:
@@ -18311,7 +18313,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if (
             not images_receipt_hit
             and images_receipt_input
-            and (not need_grid or base_grid_count == 4)
+            and (not need_grid or base_grid_count >= 4)
             and (not need_detail or bool(detail_image_paths))
         ):
             self.repository.upsert_stage_receipt(
