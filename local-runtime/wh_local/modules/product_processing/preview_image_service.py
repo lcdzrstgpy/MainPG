@@ -3259,6 +3259,38 @@ class PreviewImageService:
                 return int(square[2] - square[0])
         return int(min(width, height))
 
+    def sku_scale_reference(
+        self, draft: Mapping[str, Any], workspace_id: str,
+    ) -> int:
+        """整条链接的统一出图短边：各变种裁剪后短边的最小值（导出侧同口径）。
+
+        预检页单看一张图时也要拿到和导出相同的基准，否则预览会比成品「大一圈」。
+        取图失败的变种直接跳过，不影响其余变种；全失败时返回 0（按原图短边出图）。
+        """
+        stored = sku_availability.load(draft.get("sku_availability_raw"))
+        boxes_map = stored.get("sku_text_boxes") or {}
+        raw_payload = draft.get("raw_payload") or {}
+        if not isinstance(raw_payload, Mapping):
+            return 0
+        sides: list[int] = []
+        for record in raw_payload.get("source_variant_records") or []:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key not in boxes_map:
+                continue
+            source = str(record.get("image_url") or "").strip()
+            if not source or not is_safe_external_url(source):
+                continue
+            try:
+                content = bytes(self.public_image_fetcher(source).content)
+            except Exception:  # noqa: BLE001 - 单张取图失败不参与基准计算
+                continue
+            side = self._square_side(content, sku_availability.text_boxes_for(stored, key))
+            if side > 0:
+                sides.append(side)
+        return min(sides) if sides else 0
+
     def _source_main_fallback(
         self,
         draft_id: int,

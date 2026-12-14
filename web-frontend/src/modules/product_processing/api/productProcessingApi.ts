@@ -427,3 +427,18 @@ export function checkDraftSkuAvailability(
     },
   });
 }
+
+/**
+ * 某个 SKU 导出时会写进表格的图（避让中文裁剪 + 整条链接统一缩放的成品）。
+ *
+ * 预检页直接用它当缩略图，不必先导出表格才能判断裁剪效果；`revision` 只用于
+ * 缓存击穿（判定指纹变化后重新取图），不影响服务端计算。
+ */
+export function variantExportPreviewUrl(draftId: number, variantKey: string, revision?: string): string {
+  const ctx = productProcessingApiContext();
+  const base = ctx.baseUrl.replace(/\/$/, "");
+  // <img> 不会带 X-Workspace-ID 头，工作区改由查询参数传，否则会落到 "local" 空间查不到链接。
+  const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
+  if (revision) params.set("v", revision.slice(0, 16));
+  return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
+}

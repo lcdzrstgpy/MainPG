@@ -240,6 +240,33 @@ def text_box_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
     return sorted({str(value).strip() for value in raw if str(value or "").strip()})
 
 
+def text_boxes_for(
+    stored: Mapping[str, Any] | None, variant_key: str,
+) -> list[tuple[int, int, int, int]] | None:
+    """取某个变种落库的中文框 ``x0,y0,x1,y1|...``（原图像素）。
+
+    返回 ``None`` 表示「该变种从没被检测过」，调用方需要现场补一次 OCR；返回 ``[]``
+    表示「检测过且没有残留可用框」，不必再跑推理。
+    """
+    if not stored:
+        return None
+    boxes_map = stored.get("sku_text_boxes")
+    if not isinstance(boxes_map, Mapping) or variant_key not in boxes_map:
+        return None
+    boxes: list[tuple[int, int, int, int]] = []
+    for chunk in str(boxes_map.get(variant_key) or "").split("|"):
+        parts = [part.strip() for part in chunk.split(",") if part.strip()]
+        if len(parts) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (int(float(part)) for part in parts)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
 def merge_excluded_variant_keys(
     overrides: dict[str, Any], keys: Sequence[str],
 ) -> dict[str, Any]:

@@ -5360,6 +5360,13 @@
   color: #c05621;
 }
 
+/* 「导出已裁字」：绿色，表示该 SKU 缩略图就是裁剪后的成品 */
+.precheck-sku-badge.tone-cropped {
+  border: 1px solid #b7e0c4;
+  background: #eefaf1;
+  color: #15803d;
+}
+
 /* 缩略图左上角来源标记：策略回退主图 / 结论待判定 */
 .precheck-sku-thumb {
   position: relative;
@@ -5379,6 +5386,12 @@
 
 .precheck-sku-thumb-flag.tone-main {
   background: rgba(28, 111, 168, 0.92);
+  color: #fff;
+}
+
+/* 缩略图已是「导出成品」：导出时自动裁掉了中文卖点区 */
+.precheck-sku-thumb-flag.tone-cropped {
+  background: rgba(21, 128, 61, 0.92);
   color: #fff;
 }
 

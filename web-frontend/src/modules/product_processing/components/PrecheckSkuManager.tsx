@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { DraftVariant, PreviewItem, PreviewTextReviewStatus } from '../types';
+import type { DraftVariant, PreviewItem, PreviewTextReviewStatus, StoredSkuAvailability } from '../types';
+import { variantExportPreviewUrl } from '../api/productProcessingApi';
 import {
   EMPTY_SKU_FILTER,
   collectAttrNames,
@@ -260,9 +261,8 @@ export function PrecheckSkuManager({
     mode: VariantImageMode,
     entry: { overrideUrl: string; sourceImage: string },
     mainImageUrl: string,
-    availability: { usable_source: boolean; reason: string } | null,
-  ): { url: string; kind: 'manual' | 'main' | 'source'; fallbackReason?: string } => {
-    if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
+    availability: StoredSkuAvailability | null,
+  ): { url: string; kind: 'manual' | 'main' | 'source'; fallbackReason?: string } => {    if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
     if (mode === 'main') {
       // 主图缺失时后端仍会写规格原图，此处如实反映。
       return mainImageUrl
@@ -279,6 +279,11 @@ export function PrecheckSkuManager({
     }
     return { url: entry.sourceImage, kind: 'source' };
   };
+
+  /** 该变种是否检出中文、导出时会走避让裁剪：是则缩略图改显「导出后的图」。 */
+  const cropsForExport = (key: string, availability: StoredSkuAvailability | null): boolean =>
+    Boolean(availability?.usable_source)
+    && (availability?.text_box_variant_keys || []).includes(key);
 
   /** 勾选项中是否已有换图 / 已删除：决定勾选栏只显示当前有意义的动作按钮。 */
   const selectedSet = new Set(selected);
@@ -764,7 +769,19 @@ export function PrecheckSkuManager({
                       const checked = selected.has(id);
                       /** 该 SKU 当前策略下实际会导出的图（与后端取值口径一致）。 */
                       const resolved = resolveExportImage(mode, entry, row.mainImageUrl, row.availability);
-                      const effective = { ...resolved, display: resolved.url };
+                      /**
+                       * 检出中文的变种导出时会走「避让裁剪」，这里直接显示裁剪后的成品，
+                       * 不必先导出表格才知道效果（此前只能看规格原图，效果差要白导一次）。
+                       */
+                      const willCrop = mode !== 'main'
+                        && !entry.overrideUrl
+                        && cropsForExport(entry.key, row.availability);
+                      const effective = willCrop
+                        ? {
+                          ...resolved,
+                          display: variantExportPreviewUrl(row.draftId, entry.key, row.availability?.fingerprint),
+                        }
+                        : { ...resolved, display: resolved.url };
                       /** 该 SKU 的规格原图不是 1:1，是本次判定不可用的原因（仅 auto 策略下相关）。 */
                       const notSquare = mode === 'auto'
                         && row.availability?.reason === 'not_square_image'
@@ -788,9 +805,10 @@ export function PrecheckSkuManager({
                                 className={`precheck-sku-thumb is-from-${effective.kind}`}
                                 onClick={() => onPreview(effective.display)}
                                 title={
-                                  effective.kind === 'manual' ? '点击放大（人工换图）'
-                                    : effective.kind === 'main' ? '点击放大（当前策略：商品主图）'
-                                      : '点击放大（规格原图）'
+                                  willCrop ? '点击放大（导出图：已裁掉中文卖点区）'
+                                    : effective.kind === 'manual' ? '点击放大（人工换图）'
+                                      : effective.kind === 'main' ? '点击放大（当前策略：商品主图）'
+                                        : '点击放大（规格原图）'
                                 }
                               >
                                 <img
@@ -801,6 +819,9 @@ export function PrecheckSkuManager({
                                 />
                                 {effective.kind === 'main' && (
                                   <span className="precheck-sku-thumb-flag tone-main" aria-hidden="true">主图</span>
+                                )}
+                                {willCrop && (
+                                  <span className="precheck-sku-thumb-flag tone-cropped" aria-hidden="true">已裁字</span>
                                 )}
                               </button>
                             )
@@ -820,6 +841,11 @@ export function PrecheckSkuManager({
                             {effective.kind === 'main' && (
                               <span className="precheck-sku-badge tone-main" title="当前策略下该 SKU 导出时使用商品主图">
                                 导出用主图
+                              </span>
+                            )}
+                            {willCrop && (
+                              <span className="precheck-sku-badge tone-cropped" title="该 SKU 原图检出中文，导出时会自动裁掉文字区并转成 1:1 方图，此处显示的就是导出成品">
+                                导出已裁字
                               </span>
                             )}
                             {entry.excluded && <span className="precheck-sku-badge tone-excluded">已删除</span>}

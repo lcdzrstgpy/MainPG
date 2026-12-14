@@ -210,6 +210,7 @@ from .infrastructure.preview_image_repository import (
     PreviewSourceNotInLibrary,
     PreviewSourceNotReady,
 )
+from . import preview_image_service
 from .preview_image_service import PreviewImageService
 from .infrastructure.media_asset_repository import MediaAssetRepository, MediaMaterializationConflict
 from .media_asset_service import MediaAssetService, canonical_source_url, is_awaiting_sync
@@ -14282,6 +14283,57 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "pending_sync": sum(1 for plan in plans if plan["status"] == "pending_sync"),
             },
         }
+
+    def sku_export_image_preview(
+        self, draft_id: int, variant_key: str, *, workspace_id: str = "local",
+    ) -> tuple[bytes, str]:
+        """按导出时的同一套规则生成「该 SKU 实际会写进表格的图」，供预检页直接核对。
+
+        此前预检页只能显示规格原图，裁剪效果必须导出后打开表格才看得到；效果差时白跑
+        一次导出。这里复用导出侧的避让裁剪与整条链接统一缩放，返回 JPEG 字节。
+
+        取值顺序与导出侧一致：人工换图 > 规格原图（含避让裁剪）。统一缩放基准按该链接
+        全部可裁剪变种重新计算，与导出时相同，因此预览图就是最终图。
+        """
+        draft = self.get_draft(draft_id, workspace_id)
+        overrides = draft.get("image_overrides") or {}
+        if not isinstance(overrides, Mapping):
+            overrides = {}
+        manual = str((overrides.get("variant_image_urls") or {}).get(variant_key) or "").strip()
+        if manual and is_safe_external_url(manual):
+            fetched = self.preview_images.public_image_fetcher(manual)
+            return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+
+        raw_payload = draft.get("raw_payload") or {}
+        if not isinstance(raw_payload, Mapping):
+            raw_payload = {}
+        records = [
+            record
+            for record in (raw_payload.get("source_variant_records") or [])
+            if isinstance(record, Mapping) and variant_export_key(record) == variant_key
+        ]
+        if not records:
+            raise ProductProcessingNotFound("variant not found")
+        source = str(records[0].get("image_url") or "").strip()
+        if not source or not is_safe_external_url(source):
+            raise ProductProcessingNotFound("variant image unavailable")
+        content = bytes(self.preview_images.public_image_fetcher(source).content)
+
+        # 中文框：优先用已落库的检测结论，缺失时现场跑一次 OCR（不落库，避免预览改动判定）。
+        stored = sku_availability_domain.load(draft.get("sku_availability_raw"))
+        boxes = sku_availability_domain.text_boxes_for(stored, variant_key)
+        if boxes is None:
+            outcome = inspect_sku_text(content) or {}
+            boxes = outcome.get("chinese_boxes") or [] if outcome.get("chinese") else []
+
+        # 统一缩放基准：取该链接全部可裁剪变种裁剪后短边的最小值，与导出侧口径一致。
+        reference = self.preview_images.sku_scale_reference(draft, workspace_id)
+        normalized = preview_image_service._normalize_sku_image_800(
+            content, text_boxes=boxes or None, reference_short_side=reference,
+        )
+        if not normalized:
+            return content, "image/jpeg"
+        return normalized, "image/jpeg"
 
     @staticmethod
     def _sku_availability_fingerprint(sku_views: list[dict[str, Any]]) -> str:

@@ -428,6 +428,15 @@ export type StoredSkuAvailability = {
   chinese?: string[];
   failed?: number;
   reason?: string;
+  /** 有规格原图可用（含「文字位置已知、导出时避让裁剪」的情况）。 */
+  usable_source?: boolean;
+  /** 检出中文的变种导出键（原逻辑：剔除整变种）。 */
+  chinese_variant_keys?: string[];
+  /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
+  text_box_variant_keys?: string[];
+  not_square_variant_keys?: string[];
+  needs_normalize_variant_keys?: string[];
+  all_sku_chinese?: boolean;
   fingerprint?: string;
   scope_relaxed?: boolean;
   judged_at?: string;
@@ -571,6 +580,10 @@ export type PreviewItem = {
     not_square_variant_keys?: string[];
     /** 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。 */
     needs_normalize_variant_keys?: string[];
+    /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
+    text_box_variant_keys?: string[];
+    /** 判定所依据的素材指纹：变化后结论失效，同时用于预览图 URL 的缓存刷新。 */
+    fingerprint?: string;
   } | null;
   /** 变种网格缺口。店小秘按「属性值一 × 属性值二」的笛卡尔积识别规格商品，
    * 导出行组合数不足会以「SKU quantity and specification product do not match」整单拒收；

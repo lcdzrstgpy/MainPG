@@ -9,7 +9,7 @@ from typing import Any, Literal, NoReturn
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
 from ....customer.contracts import (
@@ -663,6 +663,30 @@ def create_product_processing_router(
             force=bool(body.force),
             skip_text_check=bool(body.skip_text_check),
             strict_sku_source=bool(body.strict_sku_source),
+        )
+
+    @router.get("/drafts/{draft_id}/variants/{variant_key}/export-preview")
+    def sku_export_image_preview(
+        draft_id: int,
+        variant_key: str,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+        workspace: str | None = Query(default=None, alias="workspace_id"),
+    ) -> Response:
+        """返回该 SKU 按导出规则处理后的图（避让中文裁剪 + 整条链接统一缩放）。
+
+        预检页用它直接核对成品效果，不必先导出表格。``<img>`` 无法带自定义请求头，
+        因此除 Header 外也接受同名查询参数。
+        """
+        content, media_type = _call(
+            service.sku_export_image_preview,
+            draft_id,
+            variant_key,
+            workspace_id=_workspace(workspace or workspace_id),
+        )
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=600"},
         )
 
     @router.post("/drafts/process")
