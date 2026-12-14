@@ -9,10 +9,16 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 from uuid import NAMESPACE_URL, uuid5
+
+try:  # Pillow 是可选依赖：缺了只影响规格图规范化，不影响其余导出能力
+    from PIL import Image
+except ImportError:  # pragma: no cover - 无 Pillow 环境
+    Image = None  # type: ignore[assignment]
 
 try:
     import fcntl
@@ -32,6 +38,10 @@ from .domain.policy import (
     is_safe_external_url,
 )
 from .domain import sku_availability
+from .domain.sku_image_crop import (
+    crop_scale_reference,
+    find_text_free_square,
+)
 from .domain.preview_images import (
     MANIFEST_KEY,
     SLOT_INDEX,
@@ -174,22 +184,47 @@ def _instance_recover_lock(directory: Path, *, timeout: float = 5.0):
         os.close(fd)
 
 
-def _normalize_sku_image_800(content: bytes) -> bytes | None:
+def _parse_sku_text_boxes(raw: Any) -> list[tuple[int, int, int, int]]:
+    """解析落库的中文框公式 ``x0,y0,x1,y1|x0,y0,x1,y1``（原图像素）。"""
+    boxes: list[tuple[int, int, int, int]] = []
+    for chunk in str(raw or "").split("|"):
+        parts = [part for part in chunk.strip().split(",") if part.strip()]
+        if len(parts) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (int(float(part)) for part in parts)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def _normalize_sku_image_800(
+    content: bytes,
+    *,
+    text_boxes: Sequence[tuple[int, int, int, int]] | None = None,
+    scale_reference: float = 0.0,
+    reference_short_side: int = 0,
+) -> bytes | None:
     """把 SKU 规格原图规范化为 800×800 的 JPEG 字节（用于店小秘发布兜底）。
 
-    - 已是 1:1 且最小边 ≥ 800（店小秘要求）：无需规范化，返回 None，调用方沿用原图 URL，
+    - 有 ``text_boxes``（原图像素中文框）时：先在不含中文的区域裁出最大正方形，避开
+      商品主图上的中文卖点，比整图白底补方保留更多有效画面。
+    - 已是 1:1 且最小边 ≥ 800 且无需裁剪：无需规范化，返回 None，调用方沿用原图 URL，
       避免无谓重编码。
-    - 否则：居中铺白底补成方图，再用 LANCZOS 缩放到 800×800，输出 JPEG。
+    - 否则：先按 ``reference_short_side`` 把「出图短边」统一到同一物理尺度，再居中铺白底
+      补成方图，最后 LANCZOS 缩放到 800×800 输出 JPEG。
+    - ``reference_short_side`` 是整条链接统一的出图短边（``scale_reference`` 是它的兼容
+      写法）：各变种按同一尺度缩放（只缩不放），商品在 800×800 里的占比因此一致。
     - 解码失败 / 空字节也返回 None：调用方据此保留原图，绝不因规范化失败而丢图。
     """
     if not content:
         return None
+    if Image is None:
+        return None
     try:
-        import io  # noqa: PLC0415
-
-        from PIL import Image  # noqa: PLC0415
-
-        with Image.open(io.BytesIO(content)) as img:
+        with Image.open(BytesIO(content)) as img:
             img.load()
             width, height = int(img.size[0]), int(img.size[1])
             if width <= 0 or height <= 0:
@@ -197,17 +232,39 @@ def _normalize_sku_image_800(content: bytes) -> bytes | None:
             square = abs(width - height) <= max(
                 1, round(max(width, height) * sku_availability.SQUARE_TOLERANCE_RATIO)
             )
-            if square and min(width, height) >= sku_availability.MIN_SKU_IMAGE_SIZE:
-                return None
             rgb = img.convert("RGB")
+            if text_boxes:
+                crop = find_text_free_square(width, height, text_boxes)
+                # 裁不下来（会切掉太多主体）就走整图白底补方，绝不裁掉半个商品。
+                if crop:
+                    rgb = rgb.crop(crop)
+            elif square and min(width, height) >= sku_availability.MIN_SKU_IMAGE_SIZE:
+                # 已是合格方图、无需裁字，且没有整条链接的统一尺度要求：原样返回，
+                # 调用方沿用原图 URL，避免无谓重编码与图床开销。
+                if int(reference_short_side or 0) <= 0:
+                    return None
+            width, height = int(rgb.size[0]), int(rgb.size[1])
+            target = sku_availability.MIN_SKU_IMAGE_SIZE
+            short_side = min(width, height)
+            # 同链接统一尺度：所有变种先等比缩到同一「出图短边」基准，再补白成方图后统一
+            # 放大到 800×800。于是每条链接里各变种的商品都落在同一像素画布上，占比一致
+            # （只缩不放，避免放大后糊）。
+            shared = int(reference_short_side or 0)
+            if shared <= 0 and scale_reference and 0.0 < scale_reference <= 1.0:
+                shared = int(round(short_side * scale_reference))
             side = max(width, height)
-            canvas = Image.new("RGB", (side, side), (255, 255, 255))
-            canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
-            final = canvas.resize(
-                (sku_availability.MIN_SKU_IMAGE_SIZE, sku_availability.MIN_SKU_IMAGE_SIZE),
-                Image.LANCZOS,
-            )
-            buffer = io.BytesIO()
+            if shared > 0 and short_side > shared:
+                # 先补白到原图方图，再整体缩到统一基准，保证白底比例一致。
+                canvas = Image.new("RGB", (side, side), (255, 255, 255))
+                canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
+                rgb = canvas.resize((shared, shared), Image.LANCZOS)
+                side = shared
+            else:
+                canvas = Image.new("RGB", (side, side), (255, 255, 255))
+                canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
+                rgb = canvas
+            final = rgb.resize((target, target), Image.LANCZOS)
+            buffer = BytesIO()
             final.save(buffer, format="JPEG", quality=92)
             return buffer.getvalue()
     except Exception:  # noqa: BLE001 - 任何解码/编码失败都回退原图，不影响导出
@@ -3051,26 +3108,33 @@ class PreviewImageService:
         workspace_id: str,
         main_image: str = "",
     ) -> None:
-        """宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800。
+        """导出前把规格原图重构成店小秘可用的 800×800 方图。
 
-        店小秘要求变种预览图 1:1 且 ≥ 800px，否则整单发布失败。宽松模式不因尺寸问题判死，
-        而是在导出前把这些规格原图重编码成 800×800（白底补方 + LANCZOS），发布到 COS 后
-        覆写对应变种的 ``variant_image_urls``；发布失败时保留原图（绝不因规范化失败丢图）。
+        店小秘要求变种预览图 1:1 且 ≥ 800px，否则整单发布失败。这里在导出前对两类规格
+        原图做重构，发布到 COS 后覆写对应变种的 ``variant_image_urls``：
 
-        成本闸门：规范化是整个导出链路里唯一按 SKU 数量线性增长的上传成本，因此每个链接
+        1. iOS 不合尺寸（非 1:1 或最小边 < 800）：白底补方 + LANCZOS 放大；
+        2. 检出中文但文字位置已知（``sku_text_boxes``）：先在不含中文的区域裁出最大正方形，
+           再同样补方放大 —— 把「检出中文 = 整条回退商品主图」救济成「保留规格原图」。
+
+        同一链接统一比例：裁剪边长只取原图短边的整分位，且整条链接取其中一个缩放系数的
+        最小值（``_SKU_CROP_SCALE_REFERENCE``），避免一条链接里有的变种看着大、有的小。
+
+        成本闸门：重构是整个导出链路里唯一按 SKU 数量线性增长的上传成本，因此每个链接
         最多处理前 ``_SKU_NORMALIZE_LIMIT_PER_DRAFT`` 个变种；超出上限（或上限为 0）的变种
         不再下载/重编码/上传，直接覆写成商品主图地址，保证店小秘仍能整单导入。
 
         跳过条件（任一）：
-        - 严格模式（``strict_sku_source``）：不合格原图已在预检判不可用并回退主图，无需规范化；
-        - 结论未判定 / 不可用（``usable_source`` 为假）：导出会整条回退主图，无原图可规范化；
+        - 严格模式（``strict_sku_source``）：不合格原图已在预检判不可用并回退主图；
+        - 结论未判定 / 不可用（``usable_source`` 为假）：导出会整条回退主图；
+        - 「全部使用主图」（``variant_image_mode=main``）：用户主动放弃规格原图；
         - 无命中键 / 无发布器。
         人工逐个 SKU 换过图的变种优先，不被覆盖。
         """
         draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
         if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
             return
-        # 「全部使用主图」会把变种预览图强制成商品主图；此时若再写入规范化原图的
+        # 「全部使用主图」会把变种预览图强制成商品主图；此时若再写入规格原图的
         # variant_image_urls 覆盖，反而会把用户主动放弃的原图「复活」，必须跳过。
         if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
             return
@@ -3081,26 +3145,56 @@ class PreviewImageService:
             for key in (sku_state.get("needs_normalize_variant_keys") or [])
             if str(key or "").strip()
         }
-        if not needs or self.publisher is None:
+        text_boxes = {
+            str(key).strip(): _parse_sku_text_boxes(value)
+            for key, value in (sku_state.get("sku_text_boxes") or {}).items()
+            if str(key or "").strip()
+        }
+        targets = needs | set(text_boxes)
+        if not targets or self.publisher is None:
             return
         limit = _SKU_NORMALIZE_LIMIT_PER_DRAFT
         # 超出上限的变种回退主图；主图地址不可用时宁可保留原图，也不写脏值。
         fallback_main = main_image.strip() if self._safe_public_value(main_image) else ""
         resolved = dict(overrides.get("variant_image_urls") or {})
-        changed = False
-        attempted = 0
-        capped: list[str] = []
+        draft_id = draft.get("id") if isinstance(draft, Mapping) else ""
+        # 先只下载与算尺寸，拿到整条链接的缩放参考后再统一出图。
+        pending: list[tuple[str, bytes, float, float]] = []
         for record in records:
             if not isinstance(record, Mapping):
                 continue
             key = variant_export_key(record)
-            if not key or key not in needs:
+            if not key or key not in targets:
                 continue
-            if str(resolved.get(key) or "").strip():
-                continue  # 人工换图优先
             source = str(record.get("image_url") or "").strip()
             if not source or not is_safe_external_url(source):
                 continue
+            if str(resolved.get(key) or "").strip():
+                continue  # 人工换图优先
+            try:
+                fetched = self.public_image_fetcher(source)
+                content = bytes(fetched.content)
+            except Exception:  # noqa: BLE001 - 单张规格图取图失败不影响其余变种
+                logger.warning("sku image refetch failed key=%s", key, exc_info=True)
+                continue
+            pending.append((key, content, 0.0, 0.0))
+
+        # 同一链接统一尺度：取各变种「裁剪后短边」的最小值作为整条链接的统一基准，所有
+        # 变种先等比缩到该尺寸再补白成方图，最后统一放大到 800×800。这样一条链接里各变种
+        # 的商品落在同一像素画布上，占比一致（900 方图会按基准缩小，600 竖图裁出 600 后
+        # 不缩），不会出现有的变种商品看着大、有的小。
+        sides = [
+            self._square_side(content, text_boxes.get(key))
+            for key, content, _w, _h in pending
+        ]
+        sides = [side for side in sides if side > 0]
+        reference = min(sides) if sides else 0
+
+        changed = False
+        attempted = 0
+        capped: list[str] = []
+        cropped: list[str] = []
+        for key, content, _w, _h in pending:
             if attempted >= limit:
                 if fallback_main:
                     resolved[key] = fallback_main
@@ -3109,25 +3203,61 @@ class PreviewImageService:
                 continue
             attempted += 1
             try:
-                fetched = self.public_image_fetcher(source)
-                normalized = _normalize_sku_image_800(bytes(fetched.content))
+                boxes = text_boxes.get(key)
+                normalized = _normalize_sku_image_800(
+                    content,
+                    text_boxes=boxes,
+                    reference_short_side=reference,
+                )
                 if not normalized:
                     continue
                 url = self._publish_bytes_best_effort(normalized, "image/jpeg", workspace_id)
                 if url and self._trusted(url):
                     resolved[key] = url
                     changed = True
-            except Exception:  # noqa: BLE001 - 单张规格图规范化失败不影响其余变种
+                    if boxes:
+                        cropped.append(key)
+            except Exception:  # noqa: BLE001 - 单张规格图重构失败不影响其余变种
                 logger.warning("sku image normalize skipped key=%s", key, exc_info=True)
         if capped:
             logger.info(
                 "sku image normalize capped draft=%s limit=%s keys=%s",
-                draft.get("id") if isinstance(draft, Mapping) else "",
-                limit,
-                capped,
+                draft_id, limit, capped,
             )
+        if cropped:
+            logger.info("sku image text-cropped draft=%s keys=%s", draft_id, cropped)
         if changed:
             overrides["variant_image_urls"] = resolved
+
+    @staticmethod
+    def _image_size(content: bytes) -> tuple[int, int] | None:
+        if Image is None:
+            return None
+        try:
+            with Image.open(BytesIO(content)) as image:
+                width, height = int(image.size[0]), int(image.size[1])
+        except Exception:  # noqa: BLE001 - 解不开的图由后续规范化整体跳过
+            return None
+        return (width, height) if width > 0 and height > 0 else None
+
+    @classmethod
+    def _square_side(
+        cls, content: bytes, boxes: Sequence[tuple[int, int, int, int]] | None,
+    ) -> int:
+        """该图最终可用于出图的短边：需要裁字时取裁剪正方形边长，否则取原图短边。
+
+        「需要裁字」与 ``_normalize_sku_image_800`` 内部判定保持一致：裁不下来（会切掉
+        太多主体）时按整图处理，因此这里同样返回原图短边。
+        """
+        size = cls._image_size(content)
+        if not size:
+            return 0
+        width, height = size
+        if boxes:
+            square = find_text_free_square(width, height, boxes)
+            if square is not None:
+                return int(square[2] - square[0])
+        return int(min(width, height))
 
     def _source_main_fallback(
         self,

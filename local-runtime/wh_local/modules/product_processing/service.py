@@ -14217,14 +14217,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     plan["chinese"].extend(str(item) for item in outcome.get("chinese") or [])
                     if variant_key:
                         plan["_chinese_keys"].add(variant_key)
+                    # 留下中文框公式 `x0,y0,x1,y1`：导出侧据此在不含中文的区域里裁出
+                    # 最大正方形，把「检出中文 = 整条回退主图」救济成「保留规格原图」。
+                    boxes = outcome.get("chinese_boxes") or []
+                    if variant_key and boxes:
+                        plan["_text_boxes"][variant_key] = "|".join(
+                            ",".join(str(int(value)) for value in box) for box in boxes
+                        )
 
         for plan in plans:
             sku_keys = plan.pop("_sku_keys", set())
             chinese_keys = plan.pop("_chinese_keys", set())
+            text_boxes = plan.pop("_text_boxes", {})
             # 该链接所有有规格图的 SKU 都检出中文：不做 SKU 级剔除（否则整条商品在导出
             # 表格里消失），改为回退商品主图。前端据此决定是否提交剔除键。
             plan["all_sku_chinese"] = bool(sku_keys) and sku_keys <= chinese_keys
             plan["chinese_variant_keys"] = sorted(chinese_keys)
+            # 中文框只有「知道文字压在哪」的变种才有；导出侧据此尝试避让裁剪。
+            plan["sku_text_boxes"] = text_boxes
+            plan["text_box_variant_keys"] = sorted(text_boxes)
             if plan["status"] != "pending":
                 continue
             if plan.get("text_check_skipped"):
@@ -14421,8 +14432,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "not_square_variant_keys": [],
             # 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。
             "needs_normalize_variant_keys": [],
+            # 中文文字框：键=变种导出键，值="x0,y0,x1,y1|x0,y0,x1,y1"（原图像素）。
+            # 导出侧据此在不含中文的区域裁出最大正方形，避免整条回退商品主图。
+            "sku_text_boxes": {},
+            "text_box_variant_keys": [],
             "_sku_keys": set(),
             "_chinese_keys": set(),
+            "_text_boxes": {},
             "fingerprint": "",
             "scope_relaxed": False,
         }

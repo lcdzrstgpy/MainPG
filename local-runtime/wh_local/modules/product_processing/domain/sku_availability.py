@@ -149,15 +149,21 @@ def resolve_draft_usable(
     ``fingerprint_error=True`` 表示当前图集读不出来（媒体不可用），保守按未判定处理。
     """
     judged, clean, reason = _resolve(stored, current_fingerprint=current_fingerprint, fingerprint_error=fingerprint_error)
+    text_box_keys = text_box_variant_keys(stored) if judged else []
     return {
         "judged": judged,
         "clean": clean,
-        "usable_source": clean,
+        # 「检出中文」但文字位置已知时，导出侧会先尝试避让裁剪：裁得下来就照常使用规格
+        # 原图（比整条回退商品主图好得多），裁不下来仍回退主图，因此这里按可用放行。
+        "usable_source": clean or bool(text_box_keys),
         "reason": reason,
         # 结论有效时一并给出「检出中文的 SKU」，供导出侧兜底剔除。
         "chinese_variant_keys": chinese_variant_keys(stored) if judged else [],
         # 结论有效时给出「规格原图不是 1:1」的 SKU，供预检页给出可照做的提示。
         "not_square_variant_keys": not_square_variant_keys(stored) if judged else [],
+        # 结论有效时给出「中文位置已知、导出可尝试避让裁剪」的 SKU：裁剪能把「检出中文 =
+        # 整条回退主图」救济成「保留规格原图」，是这里唯一可能让结果变好的余量。
+        "text_box_variant_keys": text_box_keys,
         # 结论有效时给出「导出前需物理规范化到 800×800」的 SKU 变种导出键：非 1:1 或最小边
         # < 800 的规格原图，导出侧据此放大/补方，保证店小秘能发布。
         "needs_normalize_variant_keys": needs_normalize_variant_keys(stored) if judged else [],
@@ -214,6 +220,21 @@ def needs_normalize_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
     if not stored:
         return []
     raw = stored.get("needs_normalize_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def text_box_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「带中文文字框、导出时可尝试避让裁剪」的变种导出键（去重排序）。
+
+    与 ``chinese_variant_keys`` 的区别：那个是「检出中文 → 剔除整个变种」，这里只是
+    「文字位置已知 → 裁掉文字保留原图」。``all_sku_chinese`` 时原逻辑不剔除变种而是
+    整条回退主图，但裁剪仍可能救回其中几张图，因此不在此处排除。
+    """
+    if not stored:
+        return []
+    raw = stored.get("text_box_variant_keys") or []
     if not isinstance(raw, (list, tuple)):
         return []
     return sorted({str(value).strip() for value in raw if str(value or "").strip()})
