@@ -185,6 +185,8 @@ def resolve_draft_usable(
         "text_box_variant_keys": text_box_keys,
         # 各变种的中文框原文：导出侧据此真正执行避让裁剪（没有它就只能整条回退主图）。
         "sku_text_boxes": text_boxes_map(stored) if judged else {},
+        # 文字框已知但裁不出可用正方形的变种：导出与预检都改用商品主图。
+        "uncropable_variant_keys": uncropable_variant_keys(stored) if judged else [],
         # 结论有效时给出「导出前需物理规范化到 800×800」的 SKU 变种导出键：非 1:1 或最小边
         # < 800 的规格原图，导出侧据此放大/补方，保证店小秘能发布。
         "needs_normalize_variant_keys": needs_normalize_variant_keys(stored) if judged else [],
@@ -261,6 +263,36 @@ def text_box_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
     return sorted({str(value).strip() for value in raw if str(value or "").strip()})
 
 
+def uncropable_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「中文框已知但裁不出可用正方形」的变种导出键（去重排序）。
+
+    这类规格图多是尺寸/卖点信息图，中文几乎铺满，硬裁会把主体切掉；导出与预检统一
+    改用商品主图，界面上也不会再标「已裁字」。
+    """
+    if not stored:
+        return []
+    raw = stored.get("uncropable_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def parse_boxes(raw: Any) -> list[tuple[int, int, int, int]]:
+    """把 ``x0,y0,x1,y1|x0,y0,x1,y1`` 解析成框列表（非法片段直接丢弃）。"""
+    boxes: list[tuple[int, int, int, int]] = []
+    for chunk in str(raw or "").split("|"):
+        parts = [part.strip() for part in chunk.split(",") if part.strip()]
+        if len(parts) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (int(float(part)) for part in parts)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
 def text_boxes_for(
     stored: Mapping[str, Any] | None, variant_key: str,
 ) -> list[tuple[int, int, int, int]] | None:
@@ -274,18 +306,7 @@ def text_boxes_for(
     boxes_map = stored.get("sku_text_boxes")
     if not isinstance(boxes_map, Mapping) or variant_key not in boxes_map:
         return None
-    boxes: list[tuple[int, int, int, int]] = []
-    for chunk in str(boxes_map.get(variant_key) or "").split("|"):
-        parts = [part.strip() for part in chunk.split(",") if part.strip()]
-        if len(parts) != 4:
-            continue
-        try:
-            x0, y0, x1, y1 = (int(float(part)) for part in parts)
-        except (TypeError, ValueError):
-            continue
-        if x1 > x0 and y1 > y0:
-            boxes.append((x0, y0, x1, y1))
-    return boxes
+    return parse_boxes(boxes_map.get(variant_key))
 
 
 def merge_excluded_variant_keys(

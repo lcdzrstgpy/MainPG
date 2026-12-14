@@ -434,6 +434,8 @@ export type StoredSkuAvailability = {
   chinese_variant_keys?: string[];
   /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
   text_box_variant_keys?: string[];
+  /** 文字框已知但裁不出可用正方形（中文铺满）的变种导出键：导出与预检都改用商品主图。 */
+  uncropable_variant_keys?: string[];
   not_square_variant_keys?: string[];
   needs_normalize_variant_keys?: string[];
   all_sku_chinese?: boolean;
@@ -582,6 +584,8 @@ export type PreviewItem = {
     needs_normalize_variant_keys?: string[];
     /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
     text_box_variant_keys?: string[];
+    /** 文字框已知但裁不出可用正方形（中文铺满）的变种导出键：导出与预检都改用商品主图。 */
+    uncropable_variant_keys?: string[];
     /** 判定所依据的素材指纹：变化后结论失效，同时用于预览图 URL 的缓存刷新。 */
     fingerprint?: string;
   } | null;

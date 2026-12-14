@@ -1192,6 +1192,21 @@ def _image_with_bottom_band(background: str = "white") -> bytes:
     return buffer.getvalue()
 
 
+def test_uncropable_variant_keys_flags_text_covered_images() -> None:
+    """中文铺满、裁不出可用正方形时标记 uncropable，导出与预检据此改用商品主图。"""
+    preview_images = PreviewImageService.__new__(PreviewImageService)
+    stored = {
+        "sku_text_boxes": {"SKU-0": "0,0,800,790", "SKU-1": "0,0,800,60"},
+    }
+    views = [
+        {"sku_id": "SKU-0", "width": 800, "height": 800},
+        {"sku_id": "SKU-1", "width": 800, "height": 800},
+    ]
+    raw = {"source_variant_records": [{"sku_id": "SKU-0"}, {"sku_id": "SKU-1"}]}
+
+    assert preview_images._uncropable_variant_keys(stored, views, raw) == ["SKU-0"]
+
+
 def test_infer_failed_draft_id_only_matches_snapshot(tmp_path: Path) -> None:
     """兜底异常的归属推断：能对上快照草稿才归因，否则保持整批失败。"""
     service, _task, draft_id = _finished_service(tmp_path)

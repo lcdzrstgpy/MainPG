@@ -129,6 +129,7 @@ from .domain.reference_layouts import (
 )
 from .domain.preview_images import task_item_result_version
 from .domain import sku_availability as sku_availability_domain
+from .domain.sku_image_crop import find_text_free_square
 from .domain.mahjong_panel import (
     MAHJONG_BLANK_FACE_RULE,
     MahjongPatternLibrary,
@@ -14182,6 +14183,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     continue
             plan["status"] = "pending"
             plan["_sku_keys"] = {key for _asset_id, key in sku_targets if key}
+            # 记录每个变种的图幅尺寸：检测结论要给「中文框能否裁开」下判断，靠的就是它。
+            plan["_view_sizes"] = {
+                str(self._sku_view_variant_key(view, raw) or ""): (
+                    int(view.get("width") or 0), int(view.get("height") or 0),
+                )
+                for view in ready_views
+                if str(self._sku_view_variant_key(view, raw) or "")
+            }
             if skip_text_check:
                 # 只判尺寸、跳过中文 OCR：不再进 OCR 队列，收尾处按「尺寸口径可用」定论。
                 plan["text_check_skipped"] = True
@@ -14230,6 +14239,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             sku_keys = plan.pop("_sku_keys", set())
             chinese_keys = plan.pop("_chinese_keys", set())
             text_boxes = plan.pop("_text_boxes", {})
+            view_sizes = plan.pop("_view_sizes", {})
             # 该链接所有有规格图的 SKU 都检出中文：不做 SKU 级剔除（否则整条商品在导出
             # 表格里消失），改为回退商品主图。前端据此决定是否提交剔除键。
             plan["all_sku_chinese"] = bool(sku_keys) and sku_keys <= chinese_keys
@@ -14237,6 +14247,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 中文框只有「知道文字压在哪」的变种才有；导出侧据此尝试避让裁剪。
             plan["sku_text_boxes"] = text_boxes
             plan["text_box_variant_keys"] = sorted(text_boxes)
+            # 框已知但裁不出可用正方形（中文铺满、硬裁会切掉主体）的变种：导出与预检
+            # 都按「用商品主图」处理，界面上也据此提示，避免显示了原图却以为裁过。
+            uncropable: list[str] = []
+            for key, raw_boxes in text_boxes.items():
+                width, height = view_sizes.get(key, (0, 0))
+                if width <= 0 or height <= 0:
+                    continue
+                boxes = sku_availability_domain.parse_boxes(raw_boxes)
+                if boxes and find_text_free_square(width, height, boxes) is None:
+                    uncropable.append(key)
+            plan["uncropable_variant_keys"] = sorted(uncropable)
             if plan["status"] != "pending":
                 continue
             if plan.get("text_check_skipped"):
@@ -14488,9 +14509,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 导出侧据此在不含中文的区域裁出最大正方形，避免整条回退商品主图。
             "sku_text_boxes": {},
             "text_box_variant_keys": [],
+            # 文字框存在但「裁不出可用正方形」的变种：这类规格图（多为尺寸/卖点信息图）
+            # 中文铺满，硬裁会切掉主体，导出与预览都改用商品主图。
+            "uncropable_variant_keys": [],
             "_sku_keys": set(),
             "_chinese_keys": set(),
             "_text_boxes": {},
+            "_view_sizes": {},
             "fingerprint": "",
             "scope_relaxed": False,
         }

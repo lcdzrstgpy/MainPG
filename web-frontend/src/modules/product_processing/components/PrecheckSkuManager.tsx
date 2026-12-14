@@ -286,7 +286,10 @@ export function PrecheckSkuManager({
   /** 该变种是否检出中文、导出时会走避让裁剪：是则缩略图改显「导出后的图」。 */
   const cropsForExport = (key: string, availability: StoredSkuAvailability | null): boolean =>
     Boolean(availability?.usable_source)
-    && (availability?.text_box_variant_keys || []).includes(key);
+    && (availability?.text_box_variant_keys || []).includes(key)
+    // 中文铺满、裁不出可用正方形（尺寸/卖点信息图）的变种不裁：硬裁会切掉主体，
+    // 导出侧对这些变种直接用商品主图。
+    && !(availability?.uncropable_variant_keys || []).includes(key);
 
   /**
    * 导出侧对每条链接的裁剪张数上限（与后端 `_SKU_NORMALIZE_LIMIT_PER_DRAFT` 一致）：
@@ -784,6 +787,11 @@ export function PrecheckSkuManager({
                     {(() => { const croppedKeys = croppedKeysOfRow(row.variants, row.availability); return row.variants.map((entry) => {
                       const id = `${row.draftId}::${entry.key}`;
                       const checked = selected.has(id);
+                      /** 中文铺满、裁不出可用正方形：导出侧对这类变种直接改用商品主图。 */
+                      const uncropable = mode !== 'main'
+                        && !entry.overrideUrl
+                        && Boolean(row.availability?.usable_source)
+                        && (row.availability?.uncropable_variant_keys || []).includes(entry.key);
                       /** 该 SKU 当前策略下实际会导出的图（与后端取值口径一致）。 */
                       const resolved = resolveExportImage(mode, entry, row.mainImageUrl, row.availability);
                       /**
@@ -794,12 +802,16 @@ export function PrecheckSkuManager({
                       const willCrop = mode !== 'main'
                         && !entry.overrideUrl
                         && croppedKeys.has(entry.key);
+                      /** 裁不了时导出改用商品主图，预览照实显示主图而不是带中文的原图。 */
+                      const croppedBlocked = uncropable && Boolean(row.mainImageUrl);
                       const effective = willCrop
                         ? {
                           ...resolved,
                           display: variantExportPreviewUrl(row.draftId, entry.key, row.availability?.fingerprint),
                         }
-                        : { ...resolved, display: resolved.url };
+                        : croppedBlocked
+                          ? { ...resolved, kind: 'main' as const, url: row.mainImageUrl, display: row.mainImageUrl }
+                          : { ...resolved, display: resolved.url };
                       /** 该 SKU 的规格原图不是 1:1，是本次判定不可用的原因（仅 auto 策略下相关）。 */
                       const notSquare = mode === 'auto'
                         && row.availability?.reason === 'not_square_image'
@@ -856,7 +868,7 @@ export function PrecheckSkuManager({
                           <span className="precheck-sku-label" title={entry.label}>{entry.label || '—'}</span>
                           <div className="precheck-sku-badges">
                             {effective.kind === 'manual' && <span className="precheck-sku-badge tone-replaced">已换图</span>}
-                            {effective.kind === 'main' && (
+                            {effective.kind === 'main' && !uncropable && (
                               <span className="precheck-sku-badge tone-main" title="当前策略下该 SKU 导出时使用商品主图">
                                 导出用主图
                               </span>
@@ -864,6 +876,11 @@ export function PrecheckSkuManager({
                             {willCrop && (
                               <span className="precheck-sku-badge tone-cropped" title="该 SKU 原图检出中文，导出时会自动裁掉文字区并转成 1:1 方图，此处显示的就是导出成品">
                                 导出已裁字
+                              </span>
+                            )}
+                            {uncropable && (
+                              <span className="precheck-sku-badge tone-text" title="该 SKU 原图是尺寸/卖点信息图，中文铺满全图，硬裁会切掉商品主体，导出改用商品主图">
+                                中文铺满·用主图
                               </span>
                             )}
                             {entry.excluded && <span className="precheck-sku-badge tone-excluded">已删除</span>}

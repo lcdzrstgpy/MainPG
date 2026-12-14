@@ -3020,7 +3020,50 @@ class PreviewImageService:
             )
         except Exception:  # noqa: BLE001 - 当前图集读不出来时保守按未判定
             return {"judged": False, "clean": False, "usable_source": False, "reason": "media_unavailable"}
-        return sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        result = sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        # 老结论里没有 uncropable_variant_keys：用当前图幅尺寸现算，避免要求用户重跑
+        # 一次可用性判断才能看到正确预览。
+        if result.get("judged"):
+            result["uncropable_variant_keys"] = self._uncropable_variant_keys(
+                stored, views, draft.get("raw_payload") or {},
+            )
+        return result
+
+    @staticmethod
+    def _uncropable_variant_keys(
+        stored: Mapping[str, Any],
+        views: Sequence[Mapping[str, Any]],
+        raw_payload: Mapping[str, Any],
+    ) -> list[str]:
+        """文字框已知但裁不出可用正方形（中文铺满）的变种导出键。"""
+        key_by_sku: dict[str, str] = {}
+        records = raw_payload.get("source_variant_records")
+        if isinstance(records, list):
+            for record in records:
+                if not isinstance(record, Mapping):
+                    continue
+                sku = str(record.get("sku_id") or record.get("source_sku_id") or "").strip()
+                key = variant_export_key(record)
+                if sku and key:
+                    key_by_sku[sku] = key
+        sizes: dict[str, tuple[int, int]] = {}
+        for view in views:
+            key = key_by_sku.get(str(view.get("sku_id") or "").strip())
+            if not key:
+                continue
+            try:
+                sizes[key] = (int(view.get("width") or 0), int(view.get("height") or 0))
+            except (TypeError, ValueError):
+                continue
+        keys: list[str] = []
+        for key, raw_boxes in (sku_availability.text_boxes_map(stored) or {}).items():
+            width, height = sizes.get(key, (0, 0))
+            if width <= 0 or height <= 0:
+                continue
+            boxes = sku_availability.parse_boxes(raw_boxes)
+            if boxes and find_text_free_square(width, height, boxes) is None:
+                keys.append(key)
+        return sorted(keys)
 
     def _row_sku_availability(
         self,
@@ -3061,7 +3104,12 @@ class PreviewImageService:
             return sku_availability.resolve_draft_usable(
                 stored, current_fingerprint=None, fingerprint_error=True,
             )
-        return sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        result = sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        if result.get("judged"):
+            result["uncropable_variant_keys"] = self._uncropable_variant_keys(
+                stored, views, draft.get("raw_payload") or {},
+            )
+        return result
 
     def _publish_bytes_best_effort(
         self, content: bytes, content_type: str, workspace_id: str
