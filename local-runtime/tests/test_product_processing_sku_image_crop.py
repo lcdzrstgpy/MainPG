@@ -153,6 +153,33 @@ def test_parse_sku_text_boxes_roundtrip() -> None:
     assert _parse_sku_text_boxes("5,5,5,5") == []
 
 
+def test_find_text_free_square_square_image_with_bottom_band() -> None:
+    """真实场景：1000×1000 方图、中文带贴底占约 20%，必须裁出接近满幅的正方形。
+
+    回归保护：整分位档位（1000/900/500/333）在这个尺寸上一个都用不上——1000 会压到
+    文字带、900 又超过可用高度（约 800），此前会直接返回 None 从而完全放弃裁剪。
+    """
+    boxes = [(46, 810, 259, 896), (29, 908, 716, 970)]
+
+    square = find_text_free_square(1000, 1000, boxes)
+
+    assert square is not None
+    x0, y0, x1, y1 = square
+    side = x1 - x0
+    assert side == y1 - y0
+    # 可用高度受文字带上边界（约 782）限制，但不应比它小太多。
+    assert 700 <= side <= 800
+    assert y1 <= 810
+
+
+def test_find_text_free_square_keeps_minimum_ratio_guard() -> None:
+    """补出来的边长同样受 min_keep_ratio 保护：中文占掉过多画面时仍然放弃。"""
+    # 上下一共压掉一半高度，剩余可用边长低于短边 55%。
+    boxes = [(0, 0, 900, 300), (0, 700, 900, 1000)]
+
+    assert find_text_free_square(900, 1000, boxes) is None
+
+
 def test_crop_scale_reference_is_ratio() -> None:
     assert crop_scale_reference(750, 500) == pytest.approx(2 / 3)
     assert crop_scale_reference(0, 500) == 0.0

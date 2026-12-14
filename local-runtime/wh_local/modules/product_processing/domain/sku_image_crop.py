@@ -87,12 +87,16 @@ def find_text_free_square(
     short_side = min(width, height)
     minimum = max(1, int(short_side * max(0.0, min(1.0, float(min_keep_ratio)))))
 
-    # 边长按短边等分：优先取整分位（视觉比例统一），最后再降 10% 找一次更大区域。
-    sizes: list[int] = []
+    # 候选边长：整分位与 0.9 档只作为「优先尝试」的顺序，真正能不能用取决于是否
+    # 存在不相交落位。整分位粒度太粗（1000 方图只有 1000/500/333/900），而中文带常
+    # 贴着底部占 20%，可用高度约 800 —— 既小于 900 又被 1000 挡住，只能放弃裁剪。
+    # 因此在档位都失败后，二分出「仍能满足最小保留比例」的最大可用边长，把这块
+    # 空间用起来（同链接统一缩放在调用方按参考短边完成，与边长取值无关）。
+    ladder: list[int] = []
     for divisor in sorted({int(value) for value in ladder_divisors if int(value) > 0}):
-        sizes.append(short_side // divisor)
-    sizes.append(int(short_side * 0.9))
-    for size in dict.fromkeys(value for value in sizes if value > 0):
+        ladder.append(short_side // divisor)
+    ladder.append(int(short_side * 0.9))
+    for size in dict.fromkeys(value for value in ladder if value > 0):
         if size < minimum:
             continue
         windows = _free_windows(width, height, size, inflated)
@@ -102,7 +106,35 @@ def find_text_free_square(
         windows.sort(key=lambda item: (item[1], item[0]))
         start_x, start_y = windows[0]
         return (start_x, start_y, start_x + size, start_y + size)
-    return None
+
+    best = _largest_free_size(width, height, inflated, minimum)
+    if best <= 0:
+        return None
+    windows = _free_windows(width, height, best, inflated)
+    if not windows:
+        return None
+    windows.sort(key=lambda item: (item[1], item[0]))
+    start_x, start_y = windows[0]
+    return (start_x, start_y, start_x + best, start_y + best)
+
+
+def _largest_free_size(
+    width: int, height: int, inflated: Sequence[Box], minimum: int
+) -> int:
+    """二分出「至少存在一个无文字落位」的最大边长，低于 ``minimum`` 时返回 0。
+
+    可行性随边长单调不增（大正方形落位集合包含于小正方形），因此可以二分。
+    """
+    low, high = int(minimum), int(min(width, height))
+    best = 0
+    while low <= high:
+        mid = (low + high) // 2
+        if _free_windows(width, height, mid, inflated):
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 def _free_windows(width: int, height: int, size: int, inflated: Sequence[Box]) -> list[tuple[int, int]]:
