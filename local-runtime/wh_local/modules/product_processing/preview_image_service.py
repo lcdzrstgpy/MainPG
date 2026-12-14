@@ -2895,8 +2895,17 @@ class PreviewImageService:
         # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
         # 也照样过滤。
         sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
+        # 文字位置已知的变种不剔除：导出前会避让裁字并保留规格原图。只有「检出中文但
+        # 不知道文字在哪」（无从裁剪）的变种才走整行剔除。
+        cropable_keys = {
+            str(key).strip() for key in (sku_state.get("text_box_variant_keys") or [])
+        }
         sku_availability.merge_excluded_variant_keys(
-            overrides, sku_state.get("chinese_variant_keys") or [],
+            overrides,
+            [
+                key for key in (sku_state.get("chinese_variant_keys") or [])
+                if str(key).strip() not in cropable_keys
+            ],
         )
         # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
         # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
@@ -3193,6 +3202,7 @@ class PreviewImageService:
         changed = False
         attempted = 0
         capped: list[str] = []
+        uncropable: list[str] = []
         cropped: list[str] = []
         for key, content, _w, _h in pending:
             if attempted >= limit:
@@ -3201,9 +3211,18 @@ class PreviewImageService:
                     changed = True
                     capped.append(key)
                 continue
+            boxes = text_boxes.get(key)
+            # 文字框已知但裁不开（会切掉太多主体）：改回商品主图，绝不把带中文的原图送进
+            # 店小秘。这一步不下载后重编码、不上传图床，因此不占「每链接 N 张」的额度。
+            if boxes and fallback_main:
+                size = self._image_size(content)
+                if not size or find_text_free_square(size[0], size[1], boxes) is None:
+                    resolved[key] = fallback_main
+                    changed = True
+                    uncropable.append(key)
+                    continue
             attempted += 1
             try:
-                boxes = text_boxes.get(key)
                 normalized = _normalize_sku_image_800(
                     content,
                     text_boxes=boxes,
@@ -3226,6 +3245,8 @@ class PreviewImageService:
             )
         if cropped:
             logger.info("sku image text-cropped draft=%s keys=%s", draft_id, cropped)
+        if uncropable:
+            logger.info("sku image text-uncropable draft=%s keys=%s", draft_id, uncropable)
         if changed:
             overrides["variant_image_urls"] = resolved
 

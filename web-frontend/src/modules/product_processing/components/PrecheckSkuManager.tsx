@@ -72,6 +72,9 @@ type Scope = 'all' | 'missing' | 'replaced' | 'excluded' | 'text';
 /** 单条来源链接（即一个商品）最多允许修改的 SKU 图片数。 */
 const MAX_EDITED_VARIANT_IMAGES_PER_LINK = 6;
 
+/** 单条来源链接最多裁剪张数，与后端 `_SKU_NORMALIZE_LIMIT_PER_DRAFT` 保持一致。 */
+const MAX_CROPPED_VARIANTS_PER_LINK = 5;
+
 /** 关键词分隔符：中英文逗号、分号、顿号、空白（含换行）。 */
 const KEYWORD_SEPARATOR = /[,，;；、\s]+/;
 
@@ -284,6 +287,20 @@ export function PrecheckSkuManager({
   const cropsForExport = (key: string, availability: StoredSkuAvailability | null): boolean =>
     Boolean(availability?.usable_source)
     && (availability?.text_box_variant_keys || []).includes(key);
+
+  /**
+   * 导出侧对每条链接的裁剪张数上限（与后端 `_SKU_NORMALIZE_LIMIT_PER_DRAFT` 一致）：
+   * 上限内的变种裁剪后保留，超出的回退商品主图。预览必须照实反映，否则界面显示
+   * 裁剪图、导出却给主图，用户又得白导一次。人工换图的变种不占额度。
+   */
+  const croppedKeysOfRow = (variants: Array<{ key: string; overrideValue: string }>,
+    availability: StoredSkuAvailability | null): Set<string> =>
+    new Set(
+      variants
+        .filter((entry) => cropsForExport(entry.key, availability) && !entry.overrideValue)
+        .slice(0, MAX_CROPPED_VARIANTS_PER_LINK)
+        .map((entry) => entry.key),
+    );
 
   /** 勾选项中是否已有换图 / 已删除：决定勾选栏只显示当前有意义的动作按钮。 */
   const selectedSet = new Set(selected);
@@ -764,7 +781,7 @@ export function PrecheckSkuManager({
                     </p>
                   )}
                   <div className="precheck-sku-grid">
-                    {row.variants.map((entry) => {
+                    {(() => { const croppedKeys = croppedKeysOfRow(row.variants, row.availability); return row.variants.map((entry) => {
                       const id = `${row.draftId}::${entry.key}`;
                       const checked = selected.has(id);
                       /** 该 SKU 当前策略下实际会导出的图（与后端取值口径一致）。 */
@@ -772,10 +789,11 @@ export function PrecheckSkuManager({
                       /**
                        * 检出中文的变种导出时会走「避让裁剪」，这里直接显示裁剪后的成品，
                        * 不必先导出表格才知道效果（此前只能看规格原图，效果差要白导一次）。
+                       * 超出本链接裁剪上限的变种导出回退商品主图，预览同样显示主图。
                        */
                       const willCrop = mode !== 'main'
                         && !entry.overrideUrl
-                        && cropsForExport(entry.key, row.availability);
+                        && croppedKeys.has(entry.key);
                       const effective = willCrop
                         ? {
                           ...resolved,
@@ -890,7 +908,7 @@ export function PrecheckSkuManager({
                           </div>
                         </div>
                       );
-                    })}
+                    }); })()}
                   </div>
                 </section>
               );

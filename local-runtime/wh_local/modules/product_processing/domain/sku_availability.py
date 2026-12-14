@@ -138,6 +138,25 @@ def load(raw: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def text_boxes_map(stored: Mapping[str, Any] | None) -> dict[str, str]:
+    """落库结论里各变种的中文框原文 ``x0,y0,x1,y1|...``（原图像素）。
+
+    导出侧的避让裁剪必须拿到这份数据才能真正裁字；此前只在预览链路里直接读了落库
+    原值，导出侧拿到的是 ``resolve_draft_usable`` 的解析结果，其中没有这一项，导致
+    「预览显示已裁字、导出却是带中文的原图」。
+    """
+    if not stored:
+        return {}
+    boxes_map = stored.get("sku_text_boxes")
+    if not isinstance(boxes_map, Mapping):
+        return {}
+    return {
+        str(key).strip(): str(value or "").strip()
+        for key, value in boxes_map.items()
+        if str(key or "").strip() and str(value or "").strip()
+    }
+
+
 def resolve_draft_usable(
     stored: Mapping[str, Any] | None,
     *,
@@ -164,6 +183,8 @@ def resolve_draft_usable(
         # 结论有效时给出「中文位置已知、导出可尝试避让裁剪」的 SKU：裁剪能把「检出中文 =
         # 整条回退主图」救济成「保留规格原图」，是这里唯一可能让结果变好的余量。
         "text_box_variant_keys": text_box_keys,
+        # 各变种的中文框原文：导出侧据此真正执行避让裁剪（没有它就只能整条回退主图）。
+        "sku_text_boxes": text_boxes_map(stored) if judged else {},
         # 结论有效时给出「导出前需物理规范化到 800×800」的 SKU 变种导出键：非 1:1 或最小边
         # < 800 的规格原图，导出侧据此放大/补方，保证店小秘能发布。
         "needs_normalize_variant_keys": needs_normalize_variant_keys(stored) if judged else [],

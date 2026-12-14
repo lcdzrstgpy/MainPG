@@ -1088,6 +1088,110 @@ def test_sku_normalize_is_capped_per_draft_and_falls_back_to_main(tmp_path: Path
     assert resolved["SKU-6"] == "https://bucket.cos.test/preview/main.jpg"
 
 
+def test_sku_normalize_crops_every_variant_that_has_text_boxes(tmp_path: Path) -> None:
+    """上限内的每个变种都要裁字，不能只裁其中一个。
+
+    截图反馈「只裁剪了一个」的根因就在导出侧：``resolve_draft_usable`` 没把中文框
+    带出来，``sku_state['sku_text_boxes']`` 为空，避让裁剪整段被跳过。这里直接喂
+    中文框，断言 6 个变种里前 5 个都出了裁剪图，第 6 个按上限回退主图。
+    """
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    # 底色各不相同：内容相同的图会被 sha256 去重合并成一次上传，掩盖「每个变种都裁」。
+    shades = ["white", "ivory", "lightyellow", "lightcyan", "lavender", "seashell"]
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _image_with_bottom_band(shades[int(str(url).rsplit("-", 1)[-1].split(".")[0])]),
+        "image/jpeg",
+        url,
+    )
+
+    records = [
+        {"sku_id": f"SKU-{index}", "image_url": f"https://src.example.com/sku-{index}.jpg"}
+        for index in range(6)
+    ]
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=records,
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [],
+            # 6 个变种都检出中文且文字位置已知。
+            "sku_text_boxes": {record["sku_id"]: "0,560,600,700" for record in records},
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    resolved = overrides["variant_image_urls"]
+    assert len(published) == 5
+    assert [key for key, url in resolved.items() if "/sku/" in url] == [
+        "SKU-0", "SKU-1", "SKU-2", "SKU-3", "SKU-4",
+    ]
+    assert resolved["SKU-5"] == "https://bucket.cos.test/preview/main.jpg"
+    # 每张裁剪图都是 800×800，且底部中文带被裁掉（画面下方只剩浅色底）。
+    for content in published:
+        with Image.open(BytesIO(content)) as image:
+            assert image.size == (800, 800)
+            bottom = image.convert("RGB").crop((0, 770, 800, 800))
+            assert min(bottom.getextrema()[0]) > 200
+
+
+def test_sku_normalize_falls_back_to_main_when_text_can_not_be_avoided(tmp_path: Path) -> None:
+    """中文铺满、裁不出可用正方形时用商品主图，绝不把带中文的整图补方送去店小秘。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _image_with_bottom_band(), "image/jpeg", url,
+    )
+
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=[{"sku_id": "SKU-0", "image_url": "https://src.example.com/sku-0.jpg"}],
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [],
+            # 文字框几乎覆盖整图：最大无文字正方形太小，裁剪会切掉主体。
+            "sku_text_boxes": {"SKU-0": "0,0,600,690"},
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    assert published == []
+    assert overrides["variant_image_urls"]["SKU-0"] == "https://bucket.cos.test/preview/main.jpg"
+
+
+def _image_with_bottom_band(background: str = "white") -> bytes:
+    """600×700 浅色底图，底部 140px 放一条深色「文字带」，用于验证避让裁剪。"""
+    image = Image.new("RGB", (600, 700), background)
+    image.paste(Image.new("RGB", (600, 140), "black"), (0, 560))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
+
+
 def test_infer_failed_draft_id_only_matches_snapshot(tmp_path: Path) -> None:
     """兜底异常的归属推断：能对上快照草稿才归因，否则保持整批失败。"""
     service, _task, draft_id = _finished_service(tmp_path)

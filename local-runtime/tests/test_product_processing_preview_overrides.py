@@ -590,6 +590,36 @@ def test_resolve_draft_usable_reports_not_square_keys_only_when_valid() -> None:
     assert never["not_square_variant_keys"] == []
 
 
+def test_resolve_draft_usable_carries_text_boxes_for_export_cropping() -> None:
+    """中文框必须随结论透出：导出侧的避让裁剪全靠这一项。
+
+    此前 ``resolve_draft_usable`` 只给了 ``text_box_variant_keys``（键名列表）却没给框坐标，
+    导出侧 ``sku_state['sku_text_boxes']`` 恒为空，避让裁剪整段被跳过——表现就是
+    「预览显示已裁字、导出仍是带中文的原图」。
+
+    另注：``status=unavailable + chinese_detected`` 时 ``_resolve`` 会带出细化原因，
+    这里按真实落库形态断言 ``usable_source`` 为真（文字位置已知即视为可用）。
+    """
+    stored = {
+        "status": sku_availability.STATUS_UNAVAILABLE,
+        "reason": "chinese_detected",
+        "fingerprint": "fp-1",
+        "sku_text_boxes": {"sku-a": "0,900,1500,1500", "sku-b": "0,880,1500,1500"},
+        "text_box_variant_keys": ["sku-a", "sku-b"],
+    }
+    valid = sku_availability.resolve_draft_usable(stored, current_fingerprint="fp-1")
+    assert valid["usable_source"] is True
+    assert valid["sku_text_boxes"] == {
+        "sku-a": "0,900,1500,1500",
+        "sku-b": "0,880,1500,1500",
+    }
+
+    # 指纹失效 / 未判定时不给框，避免拿过期坐标裁错图。
+    stale = sku_availability.resolve_draft_usable(stored, current_fingerprint="fp-2")
+    assert stale["sku_text_boxes"] == {}
+    assert sku_availability.resolve_draft_usable(None, current_fingerprint=None)["sku_text_boxes"] == {}
+
+
 def test_check_draft_sku_availability_flags_not_square_sku(tmp_path: Path) -> None:
     """任一规格原图非 1:1 即判不可用（店小秘「变种预览图」列强制方图），并跳过 OCR。"""
     service = _service(tmp_path)
