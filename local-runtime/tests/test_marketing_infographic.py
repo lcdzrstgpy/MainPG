@@ -752,6 +752,50 @@ def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, coun
         assert rendered == persisted == []
 
 
+def test_verified_details_are_counted_before_early_return() -> None:
+    from wh_local.modules.product_processing.domain.marketing_pipeline import (
+        plan_for,
+        render_blocks,
+    )
+
+    details = _details(3)
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_args, **_kwargs: pytest.fail("complete verified cards must be reused"),
+        hero_override=_photo(), detail_images=details, verified_detail_images=True,
+        detail_render=lambda *_args: pytest.fail("complete verified cards must be reused"),
+    )
+
+    assert blocks["details"] == details
+    assert blocks["generated_detail_count"] == len(details)
+    assert compose(
+        plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks,
+    ) is not None
+
+
+def test_strict_infographic_rejects_crop_only_cards(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.domain import marketing_pipeline
+
+    monkeypatch.setattr(marketing_pipeline, "crop_reference_bytes", lambda *_args, **_kwargs: _photo())
+    monkeypatch.setattr(marketing_pipeline, "detail_crop_usable", lambda _image: True)
+    blocks = marketing_pipeline.render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_args, **_kwargs: b"hero", hero_override=_photo(),
+        specs_factory=lambda _hero: [SimpleNamespace(
+            crop=(0.1, 0.1, 0.9, 0.9), marker=None, display_label="Handle",
+        )],
+        detail_render=lambda *_args: b"", detail_mode="generate",
+    )
+
+    assert blocks["details"]
+    assert blocks["generated_detail_count"] == 0
+    assert marketing_pipeline.compose(
+        plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks,
+    ) == b""
+
+
 def test_legacy_infographic_build_marks_compatibility_explicitly(monkeypatch) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 

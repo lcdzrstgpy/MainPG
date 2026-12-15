@@ -242,6 +242,24 @@ def test_judge_prompt_scores_detail_correctness() -> None:
     assert "part counts match" in _SELECT_USER
 
 
+def test_generate_best_rejects_all_candidates_failing_local_gate() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import generate_best
+
+    rendered: list[bytes] = []
+    out = generate_best(
+        prompt="prompt",
+        refs=["ref"],
+        render=lambda _prompt, _refs: rendered.append(_photo(0.2, 0.6)) or rendered[-1],
+        complete=lambda _messages: "{}",
+        count=2,
+        gate=lambda _candidate: False,
+        verify=lambda _candidate: (_ for _ in ()).throw(AssertionError("QC must not see rejected images")),
+    )
+
+    assert out == b""
+    assert len(rendered) == 2
+
+
 def test_generate_best_skips_candidate_failing_verification() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import generate_best
 

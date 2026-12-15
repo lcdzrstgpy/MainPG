@@ -1203,10 +1203,9 @@ def generate_best(
     usage_action: str = "",
     require_verified: bool = False,
 ) -> bytes:
-    """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
+    """生成 count 张候选 → 本地构图门 → 参考图排序 → 逐个终检。
 
-    ``gate`` 是本地硬门槛（如商品贴边/占满画面）：先淘汰不合格候选；
-    全部不合格时保留原候选，避免因为门槛过严反而丢图。
+    ``gate`` 是本地硬门槛（如商品贴边/占满画面），不合格候选不会进入择优。
     """
     candidates: list[bytes] = []
     # 多候选并行生成：生图是网络等待，串行会白白多等一轮；图片侧有全局信号量
@@ -1235,9 +1234,9 @@ def generate_best(
     if not candidates:
         return b""
     if callable(gate):
-        passing = [content for content in candidates if gate(content)]
-        if passing:
-            candidates = passing
+        candidates = [content for content in candidates if gate(content)]
+        if not candidates:
+            return b""
     order = judge_order(
         candidates,
         complete=complete,

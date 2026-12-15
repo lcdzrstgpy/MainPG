@@ -947,11 +947,11 @@ def _pro_unavailable_error(exc: Exception) -> bool:
     return any(marker in text for marker in _PRO_UNAVAILABLE_MARKERS)
 
 
-def _last_qc_issues(ai_notes: list[str] | None) -> list[str]:
-    """从 ai_notes 里取最后一条 QC 报错的 issue 列表。"""
+def _last_qc_issues(ai_notes: list[str] | None, *, since: int = 0) -> list[str]:
+    """从当前生图尝试新增的日志中取最后一条 QC 报错。"""
     if not ai_notes:
         return []
-    for note in reversed(ai_notes):
+    for note in reversed(ai_notes[since:]):
         text = str(note or "")
         if text.startswith("marketing:qc:hero-failed:"):
             raw = text[len("marketing:qc:hero-failed:"):]
@@ -4541,7 +4541,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-        if not candidate or not reference_urls:
+        if not candidate:
+            return False
+        if not reference_urls:
             return not usage_action
         try:
             text = DoubaoArkClient(usage_kind="vision").complete(
@@ -4559,7 +4561,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception as exc:  # noqa: BLE001
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-error:{str(exc)[:120]}")
-            return not usage_action
+            return not usage_action and not reference_urls
         if not passed:
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-failed:{'|'.join(issues)[:180]}")
@@ -5479,7 +5481,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     list(judge_override) if judge_override is not None else judge_refs
                 )
 
-                def _attempt(tier_value: str, attempt_count: int) -> tuple[bytes, bool]:
+                def _attempt(tier_value: str, attempt_count: int) -> tuple[bytes, bool, list[str]]:
+                    notes_start = len(ai_notes) if ai_notes is not None else 0
                     seen = {"count": 0}
                     # 候选已并行生成：计数加锁，保证每个候选拿到唯一序号，
                     # 「一半候选追加缩小约束」仍然生效且不会重复。
@@ -5536,9 +5539,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
                     # 没配置视觉终检时，生成成功即视为可用，避免白底图等无需终检的
                     # 阶段被误判失败并触发一张内容相同的额外生图。
-                    return content, (state["passed"] or not callable(verify))
+                    return (
+                        content,
+                        state["passed"] or not callable(verify),
+                        _last_qc_issues(ai_notes, since=notes_start),
+                    )
 
-                content, passed = _attempt(tier, count)
+                content, passed, qc_attempt_issues = _attempt(tier, count)
                 # 标准档（Flash）实测会加件/改孔/换标：整组候选都没过终检时，
                 # 用 Pro 补一张（只补 1 张，避免成本失控）。详情块 count=1 不升级；
                 # 标准档的版式 hero 即使省成 1 张候选，也允许补 Pro 保底。
@@ -5550,12 +5557,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     and not scoped_budgets
                 ):
                     try:
-                        upgraded, upgraded_passed = _attempt("highest", 1)
-                    except Exception:  # noqa: BLE001 - 配额用完就用现有候选
-                        upgraded, upgraded_passed = b"", False
+                        upgraded, upgraded_passed, upgraded_issues = _attempt("highest", 1)
+                    except Exception:  # noqa: BLE001 - 配额用完保留现有候选
+                        upgraded, upgraded_passed, upgraded_issues = b"", False, []
                     if upgraded:
                         content = upgraded
                         passed = upgraded_passed
+                        qc_attempt_issues = upgraded_issues
                         if ai_notes is not None:
                             ai_notes.append(
                                 "marketing:pro-upgrade:"
@@ -5571,11 +5579,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ):
                     correction = ""
                     if content:
-                        issues = (
-                            list(qc_issues)[-4:]
-                            if qc_issues
-                            else _last_qc_issues(ai_notes)
-                        )
+                        issues = list(qc_attempt_issues[-4:] or list(qc_issues or [])[-4:])
                         correction = _qc_correction_prompt(issues)
                     retry_prompt = f"{prompt}\n{correction}" if correction else prompt
                     try:
@@ -5590,6 +5594,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     except Exception:  # noqa: BLE001 - 配额用完保留现有候选
                         retry = None
                     retry_bytes = bytes(getattr(retry, "content", b"") or b"")
+                    if retry_bytes and callable(gate) and not gate(retry_bytes):
+                        retry_bytes = b""
+                        if ai_notes is not None:
+                            ai_notes.append("marketing:qc-retry:rejected-local-gate")
                     if retry_bytes and (not callable(verify) or verify(retry_bytes)):
                         content = retry_bytes
                         passed = True
@@ -5749,7 +5757,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             def _prefetch_hero(pair: tuple[int, str]) -> tuple[int, bytes]:
                 index, template = pair
                 self._raise_if_task_stopped(task_id, workspace_id)
-                prefetch_attempted.add(index)
                 # 与循环内 setup 保持一致（同一份 plan/copy/pose/render 口径）
                 skeleton = skeletons.get(template) or "S1"
                 volumetric = looks_volumetric(
@@ -5760,12 +5767,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if pose_variety
                     else ""
                 )
-                primary_ref = refs[index % len(refs)]
-                template_refs = (
-                    ([primary_ref] if primary_ref == refs[0] else [primary_ref, refs[0]])
-                    if pose_variety
-                    else refs
-                )
+                template_refs = refs
                 base_plan = plan_for(template)
                 plan = _plan_with_candidates(
                     base_plan, template, image_tier, hero_candidates
@@ -5825,13 +5827,26 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     max_workers=max(1, min(6, len(prefetchable))),
                     thread_name_prefix="marketing-hero",
                 ) as pool:
-                    futures = [_submit_with_context(pool, _prefetch_hero, item) for item in prefetchable]
-                    for future in futures:
-                        hero_index, hero_bytes = future.result()
-                        # 无论成功与否都记「已尝试」：失败也绝不重复生图（白花钱）
+                    futures = {
+                        _submit_with_context(pool, _prefetch_hero, item): item
+                        for item in prefetchable
+                    }
+                    for future, (hero_index, template) in futures.items():
                         prefetch_attempted.add(hero_index)
+                        try:
+                            _, hero_bytes = future.result()
+                        except _TaskControlStopped:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - 保留其他版式的成功预取
+                            if ai_notes is not None:
+                                ai_notes.append(
+                                    f"marketing:prefetch-failed:{template}:{str(exc)[:80]}"
+                                )
+                            continue
                         if hero_bytes:
                             prefetched_heroes[hero_index] = hero_bytes
+            except _TaskControlStopped:
+                raise
             except Exception as exc:  # noqa: BLE001 - 预渲染失败不影响主流程
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:prefetch-failed:{str(exc)[:80]}")
@@ -5886,13 +5901,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if pose_variety
                 else ""
             )
-            primary_ref = refs[index % len(refs)]
-            # 主参考仍带上（干净白底图利于保真），但每位的首图换成不同角度。
-            template_refs = (
-                ([primary_ref] if primary_ref == refs[0] else [primary_ref, refs[0]])
-                if pose_variety
-                else refs
-            )
+            template_refs = refs
             try:
                 base_plan = plan_for(template)
                 # 标准档（Flash）省成本：版式 hero 只出 1 张，不再二选一；最高档仍保留
@@ -6020,9 +6029,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     blocks["material_level"] = material_outcome.get("level") or "macro"
                 if not is_set_mode and template == "infographic_hero":
                     blocks["strict_details"] = True
-                    if detail_images and blocks.get("detail_source") == "source":
-                        # 本入口素材经过 require_generated=True；仍须完整三卡才可落成品。
-                        blocks["detail_source"] = "generated"
                 if blocks.get("hero"):
                     blocks["hero"] = _marketing_lift_hero(blocks["hero"])
                 if not derived_hero and blocks.get("hero"):
@@ -6577,8 +6583,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         blocks["set_count"] = 1
         if template == "infographic_hero":
             blocks["strict_details"] = True
-            if context["detail_images"] and blocks.get("detail_source") == "source":
-                blocks["detail_source"] = "generated"
         callouts = list(blocks.get("callout_parts") or []) or None
         if callouts and blocks.get("details"):
             callouts = callouts[:len(blocks["details"])]
@@ -7013,16 +7017,30 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if combo:
             return combo[:2]
         raw = draft.get("raw_payload") or {}
-        values: list[str] = []
-        for key in ("image_url", "main_image_url"):
-            value = str(raw.get(key) or "").strip()
+        anchor = ""
+        for value in (
+            raw.get("image_url") or draft.get("image_url"),
+            raw.get("main_image_url"),
+        ):
+            value = str(value or "").strip()
             if value and self._is_safe_reference_value(value):
-                values.append(value)
+                anchor = value
+                break
+        values = [anchor] if anchor else []
         for value in raw.get("source_image_urls") or []:
             value = str(value or "").strip()
             if value and self._is_safe_reference_value(value) and value not in values:
                 values.append(value)
-        return self._marketing_pick_references(values)
+        if not anchor:
+            return self._marketing_pick_references(values)
+        return [
+            anchor,
+            *[
+                value
+                for value in self._marketing_pick_references(values[1:])
+                if value != anchor
+            ],
+        ]
 
     def _marketing_pick_references(
         self,
@@ -9411,20 +9429,60 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         title = str(draft.get("title") or draft.get("product_name") or "the product")
         category = str(raw.get("category_path") or raw.get("category") or "")
         processor = self._media_processor()
-        refs = self._marketing_pick_references(reference_values, ai_notes=ai_notes)
+        is_set_mode = str(mode or "").strip().lower() == "set"
+        reference_cache: dict[str, bytes] = {}
+        anchor = ""
+        if not is_set_mode:
+            anchor = str(
+                raw.get("image_url")
+                or raw.get("main_image_url")
+                or draft.get("image_url")
+                or ""
+            ).strip()
+            if anchor and self._is_safe_reference_value(anchor):
+                anchor = self._marketing_cached_anchor(anchor, draft_id, workspace_id)
+                anchor_bytes = self._marketing_reference_bytes(anchor)
+                if anchor_bytes:
+                    reference_cache[anchor] = anchor_bytes
+                    identity_refs = self._marketing_lock_references(
+                        anchor,
+                        reference_values,
+                        bytes_cache=reference_cache,
+                        ai_notes=ai_notes,
+                    )
+                    refs = [identity_refs[0]] if identity_refs else []
+                    if len(identity_refs) > 1:
+                        refs.extend(
+                            self._marketing_pick_references(
+                                identity_refs[1:],
+                                ai_notes=ai_notes,
+                                limit=3,
+                                bytes_cache=reference_cache,
+                            )
+                        )
+                else:
+                    refs = self._marketing_pick_references(
+                        reference_values, ai_notes=ai_notes
+                    )
+            else:
+                refs = self._marketing_pick_references(
+                    reference_values, ai_notes=ai_notes
+                )
+        else:
+            refs = self._marketing_pick_references(
+                reference_values, ai_notes=ai_notes
+            )
         if not refs:
             raise ProductProcessingValidationError("该商品没有可用的参考图")
         # 套装模式：强制数件数（只看主图），本地合成 hero 保件数（失败回退 AI）。
         # 视觉确认只有 1 件时自动降级为单件：不合成 hero、不用套装文案。
-        is_set_mode = str(mode or "").strip().lower() == "set"
         set_hero = b""
         set_count = 1
         set_pieces: list[str] = []
         set_pieces_meta: list[dict] = []
         set_piece_cards: list[tuple[bytes, str]] = []
         set_piece_centers: list[dict] = []
-        reference_bytes = b""
-        reference_cache: dict[str, bytes] = {}
+        reference_bytes = reference_cache.get(refs[0], b"") if not is_set_mode else b""
         # 品类/Pro 熔断上移到件卡构建前：带模特的件卡要现场生成纯商品件图。
         category_id = self._marketing_category_id(
             title=title, category=category, reference_urls=refs, ai_notes=ai_notes
@@ -9560,8 +9618,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     return b""
             return content
 
-        if template in {"feature_cards", "infographic_hero"} and not reference_bytes:
+        if template in {"feature_cards", "infographic_hero", "material_macro"} and not reference_bytes:
             reference_bytes = self._marketing_reference_bytes(refs[0])
+            reference_cache[refs[0]] = reference_bytes
         detail_candidates = list(
             dict.fromkeys(
                 str(value or "").strip()
@@ -9575,9 +9634,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         material_cards: list[tuple[bytes, str]] = []
         material_outcome: dict[str, Any] = {}
         if template == "material_macro":
-            if not reference_bytes:
-                reference_bytes = self._marketing_reference_bytes(refs[0])
-                reference_cache[refs[0]] = reference_bytes
             material_cards = self._marketing_material_images(
                 list(dict.fromkeys([*detail_candidates, *refs])),
                 reference_bytes=reference_bytes,
@@ -9693,8 +9749,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             blocks["material_level"] = material_outcome.get("level") or "macro"
         if not is_set_mode and template == "infographic_hero":
             blocks["strict_details"] = True
-            if detail_images and blocks.get("detail_source") == "source":
-                blocks["detail_source"] = "generated"
         if blocks.get("hero"):
             blocks["hero"] = _marketing_lift_hero(blocks["hero"])
         # 编号引线：只用精修成功的视觉坐标（粗锚点会乱指），失败退化成编号列表。

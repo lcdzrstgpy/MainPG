@@ -227,6 +227,7 @@ def render_blocks(
         # 服务层信息图要求至少一张真实生成卡；其余位置可用同一 hero 的真实裁切补位。
         blocks["strict_details"] = callable(detail_render)
         blocks["generated_detail_count"] = 0
+        blocks["crop_fallback_detail_count"] = 0
     if plan.template == "material_macro":
         # 材质版式只接受已过证据门槛的真实裁切；空列表必须保持为空。
         blocks["details"] = [
@@ -268,8 +269,11 @@ def render_blocks(
             blocks["details"] = confirmed_details[:plan.details]
             if confirmed_details:
                 blocks["detail_source"] = "generated"
+                if plan.template == "infographic_hero":
+                    blocks["generated_detail_count"] = len(blocks["details"])
                 if len(confirmed_details) >= plan.details:
                     return blocks
+        confirmed_detail_count = len(confirmed_details)
         if detail_images:
             # 只对套装件卡使用外部细节素材。单件 feature_cards 必须从最终 hero
             # 识别部位、精确裁切并共用坐标画引线，避免外部挑图与引线错配。
@@ -405,7 +409,8 @@ def render_blocks(
                         break
         detail_results.sort(key=lambda item: item[0])
         generated_detail_count = (
-            len(detail_results) + len(confirmed_details)
+            confirmed_detail_count
+            + sum(1 for _, _, _, cropped in detail_results if not cropped)
             if plan.template == "infographic_hero" and blocks.get("strict_details")
             else 0
         )
@@ -463,6 +468,8 @@ def render_blocks(
         if callable(detail_render):
             if plan.template == "infographic_hero" and generated_detail_count and crop_fallback_count:
                 blocks["detail_source"] = "generated+crop-fallback"
+            elif plan.template == "infographic_hero" and blocks.get("strict_details") and not generated_detail_count:
+                blocks["detail_source"] = "generated-missing"
             else:
                 blocks["detail_source"] = "generated" if detail_results or confirmed_details else "generated-missing"
         elif mode == "generate":
@@ -475,7 +482,7 @@ def render_blocks(
             elif has_generated_detail:
                 blocks["detail_source"] = "generated"
             elif detail_results and blocks.get("strict_details"):
-                blocks["detail_source"] = "crop-only"
+                blocks["detail_source"] = "generated-missing"
             elif detail_results:
                 blocks["detail_source"] = "generated+fallback"
             else:

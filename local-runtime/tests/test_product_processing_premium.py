@@ -2185,7 +2185,7 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
     # 多角度默认开启：两个版式拿到不同朝向（第 1 位正向，第 2 位右倾）
     assert [item.get("pose") for item in forwarded] == ["upright", "tilt_right"]
 
-    # 多张候选参考图时，每个版式换一张首图（主参考仍带上保真）
+    # 多张候选参考图时，所有版式保持同一组主参考，姿态由独立的角度指令轮换。
     service._marketing_pick_references = (
         lambda _values, **_kwargs: [
             "https://img.example/a.jpg",
@@ -2205,8 +2205,8 @@ def test_marketing_images_generate_copy_once_and_forward_constraints(monkeypatch
         ai_notes=notes,
     )
     assert [item.get("refs") for item in forwarded] == [
-        ["https://img.example/a.jpg"],
-        ["https://img.example/b.jpg", "https://img.example/a.jpg"],
+        ["https://img.example/a.jpg", "https://img.example/b.jpg"],
+        ["https://img.example/a.jpg", "https://img.example/b.jpg"],
     ]
 
     forwarded.clear()
@@ -2990,7 +2990,7 @@ def test_set_mode_reads_reference_bytes_when_cache_is_empty(monkeypatch) -> None
 
     service._marketing_reference_bytes = fake_reference_bytes
     # 模拟真实行为：只有 1 张候选时提前返回，完全不碰 bytes_cache。
-    service._marketing_pick_references = lambda values, **_kwargs: [
+    service._marketing_pick_references = lambda values, **kwargs: [
         str(value) for value in values if str(value or "").strip()
     ][:1]
     service._marketing_copy_set = lambda _title, _category, templates, **_kwargs: {
@@ -4105,6 +4105,9 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         "headline_hero", "feature_cards", "infographic_hero"
     ]
     assert [kwargs["pose"] for kwargs in render_calls] == ["upright", "tilt_right", "diagonal"]
+    assert [kwargs["refs"] for kwargs in render_calls] == [
+        ["https://img.example/reference.jpg"]
+    ] * 3
     assert [prefetch_calls[key] for key in ("headline_hero", "feature_cards", "infographic_hero")] == [
         ("upright", 1), ("tilt_right", 1), ("diagonal", 1)
     ]
@@ -4142,6 +4145,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         return b"" if plan.template == "headline_hero" else photo
 
     monkeypatch.setattr(pipeline, "render_hero_block", partly_rejected)
+
     reuse_notes = []
     reused, _ = service._generate_marketing_images(
         905, 906, title="Pliers", category="", reference_urls=["reference"],
@@ -4371,6 +4375,11 @@ def test_single_marketing_api_skips_unused_details_and_initializes_material_cach
     service._media_processor = lambda: object()
     service._marketing_reference_values = lambda *_args, **_kwargs: ["reference"]
     service._marketing_pick_references = lambda values, **_kwargs: values
+    service._marketing_cached_anchor = lambda anchor, *_args, **_kwargs: anchor
+    service._marketing_lock_references = lambda anchor, values, **kwargs: [
+        anchor,
+        *[value for value in values if value != anchor],
+    ]
     service._marketing_reference_bytes = lambda _value: photo
     service._marketing_category_id = lambda **_kwargs: "general"
     service._marketing_judge_reference_urls = lambda _refs: ["data:image/jpeg;base64,AA"]
@@ -4887,6 +4896,31 @@ def test_marketing_missing_material_is_not_retryable_link_failure() -> None:
     assert technical["retryable"] is True
     assert technical["error_type"] == "marketing_images_incomplete"
     assert "链接本身未被判定失效" in technical["operator_hint"]
+
+
+def test_marketing_reference_values_keeps_main_image_as_anchor(monkeypatch) -> None:
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._is_safe_reference_value = lambda value: True
+    service._marketing_pick_references = lambda values, **_kwargs: list(reversed(values))
+    service._combo_reference_values = lambda *_args, **_kwargs: []
+
+    refs = service._marketing_reference_values(
+        {
+            "image_url": "https://img.example/main.jpg",
+            "raw_payload": {"source_image_urls": [
+                "https://img.example/other.jpg",
+                "https://img.example/main.jpg",
+            ]},
+        },
+        workspace_id="local",
+    )
+
+    assert refs == [
+        "https://img.example/main.jpg",
+        "https://img.example/other.jpg",
+    ]
 
 
 def test_identity_anchor_uses_only_exact_source_url_cache() -> None:
