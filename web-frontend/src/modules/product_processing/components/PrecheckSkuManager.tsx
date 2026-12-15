@@ -210,8 +210,8 @@ export function PrecheckSkuManager({
         mode,
         /** 草稿池可用性判定结论（后端 task_preview 已带出），用于解释 auto 的实际取值。 */
         availability,
-        /** 本链接导出时需要 AI 重绘的变种与张数（同图复用只算 1 张）。 */
-        redraw: planRedraw(variants, availability, mode !== 'main'),
+        /** 本链接导出时需要 AI 重绘的变种与张数（同图复用只算 1 张；无 SKU 图按主图算 1 张）。 */
+        redraw: planRedraw(variants, availability, mode !== 'main', mainImageUrl),
         /** 变种网格缺口（后端导出前会自动补齐），用于提前告知补齐组数。 */
         variantGrid: item.variant_grid ?? null,
         /** 本商品已换图的 SKU 数，用于对照「单条链接最多修改 6 个」的限制。 */
@@ -549,7 +549,7 @@ export function PrecheckSkuManager({
             <h2>管理 SKU 规格图</h2>
             <p>
               共 {rows.length} 个商品 · {totalVariants} 个 SKU；有规格图 {totalVariants - missingVariants} 个，
-              无图 {missingVariants} 个（导出时回退商品主图）；已换图 {replacedVariants} 个，
+              无图 {missingVariants} 个（用商品主图 AI 重绘，未确认/失败才回退主图）；已换图 {replacedVariants} 个，
               已删除 {excludedVariants} 个。
             </p>
           </div>
@@ -771,7 +771,9 @@ export function PrecheckSkuManager({
                   )}
                   {mode === 'auto' && !row.availability?.usable_source && (
                     <p className="sku-mode-hint is-warn">
-                      {row.availability?.reason === 'pending_sync'
+                      {row.variants.every((entry) => !String(entry.sourceImage || '').trim())
+                        ? '本商品来源没有 SKU 规格图：确认计费后会以商品主图重绘成无文字 800×800 方图（整条链接 1 张，复用给全部变种），未确认或重绘失败才回退商品主图。'
+                        : row.availability?.reason === 'pending_sync'
                         ? '本商品规格图还在同步，此刻无法定论（导出暂按主图）。同步完成后会自动补判，判定干净即改用规格原图，无需手动重检。'
                         : row.availability?.reason === 'media_unavailable'
                           ? '本商品规格原图素材不可用，自动模式下导出将全部回退主图。'

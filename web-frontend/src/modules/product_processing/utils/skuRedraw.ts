@@ -38,19 +38,28 @@ export function isRedrawTarget(key: string, availability: StoredSkuAvailability 
 /**
  * 单条链接的重绘计划：跳过已换图 / 已删除 / 当前策略为「全部用主图」的变种，
  * 同一张原图只算 1 张，超过每链接上限的部分回退裁剪。
+ *
+ * 来源链接本身没有 SKU 图时（所有变种都没有原图），按「用原 SKU 图重绘」退一步用商品
+ * 主图（``fallbackImage``）当参考图：整条链接只算 1 张，出图后复用给全部变种。
  */
 export function planRedraw(
   variants: Array<{ key: string; overrideValue?: string; excluded?: boolean; sourceImage?: string }>,
   availability: StoredSkuAvailability | null,
   enabled: boolean,
+  fallbackImage = '',
 ): RedrawPlan {
   const keys = new Set<string>();
   const images = new Set<string>();
-  if (!enabled || !availability) return { keys, images: 0 };
+  if (!enabled) return { keys, images: 0 };
+  const fallback = String(fallbackImage || '').trim();
+  const missingSkuImages = variants.length > 0
+    && variants.every((entry) => !String(entry.sourceImage || '').trim());
+  const useFallback = missingSkuImages && Boolean(fallback);
+  if (!useFallback && !availability) return { keys, images: 0 };
   for (const entry of variants) {
     if (entry.overrideValue || entry.excluded) continue;
-    if (!isRedrawTarget(entry.key, availability)) continue;
-    const image = entry.sourceImage || entry.key;
+    if (!useFallback && !isRedrawTarget(entry.key, availability)) continue;
+    const image = entry.sourceImage || (useFallback ? fallback : '') || entry.key;
     if (!images.has(image)) {
       if (images.size >= MAX_REDRAW_VARIANTS_PER_LINK) continue;
       images.add(image);
@@ -94,7 +103,12 @@ export function summarizeItems(
           sourceImage: String(variant.image_url ?? variant.imageUrl ?? '').trim(),
         };
       });
-    return planRedraw(variants, item.sku_availability ?? null, enabledOf(draftId));
+    return planRedraw(
+      variants,
+      item.sku_availability ?? null,
+      enabledOf(draftId),
+      String(item.main_image ?? '').trim(),
+    );
   });
   return summarizeRedraw(plans);
 }

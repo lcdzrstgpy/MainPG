@@ -3188,6 +3188,7 @@ class PreviewImageService:
         只重绘检测确实判不通过的图（非 1:1 / 最小边 < 800 / 检出中文 / 裁不动），判定干净
         且尺寸合格的规格图保持原样——用户明确要求「只对不通过的 SKU 图做重生图处理」。
         结论未判定 / 指纹失效时不重绘：此时根本不知道哪几张不合格，全量生图纯属白烧额度。
+        「来源没有 SKU 图」的链接不在这里判：由 ``_sku_redraw_link`` 改用商品主图重绘。
         """
         if not sku_state.get("judged"):
             return set()
@@ -3220,30 +3221,69 @@ class PreviewImageService:
         draft: Mapping[str, Any],
         manual_keys: set[str],
         excluded_keys: set[str] | None = None,
+        fallback_image: str = "",
     ) -> sku_redraw_domain.RedrawLink | None:
-        """把一条链接里不合格的规格原图整理成重绘槽位（同图只留一个槽位）。"""
+        """把一条链接里不合格的规格原图整理成重绘槽位（同图只留一个槽位）。
+
+        来源链接本身没有 SKU 图（``no_sku_image``）时按「用原 SKU 图重绘」的口径退一步：
+        用链接的商品主图当参考图重绘，整条链接只建一个槽位（主图），出图后复用给全部变种。
+        """
+        stored = sku_availability.load(
+            draft.get("sku_availability_raw") if isinstance(draft, Mapping) else None
+        )
+        missing_sku_images = bool(stored) and (
+            str(stored.get("reason") or "") == "no_sku_image"
+            or int(stored.get("sku_image_count") or 0) <= 0
+        )
         targets = self._sku_redraw_targets(draft, sku_state)
-        if not targets:
+        if not targets and not missing_sku_images:
+            return None
+        fallback = str(fallback_image or "").strip()
+        if missing_sku_images and not is_safe_external_url(fallback):
+            # 连商品主图都拿不到时没有参考图可用，只能回退商品主图。
             return None
         excluded = excluded_keys or set()
         slots: list[sku_redraw_domain.RedrawSlot] = []
         for record in records:
             if not isinstance(record, Mapping):
                 continue
-            image = str(record.get("image_url") or "").strip()
-            if not image or not is_safe_external_url(image):
-                continue
             key = variant_export_key(record)
             # 已被剔除的变种不会进表格，重绘它们纯属浪费生图额度。
-            if key and key in targets and key not in manual_keys and key not in excluded:
-                slots.append(
-                    sku_redraw_domain.RedrawSlot(
-                        draft_id=int(draft_id), variant_key=key, image_url=image,
-                    )
+            if not key or key in manual_keys or key in excluded:
+                continue
+            if not missing_sku_images and key not in targets:
+                continue
+            image = str(record.get("image_url") or "").strip()
+            if not image:
+                if not missing_sku_images:
+                    continue
+                image = fallback
+            if not is_safe_external_url(image):
+                continue
+            slots.append(
+                sku_redraw_domain.RedrawSlot(
+                    draft_id=int(draft_id), variant_key=key, image_url=image,
                 )
+            )
         if not slots:
             return None
         return sku_redraw_domain.RedrawLink(draft_id=int(draft_id), slots=tuple(slots))
+
+    @staticmethod
+    def _sku_redraw_link_fallback(draft: Mapping[str, Any]) -> str:
+        """无 SKU 图链接的重绘参考图：来源主图（与预检卡片默认展示的主图同源）。"""
+        candidates: list[str] = []
+        raw = draft.get("raw_payload") if isinstance(draft, Mapping) else None
+        if isinstance(raw, Mapping):
+            candidates.extend(raw.get("source_image_urls") or [])
+            candidates.append(raw.get("image_url"))
+        if isinstance(draft, Mapping):
+            candidates.append(draft.get("image_url"))
+        for value in candidates:
+            url = str(value or "").strip()
+            if url and is_safe_external_url(url):
+                return url
+        return ""
 
     @staticmethod
     def _sku_redraw_budget_key(workspace_id: str, task_id: int, draft_id: int) -> str:
@@ -3266,11 +3306,14 @@ class PreviewImageService:
         在既有避让裁剪之后执行：重绘成功的变种覆盖 ``variant_image_urls``，失败/未生成的
         变种保留裁剪结果（裁剪也失败时由原有逻辑回退商品主图）。重绘结果按「一批链接」
         统一编排成四宫格：所有不合格规格图混拼，每 4 张一组，不足 4 张留白补齐。
+        来源没有 SKU 图的链接用商品主图当参考图重绘，出图后复用给该链接全部变种。
         """
         service = self.sku_redraw
         if service is None or not rows:
             return
         links: list[sku_redraw_domain.RedrawLink] = []
+        # 无 SKU 图链接按商品主图重绘：导出回填时同样要用主图 URL 命中结果。
+        fallbacks: dict[int, str] = {}
         for row, draft_id in zip(rows, draft_ids):
             draft = drafts_by_id.get(int(draft_id)) or {}
             overrides = row.get("preview_overrides")
@@ -3288,6 +3331,8 @@ class PreviewImageService:
                 if str(key or "").strip()
             }
             sku_state = self._row_sku_availability(int(draft_id), workspace_id, drafts_by_id)
+            fallback = self._sku_redraw_link_fallback(draft)
+            fallbacks[int(draft_id)] = fallback
             link = self._sku_redraw_link(
                 draft_id=int(draft_id),
                 records=row.get("source_variant_records") or [],
@@ -3299,6 +3344,7 @@ class PreviewImageService:
                     for key in (overrides.get("excluded_variant_keys") or [])
                     if str(key or "").strip()
                 },
+                fallback_image=fallback,
             )
             if link is not None:
                 links.append(link)
@@ -3335,7 +3381,11 @@ class PreviewImageService:
                 key = variant_export_key(record)
                 if not key:
                     continue
-                url = by_image.get((int(draft_id), str(record.get("image_url") or "").strip()))
+                record_image = str(record.get("image_url") or "").strip()
+                if not record_image:
+                    # 无 SKU 图的变种用链接主图重绘，按主图 URL 命中同一张成品。
+                    record_image = fallbacks.get(int(draft_id), "")
+                url = by_image.get((int(draft_id), record_image))
                 if url and resolved.get(key) != url:
                     resolved[key] = url
                     changed = True
@@ -3370,6 +3420,15 @@ class PreviewImageService:
                         break
         except Exception:  # noqa: BLE001 - 取不到原图地址时只按变种键匹配
             image_url = ""
+        if not image_url:
+            # 无 SKU 图的变种没有原图 URL：退到本链接的参考图（商品主图）命中同一格成品。
+            for group in groups:
+                for cell in group.cells:
+                    if cell.slot is not None and int(cell.slot.draft_id) == int(draft_id):
+                        image_url = cell.image_url
+                        break
+                if image_url:
+                    break
         for group in groups:
             matched = any(
                 slot.variant_key == str(variant_key) for slot in group.slots
@@ -3469,6 +3528,7 @@ class PreviewImageService:
                     for key in (overrides.get("variant_image_urls") or {})
                     if str(key or "").strip()
                 },
+                fallback_image=self._sku_redraw_link_fallback(draft),
             )
             if link is not None:
                 links.append(link)

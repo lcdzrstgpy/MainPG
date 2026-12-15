@@ -288,6 +288,62 @@ def test_redraw_targets_only_include_detected_defects() -> None:
     assert PreviewImageService._sku_redraw_targets(service, draft, {"judged": False}) == set()
 
 
+def test_link_without_sku_images_redraws_from_product_main_image() -> None:
+    """来源没有 SKU 图（no_sku_image）：用商品主图当参考图，整条链接只出 1 张再复用。"""
+    import json
+
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service = object.__new__(PreviewImageService)
+    draft = {
+        "sku_availability_raw": json.dumps(
+            {"reason": "no_sku_image", "sku_image_count": 0}
+        ),
+        "raw_payload": {"source_image_urls": ["https://cdn/main.jpg"]},
+    }
+
+    link = PreviewImageService._sku_redraw_link(
+        service,
+        draft_id=7,
+        records=[
+            {"sku_id": "A", "attributes": {"颜色": "来图定制"}, "image_url": None},
+            {"sku_id": "B", "attributes": {"颜色": "来样定制"}, "image_url": None},
+        ],
+        sku_state={"judged": False},
+        draft=draft,
+        manual_keys=set(),
+        fallback_image="https://cdn/main.jpg",
+    )
+
+    assert link is not None
+    assert [slot.variant_key for slot in link.slots] == ["A", "B"]
+    # 两个变种共用同一张主图：分组时去重成 1 张，其余 3 格留白。
+    groups = sku_redraw.build_groups([link], max_groups=5)
+    assert len(groups) == 1
+    assert [cell.image_url for cell in groups[0].filled_cells] == ["https://cdn/main.jpg"]
+    assert [cell.blank for cell in groups[0].cells] == [False, True, True, True]
+
+
+def test_link_without_sku_images_and_without_main_image_is_skipped() -> None:
+    """没有 SKU 图、也拿不到商品主图时没有参考图可用，不重绘。"""
+    import json
+
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service = object.__new__(PreviewImageService)
+    draft = {"sku_availability_raw": json.dumps({"reason": "no_sku_image"})}
+
+    assert PreviewImageService._sku_redraw_link(
+        service,
+        draft_id=7,
+        records=[{"sku_id": "A", "attributes": {}, "image_url": None}],
+        sku_state={"judged": False},
+        draft=draft,
+        manual_keys=set(),
+        fallback_image="",
+    ) is None
+
+
 def test_budget_limits_generation_per_task(tmp_path) -> None:
     """成本闸门：同一任务最多 1 组时，第二条链接不再生图。"""
     media = _FakeMedia()
