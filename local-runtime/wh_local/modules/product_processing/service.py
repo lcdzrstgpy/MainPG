@@ -18517,6 +18517,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
 
         designer_regen: dict[str, Any] = {}
+        # 细节图重排上下文（plan / 商品照 / 调色）：轮播最后 3 张 AI 图出齐后用它重排左栏。
+        designer_detail_ctx: dict[str, Any] = {}
         # 精选处理新增产物：锁定参考图、交付完成度、候选修复上下文、SKU 展示图。
         locked_marketing_refs: list[str] = []
         marketing_completion: dict[str, Any] = {}
@@ -18538,6 +18540,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes=ai_notes,
                 workspace_id=workspace_id,
                 regen_out=designer_regen,
+                detail_ctx_out=designer_detail_ctx,
             )
             record_stage("designer_studio", stage_started)
             return list(paths or [])
@@ -18859,6 +18862,32 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if extras:
                 grid_image_paths = [*grid_image_paths, *extras]
                 ai_notes.append(f"designer:carousel-library-extra:{len(extras)}")
+
+        if designer_paths and designer_detail_ctx:
+            # 轮播最后 3 张 AI 图已出齐：把细节图左栏 3 个小图换成这 3 张，并按图片实际
+            # 内容重写英文描述（用户 2026-12-15 口径：小图要跟实际图对应，不能编）。
+            _detail_before = str(
+                (designer_regen.get("path_by_shot") or {}).get("detail") or ""
+            )
+            self._recompose_design_detail_with_scenes(
+                grid_image_paths,
+                detail_path=_detail_before,
+                context=designer_detail_ctx,
+                task_id=task_id,
+                draft_id=int(draft["id"]),
+                workspace_id=workspace_id,
+                regen_out=designer_regen,
+                ai_notes=ai_notes,
+            )
+            _detail_after = str(
+                (designer_regen.get("path_by_shot") or {}).get("detail") or ""
+            )
+            if _detail_before and _detail_after and _detail_before != _detail_after:
+                # 同步设计图清单：后续「首图是否为设计图」的判断依赖这份集合。
+                designer_paths = [
+                    _detail_after if value == _detail_before else value
+                    for value in designer_paths
+                ]
 
         # 原尺寸图本地重排：作为第 5 张轮播追加（保留现有尺寸卡）。
         # 预取在任务开始时已并行启动，这里只取结果；拿不到就维持原张数。
@@ -21378,6 +21407,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         prepared_hint: Any | None = None,
         ai_notes: list[str] | None = None,
         regen_out: dict[str, Any] | None = None,
+        detail_ctx_out: dict[str, Any] | None = None,
     ) -> list[bytes]:
         """路线 A：AI 直出每个图位 + 本地只叠信息层，不再抠图拼装。
 
@@ -21543,6 +21573,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         # 细节图必须来自真实商品照裁切；没有商品照时不产出「浅底 + Quality Product」
         # 的空白占位图（轮播槽不走白底兜底）。
+        if detail_ctx_out is not None:
+            # 出图末尾还要用轮播最后 3 张 AI 图重排细节图左栏，这里先把合成所需上下文
+            # （plan / 商品照 / 调色）留在内存，不写进 image_manifest，避免快照膨胀。
+            from .domain.design_compositor import grade_for as _grade_for  # noqa: PLC0415
+
+            detail_ctx_out.update(
+                {"plan": plan, "photo": photo, "grade": _grade_for(plan)}
+            )
         detail = compose_detail(plan, photo) if photo else b""
         if detail:
             shots.append(detail)
@@ -21590,6 +21628,181 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
         return shots
 
+    def _describe_thumb_images(
+        self,
+        images: Sequence[bytes],
+        *,
+        ai_notes: list[str] | None = None,
+    ) -> list[tuple[str, str]]:
+        """视觉识别一组小图的实际内容，各写一条英文短标题 + 一句说明。
+
+        只描述画面里真实可见的东西（用户口径：描述要跟图对应，不能编卖点）。
+        任何失败都返回空列表，调用方回退原有文案，绝不因为描述失败丢图。
+        """
+        if not images:
+            return []
+        try:
+            from .doubao_ark import DoubaoArkClient, VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+            selected = list(images)[:3]
+            count = len(selected)
+            content: list[dict[str, Any]] = [
+                {"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(item)}}
+                for item in selected
+            ]
+            content.append({
+                "type": "text",
+                "text": (
+                    f"以上是同一商品的 {count} 张图片（按顺序）。请逐张描述画面里实际可见的内容："
+                    "每张写 1 个英文短标题（2~3 个词，不超过 14 个字符）和 1 句英文说明"
+                    "（不超过 40 个字符），只能写看得见的东西，不得编造功能、材质或卖点。"
+                    f"严格只输出 JSON 数组，共 {count} 个元素，形如 "
+                    '[{"label":"Handheld Size","note":"Fits in one hand with a soft loop."}]'
+                ),
+            })
+            text = DoubaoArkClient(usage_kind="vision").complete(
+                [{"role": "user", "content": content}],
+                timeout=VISION_TIMEOUT_SECONDS,
+            )
+            from .domain.design_director import _latin_only  # noqa: PLC0415
+
+            payload = str(text or "")
+            start, end = payload.find("["), payload.rfind("]")
+            if start < 0 or end <= start:
+                raise ValueError("no json array")
+            pairs: list[tuple[str, str]] = []
+            for item in json.loads(payload[start:end + 1]):
+                if not isinstance(item, Mapping):
+                    continue
+                label = _latin_only(str(item.get("label") or ""))[:14].strip()
+                note = _latin_only(str(item.get("note") or ""))[:40].strip()
+                if label and note:
+                    pairs.append((label, note))
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-labels:{len(pairs)}")
+            return pairs[:3]
+        except Exception as exc:  # noqa: BLE001 - 描述失败回退原文案
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-labels-failed:{str(exc)[:60]}")
+            return []
+
+    def _design_path_bytes(self, value: str, workspace_id: str) -> bytes | None:
+        """把轮播清单里的一项（本地路径或预览资产地址）读成图片字节；读不到返回 None。"""
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if Path(text).is_file():
+            try:
+                return Path(text).read_bytes()
+            except OSError:
+                return None
+        previews = getattr(self, "preview_images", None)
+        if previews is None:
+            return None
+        try:
+            asset_id = previews._preview_asset_id(text)
+            if not asset_id:
+                return None
+            asset = previews.repository.get_asset(asset_id, workspace_id)
+            if not asset:
+                return None
+            return previews._read_asset_bytes_for_text_review(asset, workspace_id)
+        except Exception:  # noqa: BLE001 - 解析失败跳过该张
+            return None
+
+    def _recompose_design_detail_with_scenes(
+        self,
+        paths: list[str],
+        *,
+        detail_path: str,
+        context: Mapping[str, Any],
+        task_id: int,
+        draft_id: int,
+        workspace_id: str,
+        regen_out: dict[str, Any] | None = None,
+        ai_notes: list[str] | None = None,
+    ) -> None:
+        """把细节图左栏 3 个小图换成轮播最后 3 张 AI 图，并按图片实际内容重写描述。
+
+        只重排合成（0 次生图）；新图落盘后原位替换 ``paths`` 里的细节图，保证轮播顺序
+        与图片清单不变。图不足 3 张 / 合成失败 / 落盘失败都保持原细节图。
+        """
+        plan = context.get("plan")
+        if plan is None or not detail_path or detail_path not in paths:
+            return
+        from .domain.design_compositor import compose_detail  # noqa: PLC0415
+
+        images: list[bytes] = []
+        for value in reversed(paths):
+            if len(images) >= 3:
+                break
+            text = str(value or "").strip()
+            if not text or text == detail_path:
+                continue
+            # 轮播清单存的是预览地址（/api/.../preview/assets/<id>/content），
+            # 不是本地路径，必须经预览资产解析才能拿到真实字节。
+            data = self._design_path_bytes(text, workspace_id)
+            if data:
+                images.append(data)
+        images.reverse()
+        if not images:
+            return
+        pairs = self._describe_thumb_images(images, ai_notes=ai_notes)
+        # 视觉结果必须与图片逐张对齐，缺一条就整组回退原 plan 文案，绝不错位。
+        if len(pairs) == len(images):
+            labels = [label for label, _ in pairs]
+            notes = [note for _, note in pairs]
+        else:
+            labels = notes = None
+        try:
+            content = compose_detail(
+                plan,
+                context.get("photo"),
+                inserts=images,
+                labels=labels,
+                notes=notes,
+                grade=str(context.get("grade") or "") or None,
+            )
+        except Exception as exc:  # noqa: BLE001 - 重排失败保留原细节图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-compose-failed:{str(exc)[:60]}")
+            return
+        if not content:
+            return
+        from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+        try:
+            new_paths = self._persist_media_for_preview(
+                [
+                    GeneratedMedia(
+                        stage="designer_detail_scenes",
+                        content=content,
+                        content_type="image/jpeg",
+                        suffix=".jpg",
+                        provider="local-designer",
+                        model="pillow",
+                        reference_count=len(images),
+                    )
+                ],
+                task_id,
+                draft_id,
+                workspace_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 落盘失败保留原细节图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-persist-failed:{str(exc)[:60]}")
+            return
+        if not new_paths:
+            return
+        replace_at = paths.index(detail_path)
+        paths[replace_at] = new_paths[0]
+        if isinstance(regen_out, dict):
+            by_shot = regen_out.get("path_by_shot")
+            if isinstance(by_shot, dict) and by_shot.get("detail") == detail_path:
+                by_shot["detail"] = new_paths[0]
+        if ai_notes is not None:
+            ai_notes.append(f"designer:detail-scene-recomposed:{len(images)}")
+
     def _generate_designer_images(
         self,
         task_id: int,
@@ -21605,6 +21818,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ai_notes: list[str] | None = None,
         workspace_id: str = "local",
         regen_out: dict[str, Any] | None = None,
+        detail_ctx_out: dict[str, Any] | None = None,
     ) -> list[str]:
         """设计师模式：底图（4 张轮播）→ 电商设计图（S1/S2/S5，1:1，全英文）。
 
@@ -21881,6 +22095,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 prepared_hint=prepared_hint,
                 ai_notes=ai_notes,
                 regen_out=regen_out,
+                detail_ctx_out=detail_ctx_out,
             )
         except Exception as exc:  # noqa: BLE001 - 新链路失败不拖垮主流程
             if ai_notes is not None:

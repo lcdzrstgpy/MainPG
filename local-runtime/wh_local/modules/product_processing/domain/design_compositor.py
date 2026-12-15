@@ -1351,6 +1351,16 @@ _DETAIL_NOTES: tuple[str, ...] = (
 )
 
 
+def _square_thumb(image: Image.Image) -> Image.Image:
+    """中心裁成正方形：轮播图多为 1:1/3:4，细节图左栏的小图框必须方图才不留白边。"""
+    image = image.convert("RGB")
+    width, height = image.size
+    side = max(1, min(width, height))
+    left = (width - side) // 2
+    top = (height - side) // 2
+    return image.crop((left, top, left + side, top + side))
+
+
 def _detail_slices(subject: Image.Image | None, photo: bytes | None, count: int = 3) -> list[Image.Image]:
     """在商品上取 count 个**方形特写窗口**（真实裁切，互不重叠、都落在实体上）。
 
@@ -1618,16 +1628,32 @@ def compose_detail(
     canvas: int = CANVAS_SIZE,
     points: int = 3,
     grade: str | None = None,
+    inserts: Sequence[bytes] | None = None,
+    labels: Sequence[str] | None = None,
+    notes: Sequence[str] | None = None,
 ) -> bytes:
     """细节图「纵向对分」版式：左栏区块截图 + 文字，右栏整幅纯图。
 
     左栏（约 42%）：眉标 + 立体标题 + 3 行「圆角小图 + 编号 + 部位名 + 卖点句」；
     右栏（约 58%）：AI 特写整图，不压任何文字，让材质本身说话。
+    ``inserts`` 给出时左栏小图直接用它（轮播最后 3 张 AI 图），``labels``/``notes``
+    为按这些图实际内容写的英文描述；缺省仍走商品原图真实裁切。
     没有可用裁切时退回 ``_compose_detail_classic``（整幅浅底版式）。
     """
-    labels = list(plan.detail_labels) or ["Detail"]
+    labels = list(labels or plan.detail_labels) or ["Detail"]
     subject = _extract(photo) if photo else None
-    slices = _detail_slices(subject, photo, points)
+    if inserts:
+        slices = []
+        for content in list(inserts)[:points]:
+            try:
+                slices.append(_square_thumb(Image.open(BytesIO(content))))
+            except (OSError, ValueError):
+                continue
+        if len(slices) < points:
+            # 轮播可用图不足 3 张时用商品原图真实裁切补齐，版式不塌。
+            slices.extend(_detail_slices(subject, photo, points)[len(slices):])
+    else:
+        slices = _detail_slices(subject, photo, points)
     if not slices:
         return _compose_detail_classic(plan, photo, canvas=canvas, points=points, grade=grade)
 
@@ -1713,7 +1739,9 @@ def compose_detail(
         draw.text((text_x, label_y), label_lines[0], font=label_font, fill=ink)
 
         note = (
-            plan.detail_notes[index]
+            notes[index]
+            if notes and index < len(notes)
+            else plan.detail_notes[index]
             if index < len(plan.detail_notes)
             else _DETAIL_NOTES[index % len(_DETAIL_NOTES)]
         )
