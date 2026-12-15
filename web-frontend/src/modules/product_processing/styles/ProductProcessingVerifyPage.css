@@ -6266,6 +6266,20 @@
   font-size: 1.06rem;
 }
 
+/* 处理前的 SKU 重绘规模与额外计费提醒：与普通说明拉开层次，避免被当成背景文字。 */
+.pp-start-confirm-redraw {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #fff7ec;
+  border: 1px solid #f4d9b4;
+  color: #8a5414;
+}
+
+.pp-start-confirm-redraw b {
+  color: #c2700e;
+}
+
 .pp-start-confirm-hint {
   margin: 8px 0 0;
   color: #b45309;

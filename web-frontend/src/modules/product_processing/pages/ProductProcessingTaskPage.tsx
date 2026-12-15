@@ -29,6 +29,7 @@ import type {
 } from '../types';
 import { registerRunningTask } from '../../../shared/runtime/taskActivity';
 import { SYSTEM_BACKGROUNDS, backgroundAssetUrl, backgroundById } from '../data/backgroundTemplates';
+import { REDRAW_CREDITS_PER_GROUP, REDRAW_GROUP_SIZE } from '../utils/skuRedraw';
 import '../styles/ProductProcessingVerifyPage.css';
 
 const IMAGE_LAYER_OPTION_KEYS: Record<
@@ -599,7 +600,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   // - 整条链接全是中文图（all_sku_chinese）：不剔除，回退商品主图，避免整条商品消失；
   // - 等待同步（pending_sync）：规格图还没物化完，此刻定论不可信，显式回落 auto（同时清掉
   //   上一轮可能写死的 main），素材同步完成后由后端自动补判，判定干净即用规格原图；
-  // - 其余（无规格图 / 规格图过多 / 规格原图非 1:1 / OCR 失败）：统一用商品主图（main）。
+  // - 其余（无规格图 / 规格图过多 / 规格原图非 1:1 / OCR 失败）：记 auto——导出侧不可用的
+  //   原图仍回退主图，但「AI 重绘」命中这些变种时会覆盖成无文字方图。不能记 main：
+  //   main 是「用户主动选全用主图」的语义，会跳过重绘；
+  // - 用户确认跳过检测（skipped）：统一记 main，本批 SKU 图直接用生成后的主图。
   const skuPlan = useMemo(() => {
     const classification: Record<number, 'source' | 'main' | 'auto'> = {};
     const exclusions: Record<number, string[]> = {};
@@ -629,11 +633,48 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         classification[id] = 'source';
         continue;
       }
-      classification[id] = item.status === 'clean' ? 'source' : 'main';
+      classification[id] = item.status === 'clean'
+        ? 'source'
+        : item.status === 'skipped' ? 'main' : 'auto';
     }
     return { classification, exclusions };
   }, [initialDraftIds, skuResults, skuCheckDecided, optimizeSku]);
   const skuOptimizedCount = Object.keys(skuPlan.exclusions).length;
+
+  /**
+   * 处理前提醒的 SKU 重绘规模：检测结论里判不通过的变种才重绘，同一张原图只算 1 张、
+   * 每链接最多 4 张；无规格图的链接用商品主图重绘算 1 张；用户选了「全用主图」或
+   * 等待同步（结论未定）的链接不重绘。每 4 张一组，额外计费 2 积分/组。
+   */
+  const skuRedrawPlan = useMemo(() => {
+    let images = 0;
+    for (const id of initialDraftIds || []) {
+      const item = skuResults[id];
+      if (!item || item.status === 'pending_sync') continue;
+      const mode = skuPlan.classification[id];
+      if (!mode || mode === 'main') continue;
+      if ((item.sku_image_count || 0) <= 0) {
+        images += 1; // 无 SKU 图：用商品主图重绘 1 张，整条链接复用
+        continue;
+      }
+      if (item.all_sku_chinese) {
+        images += Math.min(4, Math.max(1, item.sku_image_count || 1));
+        continue;
+      }
+      const excluded = new Set(skuPlan.exclusions[id] || []);
+      const keys = new Set<string>();
+      for (const key of [
+        ...(item.chinese_variant_keys || []),
+        ...(item.needs_normalize_variant_keys || []),
+        ...(item.not_square_variant_keys || []),
+      ]) {
+        if (!excluded.has(key)) keys.add(key);
+      }
+      images += Math.min(4, keys.size);
+    }
+    const groups = Math.ceil(images / REDRAW_GROUP_SIZE);
+    return { images, groups, credits: groups * REDRAW_CREDITS_PER_GROUP };
+  }, [initialDraftIds, skuResults, skuPlan]);
 
   const notify = (ok: string) => { setMessage(ok); setError(''); };
   const fail = (err: unknown) => { setError(err instanceof Error ? err.message : String(err)); setMessage(''); };
@@ -1170,6 +1211,14 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
             <p className="pp-start-confirm-line">
               本批次共计 <b>{pendingLinkCount}</b> 条链接，共 <b>{pendingSkuCount}</b> 个 SKU，是否继续处理？
             </p>
+            {skuRedrawPlan.images > 0 && (
+              <p className="pp-start-confirm-line pp-start-confirm-redraw">
+                其中预计需 AI 重绘 <b>{skuRedrawPlan.images}</b> 张 SKU 图（单张或不足 {REDRAW_GROUP_SIZE} 张
+                也按 4 宫格出图，空白格自动留白）；每重做 {REDRAW_GROUP_SIZE} 张为一组，额外计费{' '}
+                <b>{REDRAW_CREDITS_PER_GROUP}</b> 积分 —— 共 <b>{skuRedrawPlan.groups}</b> 组，合计{' '}
+                <b>{skuRedrawPlan.credits}</b> 积分。
+              </p>
+            )}
             <p className="pp-start-confirm-hint">SKU 过多会导致后续低配置电脑处理卡顿。</p>
             <div className="pp-start-confirm-actions">
               <button

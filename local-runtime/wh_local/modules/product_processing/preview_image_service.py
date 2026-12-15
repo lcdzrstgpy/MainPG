@@ -3447,6 +3447,31 @@ class PreviewImageService:
                 return None
         return None
 
+    def redraw_task_sku_images(self, task_id: int, *, workspace_id: str) -> int:
+        """处理阶段预热：按任务全体链接生成 SKU 重绘图并落盘缓存（不发布）。
+
+        用户口径（2026-12-15）：SKU 规格图重做属于「生图环节」，任务出图完成后就该生成，
+        预检/导出只复用成品，不再等用户点确认才现场生图。这里不发布公网 URL（预检单图
+        与导出回填时再发布），也不改导出口径——命中缓存的组不会重复付费。
+        """
+        service = self.sku_redraw
+        if service is None or int(task_id or 0) <= 0:
+            return 0
+        try:
+            links = self._sku_redraw_links(int(task_id), None, workspace_id)
+        except Exception:  # noqa: BLE001 - 任务/草稿读失败时跳过预热，回退预检生成
+            logger.warning("sku redraw task links failed task=%s", task_id, exc_info=True)
+            return 0
+        if not links:
+            return 0
+        results = service.redraw(
+            links,
+            workspace_id=workspace_id,
+            budget_key=self._sku_redraw_budget_key(workspace_id, int(task_id), 0),
+            publish=False,
+        )
+        return len(results)
+
     def _sku_redraw_groups_for_draft(
         self, draft_id: int, workspace_id: str,
     ) -> tuple[list[sku_redraw_domain.RedrawGroup], str]:
@@ -3476,7 +3501,7 @@ class PreviewImageService:
         return groups, budget_key
 
     def _sku_redraw_links(
-        self, task_id: int, draft_id: int, workspace_id: str,
+        self, task_id: int, draft_id: int | None, workspace_id: str,
     ) -> list[sku_redraw_domain.RedrawLink]:
         """按任务收集各链接的重绘槽位；任务不可用时只收集当前链接。"""
         items: list[Mapping[str, Any]] = []
@@ -3489,10 +3514,10 @@ class PreviewImageService:
                 item for item in (task or {}).get("items") or []
                 if item.get("product_draft_id") is not None
             ]
-        if not items:
+        if not items and draft_id is not None:
             items = [{"product_draft_id": int(draft_id)}]
         draft_ids = [int(item["product_draft_id"]) for item in items]
-        if int(draft_id) not in draft_ids:
+        if draft_id is not None and int(draft_id) not in draft_ids:
             draft_ids.append(int(draft_id))
         try:
             drafts_by_id = {
@@ -3515,8 +3540,13 @@ class PreviewImageService:
                     records = raw_payload.get("source_variant_records")
             if not records:
                 continue
-            overrides = draft.get("image_overrides")
+            overrides = draft.get("preview_overrides")
             overrides = overrides if isinstance(overrides, Mapping) else {}
+            # 与导出侧同口径：用户主动选「全用主图」或严格只用原图时不重绘，避免白烧额度。
+            if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+                continue
+            if bool(overrides.get("strict_sku_source")):
+                continue
             sku_state = self._row_sku_availability(current_id, workspace_id, drafts_by_id)
             link = self._sku_redraw_link(
                 draft_id=current_id,

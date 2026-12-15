@@ -167,8 +167,6 @@ export function PrecheckSkuManager({
   const [cropBusy, setCropBusy] = useState(false);
   const [cropPreparing, setCropPreparing] = useState(false);
   const [cropError, setCropError] = useState('');
-  /** 用户是否已确认本批次 AI 重绘规模（张数 / 组数 / 额外积分）；未确认不触发生图。 */
-  const [redrawAck, setRedrawAck] = useState(false);
 
   const rows = items
     .map((item) => {
@@ -609,7 +607,7 @@ export function PrecheckSkuManager({
           </div>
 
           {redrawSummary.images > 0 && (
-            <div className={`sku-batch-redraw${redrawAck ? ' is-confirmed' : ''}`}>
+            <div className="sku-batch-redraw is-confirmed">
               <div>
                 <strong>本批次需重做 {redrawSummary.images} 张 SKU 图</strong>
                 <span>
@@ -618,15 +616,7 @@ export function PrecheckSkuManager({
                   本批次共 {redrawSummary.groups} 组，合计 <b>{redrawSummary.credits}</b> 积分。
                 </span>
               </div>
-              {redrawAck
-                ? <span className="sku-batch-redraw-state">已确认计费，正在生成重绘图…</span>
-                : (
-                  <button
-                    type="button"
-                    className="btn-mini primary"
-                    onClick={() => setRedrawAck(true)}
-                  >确认生成（{redrawSummary.credits} 积分）</button>
-                )}
+              <span className="sku-batch-redraw-state">随处理生成，未命中时自动补生成</span>
             </div>
           )}
 
@@ -813,11 +803,11 @@ export function PrecheckSkuManager({
                         && !entry.overrideUrl
                         && row.redraw.keys.has(entry.key);
                       /**
-                       * 检测不通过的规格图导出时会先 AI 重绘（无文字 800×800 方图），这里直接
-                       * 显示导出成品，不必先导出表格才知道效果。超出每链接 4 张上限、重绘失败
-                       * 或校验不通过的变种回退避让裁剪 / 商品主图，预览同样照实显示。
+                       * 检测不通过的规格图在任务出图阶段就已按批次生成（无文字 800×800 方图），
+                       * 这里直接显示导出成品；未命中缓存时会自动补生成一次。超出每链接 4 张
+                       * 上限、重绘失败或校验不通过的变种回退避让裁剪 / 商品主图，预览照实显示。
                        */
-                      const willRedraw = redrawAck && redrawTarget;
+                      const willRedraw = redrawTarget;
                       const effective = willRedraw
                         ? {
                           ...resolved,
@@ -886,13 +876,8 @@ export function PrecheckSkuManager({
                               </span>
                             )}
                             {willRedraw && (
-                              <span className="precheck-sku-badge tone-cropped" title="该 SKU 规格图检测不通过（含中文/非方图），导出时会 AI 重绘成无文字的 800×800 方图，此处显示的就是导出成品">
+                              <span className="precheck-sku-badge tone-cropped" title="该 SKU 规格图检测不通过（含中文/非方图），已按批次 AI 重绘成无文字的 800×800 方图，此处显示的就是导出成品">
                                 导出 AI 重绘
-                              </span>
-                            )}
-                            {redrawTarget && !redrawAck && (
-                              <span className="precheck-sku-badge tone-cropped" title={`该 SKU 规格图检测不通过；确认本批次 ${redrawSummary.credits} 积分后会 AI 重绘成无文字 800×800 方图`}>
-                                AI 重绘待确认
                               </span>
                             )}
                             {uncropable && (

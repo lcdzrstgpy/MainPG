@@ -2518,6 +2518,9 @@ class ProductProcessingService:
         self._submission_lock = threading.RLock()
         self._task_worker_lock = threading.Lock()
         self._task_workers: dict[tuple[str, int], threading.Thread] = {}
+        # SKU 重绘预热：任务出图完成后按批次生成 SKU 规格图（同一任务只跑一份）。
+        self._task_sku_redraw_lock = threading.Lock()
+        self._task_sku_redraw_workers: dict[int, threading.Thread] = {}
         # 预检「单图重做」后台作业表：job_id -> 进度/结果（进程内，重启即弃）。
         self._preview_regen_jobs: dict[str, dict[str, Any]] = {}
         self._preview_regen_jobs_lock = threading.Lock()
@@ -14331,7 +14334,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         全部可裁剪变种重新计算，与导出时相同，因此预览图就是最终图。
         """
         draft = self.get_draft(draft_id, workspace_id)
-        overrides = draft.get("image_overrides") or {}
+        overrides = draft.get("preview_overrides") or {}
         if not isinstance(overrides, Mapping):
             overrides = {}
         manual = str((overrides.get("variant_image_urls") or {}).get(variant_key) or "").strip()
@@ -16272,6 +16275,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 补跑轮仍在进行时不入队，等最后终态。
             self._enqueue_failure_diagnostics(task_id, workspace_id)
         self._cleanup_terminal_billing_state(task_id)
+        # SKU 规格图重做属于「生图环节」：批次出图完成后按整批链接规划并生成（后台执行，
+        # 预检单图/导出直接复用缓存），不再等用户打开预检页点确认才现场生图。
+        if not preflight_only:
+            self._launch_task_sku_redraws(task_id, workspace_id)
         # 本地 AI 处理日志：批次终态汇总（成功/失败/跳过/待关注 + 产物文件）。
         try:
             _state = dict(settings.get("_auto_repull") or {})
@@ -16288,6 +16295,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001
             pass
         return completed_task
+
+    def _launch_task_sku_redraws(self, task_id: int, workspace_id: str) -> None:
+        """任务出图完成后按批次预热 SKU 重绘图（后台线程，失败不影响任务终态）。
+
+        与「导出预检时现场生成」相比，放在这里的好处是：SKU 可用性检测在开始处理前已
+        完成，出图结束即可按整批链接四宫格规划生成；预检页打开时成品已在缓存里，导出
+        回填直接复用，不再让用户等待生图。同一任务只跑一份，重试/补跑不会重复占用额度。
+        """
+        key = int(task_id)
+        def _run() -> None:
+            try:
+                count = self.preview_images.redraw_task_sku_images(
+                    key, workspace_id=workspace_id
+                )
+                if count:
+                    business_logger("ai_processing").info(
+                        "SKU 规格图生成完成 | task_id=%s | 成品数=%s", key, count
+                    )
+            except Exception:  # noqa: BLE001 - 预热失败只影响体验，预检仍可现场生成
+                _LOGGER.warning("sku redraw warmup failed task=%s", key, exc_info=True)
+            finally:
+                with self._task_sku_redraw_lock:
+                    self._task_sku_redraw_workers.pop(key, None)
+
+        with self._task_sku_redraw_lock:
+            current = self._task_sku_redraw_workers.get(key)
+            if current is not None and current.is_alive():
+                return
+            worker = threading.Thread(
+                target=_run, daemon=True, name=f"pp-sku-redraw-{key}"
+            )
+            self._task_sku_redraw_workers[key] = worker
+        worker.start()
 
     def _enqueue_failure_diagnostics(self, task_id: int, workspace_id: str) -> None:
         """把任务终态失败明细写入本地 outbox（由后台分发器上传服务器）。
