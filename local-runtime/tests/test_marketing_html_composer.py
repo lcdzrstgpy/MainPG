@@ -279,10 +279,12 @@ def test_skeleton_s2_uses_numbered_benefits_and_keeps_product_complete() -> None
     assert ">1</span>" in html and ">2</span>" in html
     assert "Cuts cleanly through 2.5mm wire" in html
     assert "svg" not in html.split("left:63%")[1], "右栏不再画渐变小图标"
-    # 左图 contain + 同图模糊底；产品两端不再被竖卡裁掉
-    assert "object-fit:contain" in html and "filter:blur(30px)" in html
-    # 列表撑满整栏（不留底部空白）
-    assert "flex:1;min-height:0" in html
+    # 左图 contain + 干净暖灰渐变底，长条产品两端不被裁切
+    assert "object-fit:contain" in html and "radial-gradient(ellipse" in html
+    assert "filter:blur(30px)" not in html
+    # 右侧卡片保持受控高度并在栏内均衡分布
+    assert "minmax(148px,210px)" in html
+    assert "align-content:center" in html and "width:100%" in html
 
 
 def test_skeleton_s2_headline_hero_keeps_rail_numbers_without_fake_photo_markers() -> None:

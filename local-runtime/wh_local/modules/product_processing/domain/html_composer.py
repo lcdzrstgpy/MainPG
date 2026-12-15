@@ -1460,15 +1460,16 @@ def _rail_benefit_rows(
 
     rows = _rail_rows(benefits, items)
     return "".join(
-        f'<div style="flex:1;min-height:0;display:flex;align-items:center;gap:18px;'
-        f'padding:0 18px;border-radius:22px;background:#f7f4ee">'
+        f'<div style="width:100%;flex:0 0 auto;min-height:112px;display:flex;align-items:center;gap:18px;'
+        f'padding:18px 24px;border-radius:22px;background:linear-gradient(110deg,#f7f4ee,#fbfaf7);'
+        f'border:1px solid rgba(28,30,34,.05);box-shadow:0 8px 22px rgba(38,30,20,.045)">'
         f'<span style="width:{dot}px;height:{dot}px;flex:0 0 {dot}px;border-radius:50%;'
         f'background:linear-gradient(160deg,{accent_light},{accent});color:#fff;'
         f'font-size:{int(dot * 0.48)}px;font-weight:800;line-height:1;'
         f'display:flex;align-items:center;justify-content:center">{index + 1}</span>'
         f'<div style="display:flex;flex-direction:column;gap:6px;min-width:0">'
         f'<b style="font-size:{title_size}px;line-height:1.1;text-transform:uppercase;'
-        f'letter-spacing:.2px;color:#1c1e22;overflow-wrap:anywhere">{_escape(title)}</b>'
+        f'letter-spacing:.2px;color:#1c1e22;overflow-wrap:anywhere;word-break:normal">{_escape(title)}</b>'
         + (
             f'<span style="font-size:{detail_size}px;line-height:1.25;'
             f'color:rgba(28,30,34,.62);display:-webkit-box;-webkit-line-clamp:3;'
@@ -1979,7 +1980,7 @@ def build_skeleton_html(
             f"</div>{content}</div>"
         )
     elif sk == "S2":
-        # 右侧信息栏：编号 + 优点标题 + 一句买家收益，列表 flex:1 撑满整栏。
+        rail_row_count = len(_rail_rows(benefits, items))
         rows = _rail_benefit_rows(
             benefits, items, accent=accent, accent_light=accent_light
         )
@@ -1987,8 +1988,7 @@ def build_skeleton_html(
         # 引线版式需要精确对位，保持 cover。
         hero_fit = "cover" if key == "callout_ring" else "contain"
         hero_backdrop = (
-            f'<img src="{hero_url}" style="position:absolute;inset:-8%;width:116%;'
-            f'height:116%;object-fit:cover;filter:blur(30px) brightness(.96)">'
+            '<div style="position:absolute;inset:0;background:radial-gradient(ellipse at 50% 40%,#fff 0%,#e5e0d6 76%,#d8d1c4 100%)"></div>'
             if hero_fit == "contain"
             else ""
         )
@@ -2001,14 +2001,15 @@ def build_skeleton_html(
             f'object-fit:{hero_fit};object-position:{s2_position}">'
             f"{markers}</div>"
             f'<div style="position:absolute;left:63%;right:4%;top:5%;height:90%;background:#fff;'
-            f'border-radius:40px;padding:38px 34px;box-shadow:0 30px 70px rgba(60,48,32,.12);'
+            f'border-radius:40px;padding:36px 32px;box-shadow:0 30px 70px rgba(60,48,32,.12);'
             f'display:flex;flex-direction:column">'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40" '
             f'style="font-size:{spec["h1"]}px;line-height:.96;letter-spacing:-1.5px;text-transform:uppercase;color:#1c1e22">'
             f"{headline_html}</h1>"
-            f'<div style="width:120px;height:7px;border-radius:99px;margin:16px 0 22px;'
+            f'<div style="width:120px;height:7px;border-radius:99px;margin:16px 0 18px;'
             f'background:linear-gradient(90deg,{accent_light},{accent})"></div>'
-            f'<div style="display:flex;flex-direction:column;gap:{spec["gap"]}px;flex:1;min-height:0">'
+            f'<div style="display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:repeat({max(1, rail_row_count)},minmax(148px,210px));'
+            f'align-content:center;justify-content:stretch;gap:18px;flex:1;min-height:0;padding:24px 0">'
             f'{rows}</div>'
             f"</div>"
         )
