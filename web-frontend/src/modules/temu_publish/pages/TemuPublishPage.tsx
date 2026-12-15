@@ -1254,6 +1254,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       return [
         {
           ...row,
+          thumbUrl: variants[0]?.image || row.thumbUrl,
           extCode: skuFieldOf(prefill, row.colorName, row.sizeName, "sku", row.extCode) || row.extCode,
           supplierPrice:
             skuFieldOf(prefill, row.colorName, row.sizeName, "declared_price", row.supplierPrice) ||

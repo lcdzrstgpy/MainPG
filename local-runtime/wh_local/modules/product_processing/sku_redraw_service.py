@@ -211,6 +211,55 @@ class SkuRedrawService:
                 return panels.get(_slot_key(cell.slot))
         return None
 
+    def cached_panels_for_draft(self, draft_id: int) -> dict[str, bytes]:
+        """只读缓存：返回该链接所有已落盘的重绘成品（变种键 → 图片字节）。
+
+        成品库/发布页展示与提交 SKU 图时用：只读缓存，不触发生图、不消耗积分，
+        也不依赖本次进程内的分组/预算状态。
+        """
+        target = int(draft_id or 0)
+        result: dict[str, bytes] = {}
+        if target <= 0:
+            return result
+        try:
+            meta_paths = sorted(self._cache_root.glob("*/*.json"))
+        except OSError:
+            return result
+        for meta_path in meta_paths:
+            try:
+                meta = json.loads(meta_path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or str(meta.get("status") or "") != "ok":
+                continue
+            panels = meta.get("panels")
+            if not isinstance(panels, list):
+                continue
+            directory = meta_path.parent
+            for item in panels:
+                if not isinstance(item, dict):
+                    continue
+                slot = item.get("slot") or []
+                if not isinstance(slot, list) or len(slot) != 2:
+                    continue
+                try:
+                    slot_draft = int(slot[0])
+                except (TypeError, ValueError):
+                    continue
+                if slot_draft != target:
+                    continue
+                variant_key = str(slot[1])
+                file_name = str(item.get("file") or "")
+                if not variant_key or not file_name or variant_key in result:
+                    continue
+                try:
+                    content = (directory / file_name).read_bytes()
+                except OSError:
+                    continue
+                if content:
+                    result[variant_key] = content
+        return result
+
     # ------------------------------------------------------------------ 预算
     def _remaining_budget(self, budget_key: str) -> int:
         with self._budget_lock:

@@ -3447,6 +3447,93 @@ class PreviewImageService:
                 return None
         return None
 
+    def cached_sku_redraw_urls(
+        self,
+        draft: Mapping[str, Any],
+        records: Sequence[Mapping[str, Any]],
+        workspace_id: str,
+    ) -> dict[str, str]:
+        """成品库/发布页：该链接已生成的重绘成品 → 公网 URL（变种导出键 → URL）。
+
+        只读本地缓存并复用公共发布回执表，不触发生图，不额外消耗积分。规则与预检/导出
+        一致：严格原图、全部用主图、人工改图与已剔除的变种都不被覆盖；同图多变种与
+        无 SKU 图链接共用同一张成品。
+        """
+        service = self.sku_redraw
+        if service is None or not records:
+            return {}
+        overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        overrides = overrides if isinstance(overrides, Mapping) else {}
+        if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+            return {}
+        if bool(overrides.get("strict_sku_source")):
+            return {}
+        manual_keys = {
+            str(key).strip()
+            for key in (overrides.get("variant_image_urls") or {})
+            if str(key or "").strip()
+        }
+        excluded_keys = {
+            str(key).strip()
+            for key in (overrides.get("excluded_variant_keys") or [])
+            if str(key or "").strip()
+        }
+        try:
+            draft_id = int(draft.get("id") or 0)
+        except (TypeError, ValueError):
+            draft_id = 0
+        if draft_id <= 0:
+            return {}
+        try:
+            panels = service.cached_panels_for_draft(draft_id)
+        except Exception:  # noqa: BLE001 - 缓存读失败按未重绘处理
+            logger.warning("sku redraw cache scan failed draft=%s", draft_id, exc_info=True)
+            return {}
+        if not panels:
+            return {}
+        panel_urls: dict[str, str] = {}
+        for variant_key, content in panels.items():
+            url = self._publish_bytes_best_effort(content, "image/jpeg", workspace_id)
+            if url:
+                panel_urls[variant_key] = url
+        if not panel_urls:
+            return {}
+        fallback = self._sku_redraw_link_fallback(draft)
+        records_by_key: dict[str, Mapping[str, Any]] = {}
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if key:
+                records_by_key[key] = record
+        by_image: dict[str, str] = {}
+        panel_fallback_url = ""
+        for variant_key, url in panel_urls.items():
+            record = records_by_key.get(variant_key)
+            record_image = str((record or {}).get("image_url") or "").strip()
+            image = record_image or fallback
+            if image:
+                by_image.setdefault(image, url)
+            if record is not None and not record_image and not panel_fallback_url:
+                panel_fallback_url = url
+        resolved: dict[str, str] = {}
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key in manual_keys or key in excluded_keys:
+                continue
+            url = panel_urls.get(key)
+            if not url:
+                record_image = str(record.get("image_url") or "").strip()
+                image = record_image or fallback
+                url = by_image.get(image, "") if image else ""
+                if not url and not record_image:
+                    url = panel_fallback_url
+            if url:
+                resolved[key] = url
+        return resolved
+
     def redraw_task_sku_images(self, task_id: int, *, workspace_id: str) -> int:
         """处理阶段预热：按任务全体链接生成 SKU 重绘图并落盘缓存（不发布）。
 

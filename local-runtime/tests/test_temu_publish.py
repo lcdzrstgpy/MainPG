@@ -3688,6 +3688,33 @@ def test_draft_extra_fields_keeps_every_variant(tmp_path: Path) -> None:
     assert third["size"] == "M"
 
 
+def test_draft_extra_fields_prefers_manual_and_redraw_variant_images() -> None:
+    """发布页变种图：人工覆盖 > AI 重绘成品 > 原始规格图。"""
+    from wh_local.modules.temu_publish.library import _draft_extra_fields
+
+    draft = {
+        "raw_payload": {
+            "source_variant_records": [
+                {"sku_id": "S1", "attributes": {"颜色": "黑"}, "price_cny": "10", "image_url": "https://img/1.jpg"},
+                {"sku_id": "S2", "attributes": {"颜色": "白"}, "price_cny": "10", "image_url": "https://img/2.jpg"},
+                {"sku_id": "S3", "attributes": {"颜色": "灰"}, "price_cny": "10", "image_url": "https://img/3.jpg"},
+            ]
+        },
+        "preview_overrides": {
+            "variant_image_urls": {"S2": "https://cos/manual-2.jpg"},
+        },
+    }
+    fields = _draft_extra_fields(
+        draft,
+        redraw_urls={
+            "S1": "https://cos/redraw-1.jpg",
+            "S2": "https://cos/redraw-2.jpg",
+        },
+    )
+    images = [item["image"] for item in fields["variants"]]
+    assert images == ["https://cos/redraw-1.jpg", "https://cos/manual-2.jpg", "https://img/3.jpg"]
+
+
 def test_draft_extra_fields_tolerates_empty_payload() -> None:
     """草稿没有变体记录时不要炸，返回空列表即可。"""
     from wh_local.modules.temu_publish.library import _draft_extra_fields

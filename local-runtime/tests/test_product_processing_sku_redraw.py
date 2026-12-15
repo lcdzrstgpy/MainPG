@@ -241,6 +241,84 @@ def test_blank_cells_are_not_checked_against_duplicate_panels(tmp_path) -> None:
     assert "本次只有 2 件商品" in media.prompts[0]
 
 
+def test_cached_panels_for_draft_reads_ok_cache_only(tmp_path) -> None:
+    """成品库/发布页只读缓存：按链接取已落盘重绘成品，不触发生图。"""
+    media = _FakeMedia(grid=_grid_bytes(("red", "green", "white", "white")))
+    service, _ = _service(tmp_path, media)
+    links = [
+        _link(7, [_slot(7, "A", "https://cdn/a.jpg"), _slot(7, "B", "https://cdn/b.jpg")]),
+    ]
+    assert service.redraw(links, workspace_id="local", budget_key="t1", publish=False) == {}
+    assert media.calls == 1
+
+    panels = service.cached_panels_for_draft(7)
+    assert sorted(panels) == ["A", "B"]
+    assert media.calls == 1
+    assert service.cached_panels_for_draft(8) == {}
+
+
+def test_cached_sku_redraw_urls_maps_shared_and_fallback_variants() -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    class _Cache:
+        def __init__(self, panels: dict[str, bytes]) -> None:
+            self._panels = panels
+
+        def cached_panels_for_draft(self, draft_id: int) -> dict[str, bytes]:
+            assert draft_id in {7, 8}
+            return dict(self._panels)
+
+    def _resolver(panels: dict[str, bytes], *, draft: dict, records: list[dict]) -> dict[str, str]:
+        fake = SimpleNamespace(
+            sku_redraw=_Cache(panels),
+            _sku_redraw_link_fallback=lambda _draft: "https://img/main.jpg",
+            _publish_bytes_best_effort=lambda content, content_type, workspace_id: (
+                "https://cos/redraw-a.jpg" if content == b"panel-a" else ""
+            ),
+        )
+        return PreviewImageService.cached_sku_redraw_urls(fake, draft, records, "local")
+
+    # 同图变种 B 复用 A 的成品；C 没有重绘成品、D 是人工覆盖，都不被重绘 URL 顶掉。
+    draft = {
+        "id": 7,
+        "preview_overrides": {"variant_image_urls": {"D": "https://cos/manual-d.jpg"}},
+    }
+    records = [
+        {"sku_id": "A", "image_url": "https://img/a.jpg"},
+        {"sku_id": "B", "image_url": "https://img/a.jpg"},
+        {"sku_id": "C", "image_url": "https://img/c.jpg"},
+        {"sku_id": "D", "image_url": "https://img/d.jpg"},
+    ]
+    assert _resolver({"A": b"panel-a"}, draft=draft, records=records) == {
+        "A": "https://cos/redraw-a.jpg",
+        "B": "https://cos/redraw-a.jpg",
+    }
+
+    # 无 SKU 图链接：全部变种（记录里图片都为空）复用按主图重绘的那一张成品。
+    empty_records = [
+        {"sku_id": "5272363778398", "image_url": ""},
+        {"sku_id": "5278114064025", "image_url": ""},
+        {"sku_id": "6065380341916", "image_url": ""},
+    ]
+    assert _resolver(
+        {"5272363778398": b"panel-a"},
+        draft={"id": 8, "preview_overrides": {}},
+        records=empty_records,
+    ) == {
+        "5272363778398": "https://cos/redraw-a.jpg",
+        "5278114064025": "https://cos/redraw-a.jpg",
+        "6065380341916": "https://cos/redraw-a.jpg",
+    }
+
+    # 严格原图 / 全部用主图：不覆盖。
+    strict_draft = {"id": 7, "preview_overrides": {"strict_sku_source": True}}
+    assert _resolver({"A": b"panel-a"}, draft=strict_draft, records=records) == {}
+    main_draft = {"id": 7, "preview_overrides": {"variant_image_mode": "main"}}
+    assert _resolver({"A": b"panel-a"}, draft=main_draft, records=records) == {}
+
+
 def test_repeated_filled_panels_are_rejected_and_cached_as_failure(tmp_path) -> None:
     """有商品的格子重复 = 结构性坏图：判失败、回退裁剪，并落失败标记避免反复撞。"""
     media = _FakeMedia(grid=_grid_bytes(("red", "red", "red", "red")))
