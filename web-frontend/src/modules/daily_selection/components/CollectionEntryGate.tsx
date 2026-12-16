@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
+import {
+  fetchSensitiveWords,
+  parseSensitiveWordsInput,
+  saveSensitiveWords,
+} from "../../../shared/api/sensitiveWords";
 
 export type CollectionGateMode = "daily" | "shop" | "plugin";
 
@@ -115,6 +121,79 @@ export function CollectionEntryGate({ onEnter }: Props) {
   const spriteRef = useRef<HTMLCanvasElement | null>(null);
   const [hovered, setHovered] = useState<CollectionGateMode | null>(null);
   const motionOkay = useMotionAllowed();
+
+  // 敏感词库：用户自行维护，采集过滤与草稿池一键剔除共用同一份。
+  const [sensitiveOpen, setSensitiveOpen] = useState(false);
+  const [sensitiveWords, setSensitiveWords] = useState<string[]>([]);
+  const [sensitiveDraft, setSensitiveDraft] = useState("");
+  const [sensitiveLoading, setSensitiveLoading] = useState(false);
+  const [sensitiveSaving, setSensitiveSaving] = useState(false);
+  const [sensitiveError, setSensitiveError] = useState("");
+  const [sensitiveSaved, setSensitiveSaved] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchSensitiveWords()
+      .then((res) => {
+        if (!cancelled) setSensitiveWords(Array.isArray(res.words) ? res.words : []);
+      })
+      .catch(() => {
+        /* 读取失败不阻塞采集入口，打开弹窗时会重新拉取 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const openSensitiveDialog = useCallback(async () => {
+    setSensitiveOpen(true);
+    setSensitiveError("");
+    setSensitiveSaved(false);
+    setSensitiveLoading(true);
+    try {
+      const res = await fetchSensitiveWords();
+      const words = Array.isArray(res.words) ? res.words : [];
+      setSensitiveWords(words);
+      setSensitiveDraft(words.join("\n"));
+    } catch {
+      setSensitiveDraft((current) => current || sensitiveWords.join("\n"));
+      setSensitiveError("敏感词库读取失败，可稍后重试");
+    } finally {
+      setSensitiveLoading(false);
+    }
+  }, [sensitiveWords]);
+
+  const closeSensitiveDialog = useCallback(() => {
+    if (sensitiveSaving) return;
+    setSensitiveOpen(false);
+  }, [sensitiveSaving]);
+
+  const handleSaveSensitiveWords = useCallback(async () => {
+    const words = parseSensitiveWordsInput(sensitiveDraft);
+    setSensitiveSaving(true);
+    setSensitiveError("");
+    setSensitiveSaved(false);
+    try {
+      const res = await saveSensitiveWords(words);
+      const saved = Array.isArray(res.words) ? res.words : words;
+      setSensitiveWords(saved);
+      setSensitiveDraft(saved.join("\n"));
+      setSensitiveSaved(true);
+    } catch (err) {
+      setSensitiveError(err instanceof Error ? err.message : "敏感词库保存失败，请稍后重试");
+    } finally {
+      setSensitiveSaving(false);
+    }
+  }, [sensitiveDraft]);
+
+  useEffect(() => {
+    if (!sensitiveOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !sensitiveSaving) setSensitiveOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sensitiveOpen, sensitiveSaving]);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -345,7 +424,123 @@ export function CollectionEntryGate({ onEnter }: Props) {
             </span>
           </button>
         ))}
+        <button
+          type="button"
+          className="collection-gate-orb collection-gate-orb--sensitive"
+          data-mode="sensitive"
+          aria-label={`敏感词库：${sensitiveWords.length > 0 ? `已设置 ${sensitiveWords.length} 个词` : "点击添加敏感词"}，点击管理`}
+          onPointerEnter={() => setHovered(null)}
+          onClick={openSensitiveDialog}
+        >
+          <span className="collection-gate-orb-ring" aria-hidden="true" />
+          <span className="collection-gate-orb-body">
+            <span className="iconfont icon-filter" aria-hidden="true" />
+            <strong>敏感词库</strong>
+            <small className="collection-gate-orb-tagline">
+              {sensitiveWords.length > 0 ? `已设 ${sensitiveWords.length} 个词` : "点击设置"}
+            </small>
+          </span>
+          {sensitiveWords.length > 0 ? (
+            <span className="collection-gate-orb-badge" aria-hidden="true">
+              {sensitiveWords.length > 99 ? "99+" : sensitiveWords.length}
+            </span>
+          ) : null}
+        </button>
       </div>
+
+      {sensitiveOpen
+        ? createPortal(
+            <div
+              className="sensitive-words-mask"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) closeSensitiveDialog();
+              }}
+            >
+              <div
+                className="sensitive-words-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="sensitive-words-title"
+              >
+                <header className="sensitive-words-head">
+                  <div>
+                    <span className="sensitive-words-eyebrow">SENSITIVE WORDS · FILTER</span>
+                    <h3 id="sensitive-words-title">敏感词库</h3>
+                    <p>
+                      商品标题包含以下任意词语时：插件采集（整页）与整店采集会自动跳过；AI 处理草稿池可一键剔除命中的待处理商品。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="sensitive-words-close"
+                    aria-label="关闭敏感词库"
+                    onClick={closeSensitiveDialog}
+                    disabled={sensitiveSaving}
+                  >
+                    <i className="iconfont icon-close" aria-hidden="true" />
+                  </button>
+                </header>
+                <label className="sensitive-words-field">
+                  <span>每行一个词，也可用逗号、顿号分隔；匹配时不区分大小写</span>
+                  <textarea
+                    value={sensitiveDraft}
+                    onChange={(event) => {
+                      setSensitiveDraft(event.target.value);
+                      setSensitiveSaved(false);
+                    }}
+                    placeholder={"光\n电\nDIY\n定制"}
+                    rows={7}
+                    spellCheck={false}
+                    disabled={sensitiveSaving || sensitiveLoading}
+                  />
+                </label>
+                {sensitiveError ? <p className="sensitive-words-error">{sensitiveError}</p> : null}
+                {sensitiveSaved ? (
+                  <p className="sensitive-words-saved">已保存 {sensitiveWords.length} 个敏感词，立即生效</p>
+                ) : null}
+                <div className="sensitive-words-preview">
+                  {sensitiveLoading ? (
+                    <span className="sensitive-words-empty">正在读取敏感词库…</span>
+                  ) : sensitiveWords.length > 0 ? (
+                    <>
+                      {sensitiveWords.slice(0, 30).map((word) => (
+                        <span key={word} className="sensitive-words-chip">
+                          {word}
+                        </span>
+                      ))}
+                      {sensitiveWords.length > 30 ? (
+                        <span className="sensitive-words-chip">+{sensitiveWords.length - 30}</span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="sensitive-words-empty">还没有敏感词，填写后保存即可生效。</span>
+                  )}
+                </div>
+                <footer className="sensitive-words-actions">
+                  <span className="sensitive-words-count">当前 {sensitiveWords.length} 个词</span>
+                  <button
+                    type="button"
+                    className="sensitive-words-btn sensitive-words-btn--ghost"
+                    onClick={closeSensitiveDialog}
+                    disabled={sensitiveSaving}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="sensitive-words-btn sensitive-words-btn--primary"
+                    onClick={handleSaveSensitiveWords}
+                    disabled={sensitiveSaving || sensitiveLoading}
+                  >
+                    {sensitiveSaving ? "保存中…" : "保存敏感词"}
+                  </button>
+                </footer>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

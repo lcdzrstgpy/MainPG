@@ -31,6 +31,11 @@ from wh_local.data_collection.contracts import (
 from wh_local.data_collection.public_image_fetch import FetchedPublicImage, fetch_public_image
 from wh_local.config import default_config
 from wh_local.secrets import load_credential_config
+from wh_local.sensitive_words import (
+    draft_title_texts,
+    match_sensitive_word,
+    read_sensitive_words,
+)
 from wh_local.customer.contracts import (
     CustomerAuthRejected,
     CustomerAuthUnavailable,
@@ -10364,6 +10369,45 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     def delete_drafts(self, draft_ids: list[int] | None, workspace_id: str = "local") -> dict[str, Any]:
         ids = self.repository.delete_drafts(draft_ids, workspace_id)
         return {"deleted_count": len(ids), "ids": ids, "status": "deleted"}
+
+    def _sensitive_words(self) -> list[str]:
+        url = self.repository.database.engine.url
+        database = str(url.database or "")
+        if url.get_backend_name() == "sqlite" and database and database != ":memory:":
+            return read_sensitive_words(database)
+        return []
+
+    def purge_sensitive_drafts(self, workspace_id: str = "local") -> dict[str, Any]:
+        """按敏感词库一键软删草稿池里标题命中的待处理草稿（可撤回）。"""
+        words = self._sensitive_words()
+        if not words:
+            return {
+                "deleted_count": 0,
+                "ids": [],
+                "matched": [],
+                "words": [],
+                "status": "deleted",
+            }
+        drafts = self.repository.list_drafts_for_sensitive_filter("draft", workspace_id)
+        matched: list[dict[str, Any]] = []
+        for draft in drafts:
+            word = match_sensitive_word(draft_title_texts(draft), words)
+            if word:
+                matched.append(
+                    {
+                        "id": int(draft["id"]),
+                        "title": str(draft.get("title") or draft.get("product_name") or ""),
+                        "word": word,
+                    }
+                )
+        ids = self.repository.delete_drafts([item["id"] for item in matched], workspace_id) if matched else []
+        return {
+            "deleted_count": len(ids),
+            "ids": ids,
+            "matched": matched,
+            "words": words,
+            "status": "deleted",
+        }
 
     def purge_drafts(self, draft_ids: list[int], workspace_id: str = "local") -> dict[str, Any]:
         """物理删除草稿并释放空间（不可恢复）。"""

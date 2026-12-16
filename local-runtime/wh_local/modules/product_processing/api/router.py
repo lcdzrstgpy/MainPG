@@ -640,6 +640,13 @@ def create_product_processing_router(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "draft_ids is required")
         return service.delete_drafts(None if body.delete_all else body.draft_ids, _workspace(workspace_id))
 
+    @router.post("/drafts/purge-sensitive")
+    def purge_sensitive_drafts(
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        """按敏感词库一键剔除（软删，可撤回）标题命中的待处理草稿。"""
+        return service.purge_sensitive_drafts(_workspace(workspace_id))
+
     @router.post("/drafts/restore")
     def restore_drafts(
         body: DraftRestoreRequest,

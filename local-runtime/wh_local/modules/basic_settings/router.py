@@ -6,7 +6,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from ...session import Actor, actor_from_authorization, require_admin
-from .schemas import ImageModelSelection, PodImageModelSelection, SystemConfigUpdate
+from ...sensitive_words import read_sensitive_words, save_sensitive_words
+from .schemas import (
+    ImageModelSelection,
+    PodImageModelSelection,
+    SensitiveWordsUpdate,
+    SystemConfigUpdate,
+)
 from .service import SystemConfigService
 
 
@@ -61,5 +67,18 @@ def create_router(database_path: Path) -> APIRouter:
         # 生成给桌面端/运行任务消费的发布摘要，暂不直接触发线上变更。
         require_admin(actor)
         return service.publish_manifest(actor_id=actor.id)
+
+    @router.get("/sensitive-words")
+    def get_sensitive_words(actor: Actor = Depends(actor_from_authorization)) -> dict[str, Any]:
+        # 采集入口的「敏感词」气泡与草稿池剔除共用这份词库。
+        return {"ok": True, "words": read_sensitive_words(database_path)}
+
+    @router.put("/sensitive-words")
+    def update_sensitive_words(
+        payload: SensitiveWordsUpdate,
+        actor: Actor = Depends(actor_from_authorization),
+    ) -> dict[str, Any]:
+        saved = save_sensitive_words(database_path, payload.words, actor_id=actor.id)
+        return {"ok": True, **saved, "message": "敏感词库已保存"}
 
     return router

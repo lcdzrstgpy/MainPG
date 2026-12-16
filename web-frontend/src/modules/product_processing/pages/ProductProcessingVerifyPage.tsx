@@ -571,6 +571,46 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     if (deletedBatch) void undoDelete();
   };
 
+  // 一键剔除敏感词商品：按采集入口维护的敏感词库匹配待处理草稿标题，后端软删后可撤回。
+  const purgeSensitiveDrafts = async () => {
+    if (!window.confirm(
+      '将按「敏感词库」匹配草稿池中所有待处理商品的标题，剔除命中敏感词的草稿（不区分大小写）。\n\n'
+      + '删除后可用「撤回删除」恢复。是否继续？',
+    )) return;
+    setLoading(true);
+    try {
+      const result = await ppRequest<{
+        deleted_count: number;
+        ids: number[];
+        matched: Array<{ id: number; title: string; word: string }>;
+        words: string[];
+      }>(ctx, `${API_BASE}/drafts/purge-sensitive`, { method: 'POST' });
+      const words = result.words || [];
+      if (!words.length) {
+        notify('敏感词库为空，请先在采集入口的「敏感词库」气泡中添加敏感词');
+        return;
+      }
+      const deletedIds = result.ids || [];
+      if (!deletedIds.length) {
+        notify(`已按 ${words.length} 个敏感词检查，没有命中待处理草稿`);
+        return;
+      }
+      const deletedSet = new Set(deletedIds);
+      setDeletedBatch({
+        ids: deletedIds,
+        selectedIds: Array.from(selectedIds).filter((id) => deletedSet.has(id)),
+      });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deletedIds) next.delete(id);
+        return next;
+      });
+      await refresh();
+      const hitWords = Array.from(new Set((result.matched || []).map((item) => item.word))).filter(Boolean);
+      notify(`已剔除 ${deletedIds.length} 条含敏感词（${hitWords.join('、') || '敏感词'}）的草稿，可点「撤回删除」恢复`);
+    } catch (err) { fail(err); } finally { setLoading(false); }
+  };
+
   const handleProcess = async (preflightOnly = false) => {
     if (!selectedIds.size) { setError('请先勾选需要处理的草稿'); return; }
     if (!confirmHiddenSelection(preflightOnly ? '预检' : '开始处理')) return;
@@ -677,6 +717,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
                   <button type="button" role="menuitem" onClick={() => { toggleSelectAllPage(); setMoreOpen(false); }} disabled={!pageDrafts.length}><i className={`iconfont ${allPageSelected ? 'icon-close-circle' : 'icon-select'}`} aria-hidden="true" />{allPageSelected ? '取消全选本页' : '全选本页'}</button>
                   <button type="button" role="menuitem" className={batchesOpen ? 'is-active' : ''} onClick={() => { setMoreOpen(false); setBatchesOpen((value) => !value); if (!batchesOpen) refreshBatches(); }} disabled={batchBusy}><i className="iconfont icon-appstore" aria-hidden="true" />采集批次{draftBatches.length ? `（${draftBatches.length}）` : ''}</button>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); openSkuBatch(); }} disabled={!selectedIds.size}><i className="iconfont icon-barcode" aria-hidden="true" />批量管理 SKU</button>
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); void purgeSensitiveDrafts(); }} disabled={loading || !selectableDrafts.length}><i className="iconfont icon-filter" aria-hidden="true" />一键剔除敏感词商品</button>
                   <button
                     type="button"
                     role="menuitem"

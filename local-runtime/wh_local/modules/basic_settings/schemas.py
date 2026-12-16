@@ -83,3 +83,9 @@ class SystemConfigUpdate(BaseModel):
     cos: CosConfig = Field(default_factory=CosConfig)
     limits: RuntimeLimits = Field(default_factory=RuntimeLimits)
     updates: UpdateConfig = Field(default_factory=UpdateConfig)
+
+
+class SensitiveWordsUpdate(BaseModel):
+    """敏感词库保存表单：一个词或短语一条，匹配时按子串（不区分大小写）。"""
+
+    words: list[str] = Field(default_factory=list)
