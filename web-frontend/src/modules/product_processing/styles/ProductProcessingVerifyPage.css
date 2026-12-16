@@ -798,6 +798,19 @@
   color: #3c657d;
 }
 
+/* ── 重量标签（仅采集到准确重量的草稿显示） ── */
+.pool-weight-info .pool-weight-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eefaf5;
+  border: 1px solid #c6ecdc;
+  color: #0f7c5a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* ── 底部补充信息 ── */
 .pool-extra {
   display: flex;

@@ -26,6 +26,7 @@ from ..sensitive_words import (
     candidate_matches_sensitive_word,
     read_sensitive_words,
 )
+from ..weight_filter import active_weight_limit, weight_limit_message
 from .link_collection import canonical_platform_url
 from .normalizer import normalize_detail_response
 from .plugin_queue import DataCollectionPluginQueue
@@ -892,6 +893,18 @@ class PluginOneBoundCaptureService:
             item.review_status = ""
             item.error_code = "sensitive_word"
             item.message = f"命中敏感词「{matched_word}」，已跳过"
+            return _item_response(item)
+        weight_message = weight_limit_message(
+            candidate, active_weight_limit(self._dependencies.database_path)
+        )
+        if weight_message:
+            # 已采集重量超过用户设置的上限：跳过为候选；无准确重量的商品不受影响。
+            item.status = "skipped"
+            item.outcome = "skipped"
+            item.candidate = None
+            item.review_status = ""
+            item.error_code = "weight_limit"
+            item.message = weight_message
             return _item_response(item)
         # 采集成功仅登记为候选，不直接写入草稿池；确认入池由用户在插件页手动完成。
         item.status = "succeeded"

@@ -13,6 +13,7 @@ from ..sensitive_words import (
     candidate_matches_sensitive_word,
     read_sensitive_words,
 )
+from ..weight_filter import active_weight_limit, weight_limit_violation
 from .contracts import DailySelectionCandidate
 from .normalizer import normalize_detail_response
 from .service import DailySelectionActor
@@ -462,6 +463,11 @@ class ShopCollectionWorker:
         )
         if matched_word:
             # 整店采集命中用户敏感词库：跳过写入草稿池。
+            return candidate, "skipped"
+        if weight_limit_violation(
+            candidate, active_weight_limit(self.repository.database_path)
+        ):
+            # 整店采集命中重量上限：跳过写入草稿池；无准确重量的商品照常保留。
             return candidate, "skipped"
         intake = self._intake(
             batch_id=batch.batch_id,

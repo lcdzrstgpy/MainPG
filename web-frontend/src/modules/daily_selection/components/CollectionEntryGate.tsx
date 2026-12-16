@@ -5,6 +5,11 @@ import {
   parseSensitiveWordsInput,
   saveSensitiveWords,
 } from "../../../shared/api/sensitiveWords";
+import {
+  fetchWeightFilter,
+  formatWeightGrams,
+  saveWeightFilter,
+} from "../../../shared/api/weightFilter";
 
 export type CollectionGateMode = "daily" | "shop" | "plugin";
 
@@ -131,11 +136,36 @@ export function CollectionEntryGate({ onEnter }: Props) {
   const [sensitiveError, setSensitiveError] = useState("");
   const [sensitiveSaved, setSensitiveSaved] = useState(false);
 
+  // 重量筛选：全局重量上限，采集时超重商品剔除；无准确重量的商品保留且不显示标签。
+  const [weightOpen, setWeightOpen] = useState(false);
+  const [weightEnabled, setWeightEnabled] = useState(false);
+  const [weightLimitText, setWeightLimitText] = useState("");
+  const [weightUnit, setWeightUnit] = useState<"g" | "kg">("g");
+  const [weightLoading, setWeightLoading] = useState(false);
+  const [weightSaving, setWeightSaving] = useState(false);
+  const [weightError, setWeightError] = useState("");
+  const [weightSaved, setWeightSaved] = useState(false);
+  const [weightSetting, setWeightSetting] = useState<{ enabled: boolean; max_grams: number | null }>({
+    enabled: false,
+    max_grams: null,
+  });
+
   useEffect(() => {
     let cancelled = false;
     fetchSensitiveWords()
       .then((res) => {
         if (!cancelled) setSensitiveWords(Array.isArray(res.words) ? res.words : []);
+      })
+      .catch(() => {
+        /* 读取失败不阻塞采集入口，打开弹窗时会重新拉取 */
+      });
+    fetchWeightFilter()
+      .then((res) => {
+        if (cancelled) return;
+        setWeightSetting({
+          enabled: Boolean(res.enabled) && res.max_grams != null,
+          max_grams: res.max_grams ?? null,
+        });
       })
       .catch(() => {
         /* 读取失败不阻塞采集入口，打开弹窗时会重新拉取 */
@@ -186,14 +216,78 @@ export function CollectionEntryGate({ onEnter }: Props) {
     }
   }, [sensitiveDraft]);
 
+  const openWeightDialog = useCallback(async () => {
+    setWeightOpen(true);
+    setWeightError("");
+    setWeightSaved(false);
+    setWeightLoading(true);
+    try {
+      const res = await fetchWeightFilter();
+      const enabled = Boolean(res.enabled) && res.max_grams != null;
+      setWeightEnabled(enabled);
+      setWeightSetting({ enabled, max_grams: res.max_grams ?? null });
+      if (res.max_grams != null && res.max_grams >= 1000) {
+        setWeightUnit("kg");
+        setWeightLimitText(String(Number((res.max_grams / 1000).toFixed(3))));
+      } else {
+        setWeightUnit("g");
+        setWeightLimitText(res.max_grams != null ? String(Number(res.max_grams.toFixed(1))) : "");
+      }
+    } catch {
+      setWeightError("重量筛选设置读取失败，可稍后重试");
+    } finally {
+      setWeightLoading(false);
+    }
+  }, []);
+
+  const closeWeightDialog = useCallback(() => {
+    if (weightSaving) return;
+    setWeightOpen(false);
+  }, [weightSaving]);
+
+  const handleSaveWeightFilter = useCallback(async () => {
+    const trimmed = weightLimitText.trim();
+    let grams: number | null = null;
+    if (trimmed !== "") {
+      const value = Number(trimmed);
+      if (!Number.isFinite(value) || value <= 0) {
+        setWeightError("请输入大于 0 的重量上限");
+        setWeightSaved(false);
+        return;
+      }
+      grams = weightUnit === "kg" ? value * 1000 : value;
+    }
+    if (weightEnabled && grams == null) {
+      setWeightError("启用重量筛选前请先填写重量上限");
+      setWeightSaved(false);
+      return;
+    }
+    setWeightSaving(true);
+    setWeightError("");
+    setWeightSaved(false);
+    try {
+      const res = await saveWeightFilter({ enabled: weightEnabled, max_grams: grams });
+      const enabled = Boolean(res.enabled) && res.max_grams != null;
+      setWeightSetting({ enabled, max_grams: res.max_grams ?? null });
+      setWeightEnabled(enabled);
+      setWeightSaved(true);
+    } catch (err) {
+      setWeightError(err instanceof Error ? err.message : "重量筛选设置保存失败，请稍后重试");
+    } finally {
+      setWeightSaving(false);
+    }
+  }, [weightLimitText, weightUnit, weightEnabled]);
+
   useEffect(() => {
-    if (!sensitiveOpen) return;
+    if (!sensitiveOpen && !weightOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !sensitiveSaving) setSensitiveOpen(false);
+      if (event.key !== "Escape") return;
+      if (sensitiveOpen && !sensitiveSaving) setSensitiveOpen(false);
+      if (weightOpen && !weightSaving) setWeightOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [sensitiveOpen, sensitiveSaving]);
+  }, [sensitiveOpen, sensitiveSaving, weightOpen, weightSaving]);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -446,7 +540,145 @@ export function CollectionEntryGate({ onEnter }: Props) {
             </span>
           ) : null}
         </button>
+        <button
+          type="button"
+          className="collection-gate-orb collection-gate-orb--weight"
+          data-mode="weight"
+          aria-label={`重量筛选：${
+            weightSetting.enabled && weightSetting.max_grams != null
+              ? `上限 ${formatWeightGrams(weightSetting.max_grams)}`
+              : "未启用"
+          }，点击设置`}
+          onPointerEnter={() => setHovered(null)}
+          onClick={openWeightDialog}
+        >
+          <span className="collection-gate-orb-ring" aria-hidden="true" />
+          <span className="collection-gate-orb-body">
+            <span className="iconfont icon-filter" aria-hidden="true" />
+            <strong>重量筛选</strong>
+            <small className="collection-gate-orb-tagline">
+              {weightSetting.enabled && weightSetting.max_grams != null
+                ? `上限 ${formatWeightGrams(weightSetting.max_grams)}`
+                : "未启用"}
+            </small>
+          </span>
+        </button>
       </div>
+
+      {weightOpen
+        ? createPortal(
+            <div
+              className="sensitive-words-mask"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) closeWeightDialog();
+              }}
+            >
+              <div
+                className="sensitive-words-dialog weight-filter-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="weight-filter-title"
+              >
+                <header className="sensitive-words-head">
+                  <div>
+                    <span className="sensitive-words-eyebrow">WEIGHT FILTER · LIMIT</span>
+                    <h3 id="weight-filter-title">重量筛选</h3>
+                    <p>
+                      采集商品若带有准确重量且超过上限，插件采集（整页）、整店采集与插件收录会自动跳过；没有准确重量的商品正常保留，且不显示重量标签。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="sensitive-words-close"
+                    aria-label="关闭重量筛选"
+                    onClick={closeWeightDialog}
+                    disabled={weightSaving}
+                  >
+                    <i className="iconfont icon-close" aria-hidden="true" />
+                  </button>
+                </header>
+                <label className="weight-filter-toggle">
+                  <input
+                    type="checkbox"
+                    checked={weightEnabled}
+                    onChange={(event) => {
+                      setWeightEnabled(event.target.checked);
+                      setWeightSaved(false);
+                    }}
+                    disabled={weightSaving || weightLoading}
+                  />
+                  <span>启用重量上限筛选（最重重量超过上限即剔除）</span>
+                </label>
+                <div className="sensitive-words-field">
+                  <span>重量上限阈值</span>
+                  <div className="weight-filter-input-row">
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      inputMode="decimal"
+                      value={weightLimitText}
+                      onChange={(event) => {
+                        setWeightLimitText(event.target.value);
+                        setWeightSaved(false);
+                      }}
+                      placeholder="例如 500"
+                      disabled={weightSaving || weightLoading}
+                    />
+                    <select
+                      value={weightUnit}
+                      onChange={(event) => {
+                        setWeightUnit(event.target.value === "kg" ? "kg" : "g");
+                        setWeightSaved(false);
+                      }}
+                      disabled={weightSaving || weightLoading}
+                      aria-label="重量上限单位"
+                    >
+                      <option value="g">克 (g)</option>
+                      <option value="kg">千克 (kg)</option>
+                    </select>
+                  </div>
+                </div>
+                <p className="weight-filter-hint">
+                  商品存在多个变体重量时按最重重量判断；草稿池卡片仅对采集到准确重量的商品显示「重量」栏目标签。
+                </p>
+                {weightError ? <p className="sensitive-words-error">{weightError}</p> : null}
+                {weightSaved ? (
+                  <p className="sensitive-words-saved">
+                    {weightEnabled && weightSetting.max_grams != null
+                      ? `已保存，重量上限 ${formatWeightGrams(weightSetting.max_grams)}，立即生效`
+                      : "已保存，重量筛选未启用"}
+                  </p>
+                ) : null}
+                <footer className="sensitive-words-actions">
+                  <span className="sensitive-words-count">
+                    {weightSetting.enabled && weightSetting.max_grams != null
+                      ? `当前上限 ${formatWeightGrams(weightSetting.max_grams)}`
+                      : "当前未启用"}
+                  </span>
+                  <button
+                    type="button"
+                    className="sensitive-words-btn sensitive-words-btn--ghost"
+                    onClick={closeWeightDialog}
+                    disabled={weightSaving}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="sensitive-words-btn sensitive-words-btn--primary"
+                    onClick={handleSaveWeightFilter}
+                    disabled={weightSaving || weightLoading}
+                  >
+                    {weightSaving ? "保存中…" : "保存设置"}
+                  </button>
+                </footer>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {sensitiveOpen
         ? createPortal(

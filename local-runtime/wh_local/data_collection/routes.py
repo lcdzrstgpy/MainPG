@@ -44,6 +44,7 @@ from .repository import (
 from .handoff import DailySelectionConfirmResult, DailySelectionHandoff
 from .link_collection import canonical_platform_url
 from .normalizer import normalize_detail_response, sanitize_raw_payload
+from ..weight_filter import active_weight_limit, weight_limit_message
 from .plugin_queue import DataCollectionPluginQueue, PluginCommand
 from .progress import (
     DailySelectionProgressTracker,
@@ -213,6 +214,17 @@ def register_daily_selection_routes(
     service = dependencies.build_service(
         existing_source_refs=_draft_pool_source_refs(plugin_draft_writer)
     )
+
+    def _weight_limit_skip_message(draft_payload: Mapping[str, Any]) -> str | None:
+        """插件直采入池前的重量上限校验；未配置或未启用时返回 None。"""
+        database_path = dependencies.database_path or getattr(
+            plugin_queue, "_database_path", None
+        )
+        if database_path is None:
+            return None
+        return weight_limit_message(
+            draft_payload, active_weight_limit(database_path)
+        )
 
     def actor_dependency(
         actor_value: Any = Depends(dependencies.resolve_actor),
@@ -718,8 +730,22 @@ def register_daily_selection_routes(
             workspace_id = plugin_queue.workspace_for_session(session_token)
         except PermissionError as error:
             raise HTTPException(status_code=401, detail="invalid plugin session") from error
+        draft_payload = _enrich_plugin_draft_with_onebound(
+            _plugin_product_to_draft(product), session_token
+        )
+        weight_message = _weight_limit_skip_message(draft_payload)
+        if weight_message:
+            # 已采集重量超过上限：不创建草稿，扩展直接提示跳过原因。
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "weight_limit",
+                "draft": None,
+                "draft_id": None,
+                "message": weight_message,
+            }
         draft, created = plugin_draft_writer.create_draft(
-            _enrich_plugin_draft_with_onebound(_plugin_product_to_draft(product), session_token),
+            draft_payload,
             workspace_id=workspace_id,
         )
         _schedule_source_image_sync(plugin_draft_writer, background_tasks, draft, workspace_id)
@@ -817,6 +843,8 @@ def register_daily_selection_routes(
         except HTTPException:
             # The plugin result is retained as command diagnostics, but only a
             # complete, usable product is allowed to enter the draft pool.
+            return
+        if _weight_limit_skip_message(draft_payload):
             return
         workspace_id = plugin_queue.workspace_for_session(session_token)
         draft, _created = plugin_draft_writer.create_draft(

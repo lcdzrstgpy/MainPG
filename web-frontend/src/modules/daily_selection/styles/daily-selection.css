@@ -1037,6 +1037,45 @@
   box-shadow: 0 4px 10px rgba(146, 56, 84, .3);
 }
 
+/* 重量筛选气泡：左上角的小圆泡，与上球轻咬合，点击设置重量上限 */
+.collection-gate-orb--weight {
+  z-index: 4;
+  width: 25%;
+  top: 16%;
+  left: 19%;
+  transform: translate(-50%, -50%) rotate(-1.2deg);
+  animation-name: collection-gate-orb-in, collection-gate-orb-float-a;
+  animation-delay: .36s, 3.1s;
+  --float-x: 4px;
+  --float-y: 7px;
+  --float-duration: 12.5s;
+  background:
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, .96), rgba(226, 248, 242, .5) 42%, rgba(186, 232, 216, .28) 70%);
+  box-shadow:
+    inset 0 14px 24px -10px rgba(255, 255, 255, .95),
+    inset 0 -22px 36px -14px rgba(18, 120, 98, .28),
+    0 22px 42px -10px rgba(18, 120, 98, .22);
+}
+.collection-gate-orb--weight .collection-gate-orb-body {
+  padding: 8%;
+  gap: 2px;
+  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, .9), rgba(242, 252, 248, .5) 60%, transparent 78%);
+}
+.collection-gate-orb--weight .collection-gate-orb-body .iconfont { font-size: 1.25rem; color: #12805c; }
+.collection-gate-orb--weight .collection-gate-orb-body strong { font-size: .92rem; }
+.collection-gate-orb--weight .collection-gate-orb-body small { font-size: .62rem; color: #4f7c6d; }
+.collection-gate-orb--weight .collection-gate-orb-ring {
+  background: conic-gradient(from 300deg, rgba(70, 180, 145, .75), rgba(170, 240, 210, .2) 38%, rgba(255, 255, 255, .9) 52%, rgba(70, 180, 145, .55));
+  opacity: .65;
+}
+.collection-gate-orb--weight:hover,
+.collection-gate-orb--weight:focus-visible {
+  box-shadow:
+    0 26px 54px rgba(18, 120, 98, .24),
+    0 0 0 1px rgba(90, 200, 165, .5),
+    0 0 34px rgba(90, 200, 165, .3);
+}
+
 /* ---- 敏感词库弹窗 ---- */
 .sensitive-words-mask {
   position: fixed;
@@ -1181,6 +1220,55 @@
 .sensitive-words-btn--ghost:hover:not(:disabled) { background: rgba(15, 60, 90, .12); color: #0f2e33; }
 .sensitive-words-btn--primary { background: #b6486c; color: #fff; }
 .sensitive-words-btn--primary:hover:not(:disabled) { background: #a13c60; }
+
+/* ---- 重量筛选弹窗表单 ---- */
+.weight-filter-dialog .sensitive-words-eyebrow { color: #12805c; }
+.weight-filter-dialog .sensitive-words-btn--primary { background: #12805c; }
+.weight-filter-dialog .sensitive-words-btn--primary:hover:not(:disabled) { background: #0d6b4d; }
+.weight-filter-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #d6e3ec;
+  border-radius: 12px;
+  background: #f8fbfd;
+  color: #22495e;
+  font-size: .8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.weight-filter-toggle input { width: 16px; height: 16px; accent-color: #12805c; cursor: pointer; }
+.weight-filter-input-row { display: flex; gap: 8px; }
+.weight-filter-input-row input,
+.weight-filter-input-row select {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #d6e3ec;
+  border-radius: 12px;
+  background: #f8fbfd;
+  color: #0f2e33;
+  font: inherit;
+  font-size: .86rem;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.weight-filter-input-row input { flex: 1; min-width: 0; }
+.weight-filter-input-row select { flex: none; width: 118px; cursor: pointer; }
+.weight-filter-input-row input:focus,
+.weight-filter-input-row select:focus {
+  border-color: #5ac8a5;
+  box-shadow: 0 0 0 3px rgba(90, 200, 165, .18);
+  background: #fff;
+}
+.weight-filter-hint {
+  margin: 10px 0 0;
+  color: #7a8fa3;
+  font-size: .72rem;
+  line-height: 1.55;
+}
 @keyframes collection-gate-orb-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -1319,8 +1407,10 @@
   .collection-gate-orb--0,
   .collection-gate-orb--1,
   .collection-gate-orb--2,
-  .collection-gate-orb--sensitive { top: auto; right: auto; bottom: auto; left: auto; }
-  .collection-gate-orb--sensitive { width: 100%; min-height: 64px; }
+  .collection-gate-orb--sensitive,
+  .collection-gate-orb--weight { top: auto; right: auto; bottom: auto; left: auto; }
+  .collection-gate-orb--sensitive,
+  .collection-gate-orb--weight { width: 100%; min-height: 64px; }
   .collection-gate-orb:hover,
   .collection-gate-orb:focus-visible { scale: 1; }
   .collection-gate-orb-body { position: relative; grid-auto-flow: column; place-content: center; gap: 8px; padding: 16px; }

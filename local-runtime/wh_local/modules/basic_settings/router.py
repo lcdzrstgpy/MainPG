@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ...session import Actor, actor_from_authorization, require_admin
 from ...sensitive_words import read_sensitive_words, save_sensitive_words
+from ...weight_filter import read_weight_filter, save_weight_filter
 from .schemas import (
     ImageModelSelection,
     PodImageModelSelection,
     SensitiveWordsUpdate,
     SystemConfigUpdate,
+    WeightFilterUpdate,
 )
 from .service import SystemConfigService
 
@@ -80,5 +82,26 @@ def create_router(database_path: Path) -> APIRouter:
     ) -> dict[str, Any]:
         saved = save_sensitive_words(database_path, payload.words, actor_id=actor.id)
         return {"ok": True, **saved, "message": "敏感词库已保存"}
+
+    @router.get("/weight-filter")
+    def get_weight_filter(actor: Actor = Depends(actor_from_authorization)) -> dict[str, Any]:
+        # 采集入口的「重量筛选」气泡与草稿池重量标签共用这份设置。
+        return {"ok": True, **read_weight_filter(database_path)}
+
+    @router.put("/weight-filter")
+    def update_weight_filter(
+        payload: WeightFilterUpdate,
+        actor: Actor = Depends(actor_from_authorization),
+    ) -> dict[str, Any]:
+        try:
+            saved = save_weight_filter(
+                database_path,
+                enabled=payload.enabled,
+                max_grams=payload.max_grams,
+                actor_id=actor.id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, **saved, "message": "重量筛选设置已保存"}
 
     return router

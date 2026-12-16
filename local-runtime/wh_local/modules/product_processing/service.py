@@ -36,6 +36,7 @@ from wh_local.sensitive_words import (
     match_sensitive_word,
     read_sensitive_words,
 )
+from wh_local.weight_filter import payload_weight_label
 from wh_local.customer.contracts import (
     CustomerAuthRejected,
     CustomerAuthUnavailable,
@@ -10264,6 +10265,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "batch_display_name": batch_display_names.get(
                     str(draft.get("selection_run_id") or ""), ""
                 ),
+                # 采集到的准确重量标签（如 350g / 1.2kg）；没有准确重量时为 None，不显示标签。
+                "weight_label": payload_weight_label(draft.get("raw_payload")),
             }
             for draft in drafts
         ]

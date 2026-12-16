@@ -1020,6 +1020,12 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
                       <span className="pool-value">{categoryPath || '（参考）'}</span>
                       {categoryPath && <button className="btn-mini" onClick={() => copy(categoryPath)}><i className="iconfont icon-file-copy" aria-hidden="true" />复制</button>}
                     </div>
+                    {draft.weight_label ? (
+                      <div className="pool-cat-info pool-weight-info">
+                        <span className="pool-label"><i className="iconfont icon-tags" aria-hidden="true" />重量</span>
+                        <span className="pool-value"><span className="pool-weight-tag">{draft.weight_label}</span></span>
+                      </div>
+                    ) : null}
                     <div className="pool-extra">
                       {draft.cost != null && <span>成本 ¥{draft.cost}</span>}
                       {draft.declared_price != null && <span>申报 ¥{draft.declared_price}</span>}

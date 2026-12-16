@@ -29,6 +29,8 @@ export type Draft = {
   sku_availability_raw?: string;
   /** 手动精小品标注：空串=自动识别，precision=强制精小品，standard=强制普通。 */
   precision_annotation?: string;
+  /** 采集到的准确重量标签（如 350g / 1.2kg）；无准确重量时为 null，不显示标签。 */
+  weight_label?: string | null;
   created_at: string;
   updated_at: string;
 };
