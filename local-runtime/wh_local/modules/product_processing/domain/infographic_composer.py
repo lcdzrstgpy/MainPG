@@ -57,7 +57,7 @@ _ICON_PATHS: dict[str, str] = {
 }
 
 _CASE_ICONS = ("wrench", "home", "bike", "tree")
-_HERO_LAYOUTS = ("vertical",)
+_HERO_LAYOUTS = ("vertical", "copy-left", "title-top")
 
 
 def icon_svg(name: str, color: str, size: int, stroke_width: float = 1.8) -> str:
@@ -498,11 +498,68 @@ def _hero_document(
         else ""
     )
     card_count = len(cards)
-    layout = "vertical"
+    layout = _HERO_LAYOUTS[int(variant_seed or 0) % len(_HERO_LAYOUTS)]
+    title_at_top = layout == "title-top"
     case_class = "cases is-band is-single" if card_count == 1 else "cases is-band"
     cases_html = (
         f'<div class="{case_class}">{_cards_html(cards, size)}</div>' if cards else ""
     )
+    title_html = (
+        '<div class="kicker">Premium Details</div>'
+        f'<h1 data-max-height="{size * 0.18:.0f}" data-min-height="{size * 0.026:.0f}">{headline}</h1>'
+        f"{subline_html}"
+    )
+    highlights_html = (
+        '<div class="ribbon"><b>Product Highlights</b></div>'
+        f"{module_html}<div class=\"benefits\">{benefits}</div>{cases_html}"
+    )
+    hero_html = f'<div class="hero-pane{' has-cutout' if foreground else ''}"><img src="{photo_url}" alt=""></div>'
+    if layout == "title-top":
+        composition_html = (
+            f'<div class="title-top"><div class="title-group">{title_html}</div></div>{hero_html}'
+            f'<div class="bottom-highlights">{highlights_html}</div>'
+        )
+    elif layout == "copy-left":
+        composition_html = (
+            f'<div class="left-copy{' has-cases' if cards else ''}">'
+            f'<div class="title-group">{title_html}</div>{highlights_html}</div>'
+            f'<div class="right-hero">{hero_html}</div>'
+        )
+    else:
+        composition_html = (
+            f'{hero_html}<div class="left{' has-cases' if cards else ''}">'
+            f'{title_html}{highlights_html}</div>'
+        )
+    layout_css = ""
+    if layout == "title-top":
+        layout_css = f"""
+.title-top{{position:absolute;left:5%;right:5%;top:3%;height:17%;z-index:2}}
+.title-top .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
+.title-top h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
+.title-top h1 span{{color:{highlight_ink}}}
+.title-top .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
+.stage.layout-title-top .hero-pane{{left:4%;right:4%;top:21%;height:39%}}
+.bottom-highlights{{position:absolute;left:5%;right:5%;top:62%;bottom:3%;display:flex;flex-direction:column;z-index:2;min-height:0}}
+.bottom-highlights .ribbon{{flex:0 0 {size * .028}px;margin-top:{size * .006}px}}
+.bottom-highlights .benefits{{flex:0 0 auto}}
+.bottom-highlights .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * .010}px;grid-template-columns:repeat({max(1,card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:{size * .012}px}}
+.bottom-highlights .cases.is-single .case{{width:min(100%,{size * .34}px);justify-self:center}}
+"""
+    elif layout == "copy-left":
+        layout_css = f"""
+.left-copy{{position:absolute;left:4%;top:4%;bottom:4%;width:39%;display:flex;flex-direction:column;z-index:2;min-height:0}}
+.left-copy .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
+.left-copy h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
+.left-copy h1 span{{color:{highlight_ink}}}
+.left-copy .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
+.left-copy .ribbon{{flex:0 0 {size * .028}px;margin-top:{size * .010}px}}
+.left-copy .benefits{{display:flex;flex-direction:column;gap:{size * .008}px;margin-top:{size * .010}px}}
+.left-copy .benefit{{align-items:center}}
+.left-copy .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * .012}px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:{size * .008}px}}
+.left-copy .case{{min-height:0}}
+.right-hero{{position:absolute;left:45%;right:4%;top:4%;bottom:4%;z-index:1}}
+.right-hero .hero-pane{{position:absolute;inset:0;width:100%;height:100%;padding:1%;border-radius:{size * .018}px;overflow:hidden;background:{hero_bg};box-shadow:0 18px 42px rgba(60,48,32,.14)}}
+"""
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
@@ -568,19 +625,28 @@ h1 span{{color:{highlight_ink}}}
   background:{cap_bg};color:{ink}}}
 .case-cap b,.case-cap span{{display:block;font-size:{size * 0.009}px;line-height:1.08;
   text-transform:uppercase;letter-spacing:0;overflow-wrap:anywhere}}
+{layout_css}
+.stage.layout-title-top .hero-pane{{top:21%;height:39%}}
+.title-top .title-group{{position:absolute;left:0;right:0;top:3%;height:16%}}
+.title-top .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
+.title-top h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
+.title-top h1 span{{color:{highlight_ink}}}
+.title-top .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
+.bottom-highlights .mod{{position:relative;right:auto;top:auto;max-width:100%;margin-top:{size * .004}px}}
+.bottom-highlights .benefits{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:{size * .009}px}}
+.bottom-highlights .cases{{display:grid;grid-template-columns:repeat({max(1,card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);margin-top:{size * .010}px}}
+.bottom-highlights .cases.is-single .case{{width:min(100%,{size * .34}px);justify-self:center}}
+.stage.layout-copy-left .left-copy.has-cases > :not(.mod):not(.cases){{flex-shrink:0}}
+.stage.layout-copy-left .left-copy .cases{{flex:1 1 0;min-height:0}}
+.stage.layout-copy-left .right-hero .hero-pane{{left:0;right:0;top:0;width:100%;height:100%}}
+.stage.layout-copy-left .benefits{{display:flex;flex-direction:column;gap:{size * .008}px}}
+.stage.layout-copy-left .benefit{{align-items:center}}
+.stage.layout-copy-left .cases{{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:{size * .008}px}}
+.stage.layout-copy-left .mod{{position:relative;right:auto;top:auto;max-width:100%;margin-top:{size * .008}px}}
 </style></head><body><div class="stage layout-{layout}">
 <div class="glow"></div>
 <div class="grain"></div>
-<div class="hero-pane{' has-cutout' if foreground else ''}"><img src="{photo_url}" alt=""></div>
-<div class="left{' has-cases' if cards else ''}">
-  <div class="kicker">Premium Details</div>
-  <h1 data-max-height="{size * 0.18:.0f}" data-min-height="{size * 0.026:.0f}">{headline}</h1>
-  {subline_html}
-  <div class="ribbon"><b>Product Highlights</b></div>
-  {module_html}
-  <div class="benefits">{benefits}</div>
-  {cases_html}
-</div>
+{composition_html}
 </div></body></html>"""
 
 

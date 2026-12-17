@@ -384,6 +384,7 @@ class GeneratedMedia:
     # 登记预览资产时写入 text_review_*，前端出「质检未通过」红标。空串=质检通过。
     review_status: str = ""
     review_reason: str = ""
+    library_only: bool = False
 
 
 class ProductImageProcessor:

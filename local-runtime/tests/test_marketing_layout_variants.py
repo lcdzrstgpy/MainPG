@@ -48,11 +48,17 @@ def test_variant_order_is_stable_and_distinct() -> None:
 
 
 def test_prompt_reserves_space_by_skeleton() -> None:
+    from wh_local.modules.product_processing.domain.layout_variants import skeleton_space
+
     s1 = build_prompt("icon_grid", skeleton="S1")
-    assert "upper 64%" in s1 and "bottom 36%" in s1
-    assert "middle 50%" not in s1
+    assert skeleton_space("S1") in s1
+    assert "right 62% of the upper 64%" in s1 and "bottom 36%" in s1
+    assert "upper 60%" not in s1 and "middle 50%" not in s1
     s2 = build_prompt("icon_grid", skeleton="S2")
+    assert skeleton_space("S2") in s2
     assert "left 58%" in s2 and "right 42%" in s2
+    assert skeleton_space("S3") in build_prompt("icon_grid", skeleton="S3")
+    assert skeleton_space("S4") in build_prompt("icon_grid", skeleton="S4")
     assert "upper 64%" not in build_prompt("white_main", skeleton="S1")
 
 
@@ -67,9 +73,9 @@ def test_template_photo_intent_survives_skeleton_safe_areas() -> None:
 
     assert "no room" in headline and "upper 64%" in headline
     assert "product sits small" not in headline and "large and dominant" not in headline
-    assert "right 55%" in infographic and "right 58%" not in infographic
-    assert "lifestyle photograph" in scene and "usable empty margins" not in scene
-    assert "key product structure" in feature and "generous even margins" in feature
+    assert "Photo safe area:" not in infographic and "left 58%" not in infographic
+    assert "lifestyle photograph" in scene and "Photo safe area:" not in scene
+    assert "key product structure" in feature and "Photo safe area:" in feature
     assert "truthful close material texture" in macro
     assert "real use or wearing scene" in template_judge_hint("infographic_details", "S3")
     assert "prefer no visible face" in template_judge_hint("infographic_details", "S3")
@@ -87,7 +93,7 @@ def test_copy_bullet_count_follows_layout() -> None:
     assert "6 SHORT feature labels" in six
 
 
-def test_judge_uses_thumbnails_and_structure_hint() -> None:
+def test_judge_uses_multiple_references_and_detail_preserving_thumbnails() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import pick_best
 
     captured: dict[str, object] = {}
@@ -97,19 +103,27 @@ def test_judge_uses_thumbnails_and_structure_hint() -> None:
         return '{"best": 1, "scores": [5, 8]}'
 
     candidates = [_photo(), _photo(0.3, 0.8)]
-    assert pick_best(candidates, complete=fake_complete, structure_hint="bottom 35% clean") == 1
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    assert pick_best(
+        candidates,
+        complete=fake_complete,
+        structure_hint="bottom 35% clean",
+        reference_data_urls=references,
+    ) == 1
     payload = captured["messages"][1]["content"]
     text = payload[-1]["text"]
     assert "bottom 35% clean" in text
-    # 打分图必须是缩略图，不能把 2048 原图塞进视觉请求
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
+    # 择优图保留更多小部件和材质细节，同时避免发送完整 2048 原图。
     import base64
     from io import BytesIO
 
     from PIL import Image
 
-    encoded = payload[0]["image_url"]["url"].split(",", 1)[1]
+    encoded = payload[3]["image_url"]["url"].split(",", 1)[1]
     with Image.open(BytesIO(base64.b64decode(encoded))) as thumb:
-        assert max(thumb.size) <= 768
+        assert max(thumb.size) <= 1024
+        assert max(thumb.size) > 768
 
 
 def test_band_ratio_never_cuts_a_low_product() -> None:
@@ -211,7 +225,7 @@ def test_content_bbox_detects_product_region() -> None:
     assert 0.15 <= top <= 0.25 and 0.65 <= bottom <= 0.75
 
 
-def test_judge_order_uses_reference_and_scores() -> None:
+def test_judge_order_uses_multiple_references_and_scores() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import judge_order
 
     captured: dict[str, object] = {}
@@ -220,17 +234,35 @@ def test_judge_order_uses_reference_and_scores() -> None:
         captured["messages"] = messages
         return '{"best": 1, "scores": [4, 9]}'
 
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    candidates = [_photo(), _photo(0.3, 0.8)]
     order = judge_order(
-        [_photo(), _photo(0.3, 0.8)],
+        candidates,
         complete=fake_complete,
         structure_hint="bottom 35% clean",
-        reference_data_urls=["data:image/jpeg;base64,AAAA"],
+        reference_data_urls=references,
     )
     assert order == [1, 0]
     payload = captured["messages"][1]["content"]
-    # 参考图排在最前面，候选图随后
-    assert payload[0]["image_url"]["url"].endswith("AAAA")
+    # 最多三张真实参考图排在候选之前
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
     assert "bottom 35% clean" in payload[-1]["text"]
+    assert payload[3]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_candidate_qc_compares_all_selected_references_before_candidate() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import verify_candidate_messages
+
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    messages = verify_candidate_messages(
+        references,
+        "data:image/jpeg;base64,CANDIDATE",
+        "S2",
+    )
+    payload = messages[1]["content"]
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
+    assert payload[3]["image_url"]["url"] == "data:image/jpeg;base64,CANDIDATE"
+    assert "first image is the primary REAL product reference" in payload[-1]["text"]
 
 
 def test_judge_prompt_scores_detail_correctness() -> None:

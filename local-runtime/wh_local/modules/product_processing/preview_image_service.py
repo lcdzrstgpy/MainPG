@@ -791,6 +791,15 @@ class PreviewImageService:
         # 质检未过但保留的候选：打「质检未通过」标记，前端红字提醒人工复核
         # （用户口径 2026-12-04：质检可能误判，两次不过两张都保留）。
         review_status = str(getattr(media, "review_status", "") or "").strip()
+        if bool(getattr(media, "library_only", False)):
+            self.media_assets.bind_asset(
+                workspace_id=workspace_id,
+                asset_id=media_asset_id,
+                product_draft_id=product_draft_id,
+                role="library",
+                task_id=task_id,
+                slot_id="",
+            )
         if review_status:
             updated = self.repository.update_asset_text_review(
                 str(row.get("id") or ""),
@@ -1224,6 +1233,23 @@ class PreviewImageService:
             for binding in bindings
             if int(binding.get("task_id") or 0) in {0, current_task_id}
         ]
+        bound_media_ids = {
+            str(binding.get("asset_id") or "")
+            for binding in bindings
+            if str(binding.get("asset_id") or "")
+        }
+        library_only_media_ids = {
+            str(asset.get("media_asset_id") or "")
+            for asset in existing_assets
+            if str(asset.get("media_asset_id") or "")
+            and str(asset.get("text_review_status") or "") == "qc_failed"
+        }
+        for media_id in library_only_media_ids:
+            if media_id not in bound_media_ids:
+                bindings.append({
+                    "asset_id": media_id, "role": "library", "slot_id": "",
+                    "sort_order": 0, "sku_id": "", "task_id": current_task_id,
+                })
         binding_media_ids = {
             str(binding.get("asset_id") or "")
             for binding in bindings
@@ -1538,12 +1564,19 @@ class PreviewImageService:
         # only appear when the operator explicitly added them (persisted as
         # library_asset_ids). This keeps the source pool read-only.
         processed_ids = [
-            str(entry["proxy"]["id"]) for entry in entries if entry["bucket"] == "processed"
+            str(entry["proxy"]["id"])
+            for entry in entries
+            if entry["bucket"] == "processed" and entry["role"] != "library"
         ]
         source_id_set = {
             str(entry["proxy"]["id"]) for entry in entries if entry["bucket"] == "source"
         }
-        library_ids = processed_ids + [
+        library_only_ids = [
+            str(entry["proxy"]["id"])
+            for entry in entries
+            if entry["bucket"] == "processed" and entry["role"] == "library"
+        ]
+        library_ids = processed_ids + library_only_ids + [
             asset_id for asset_id in manifest.library_asset_ids if asset_id in source_id_set
         ]
         for asset_id in fallback_carousel_source_ids:

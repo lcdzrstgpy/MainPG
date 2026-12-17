@@ -170,7 +170,9 @@ def test_detail_photo_qc_requires_structure_fidelity_and_preserves_markings(
     assert "Preserve legitimate engravings, printed markings and logos" in text
     assert "must not be erased" in text
     assert "embroidery, lettering and motifs directly against the reference" in text
-    assert "garbled or substituted markings" in text
+    assert "Minor blurred, " in text
+    assert "must not cause failure" in text
+    assert "clearly substituted readable brand text" in text
     assert "face or full body is allowed and must not cause failure" in text
     assert "no recognizable face" not in text
     assert "never infer citizenship or nationality" in text

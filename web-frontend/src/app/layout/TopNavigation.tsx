@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+  import { useEffect, useRef, useState } from "react";
 
 import type { WorkspaceModuleId } from "../navigation/modules";
 import type { ProfitActivityPrefill } from "../../modules/profit_activity/types/products";

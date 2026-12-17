@@ -1605,16 +1605,14 @@ def test_process_marketing_material_skip_completes_with_other_images(
 
     result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "attention_required"
     payload = result["result"]
     integrity = payload["media_integrity"]
-    assert integrity["ok"] is True
-    assert integrity["blockers"] == []
-    assert integrity["marketing"] == {**completion, "auto_detail": True, "auto_person": True}
-    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
-    assert payload["detail_image_paths"] == [
-        "/tmp/marketing-detail.jpg", "/tmp/marketing-person.jpg",
-    ]
+    assert integrity["ok"] is False
+    assert "精选普通详情图未生成" in integrity["blockers"]
+    assert integrity["marketing"]["auto_detail"] is False
+    assert payload["carousel_image_paths"] == marketing_paths
+    assert payload["detail_image_paths"] == []
     assert "marketing:result:1/1" in payload["ai_notes"]
     assert not any(note.startswith("marketing:incomplete:") for note in payload["ai_notes"])
 
@@ -1639,22 +1637,15 @@ def test_process_marketing_material_skip_keeps_other_template_failure_retryable(
     draft["raw_payload"]["source_url"] = "https://example.com/original-product"
     result = service._process_one({"id": 1}, draft, settings, False, task_id=12)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "attention_required"
     payload = result["result"]
     assert payload["source_url"] == "https://example.com/original-product"
-    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
-    assert payload["provider_status_classes"]["marketing_images"] == "partial"
-    assert payload["media_integrity"]["blockers"] == []
+    assert payload["carousel_image_paths"] == marketing_paths
+    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
     marketing = payload["media_integrity"]["marketing"]
-    assert marketing["partial"] is True
-    assert marketing["missing_templates"] == ["scene_hero"]
-    assert "精选版式未齐：scene_hero" in marketing["warnings"]
-    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is True
-    assert payload["media_integrity"]["marketing"]["auto_detail"] is True
-    assert payload["media_integrity"]["marketing"]["auto_person"] is True
     assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert "marketing:result:1/2" in payload["ai_notes"]
-    assert "marketing:incomplete:scene_hero" in payload["ai_notes"]
+    assert payload["media_integrity"]["marketing"]["auto_detail"] is False
+    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is False
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
@@ -1704,22 +1695,16 @@ def test_process_marketing_material_qc_failure_is_not_exempted(
 
     result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "attention_required"
     payload = result["result"]
-    assert payload["media_integrity"]["blockers"] == []
-    assert payload["media_integrity"]["marketing"]["missing_templates"] == ["material_macro"]
-    assert "精选版式未齐：material_macro" in payload["media_integrity"]["marketing"]["warnings"]
+    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
     assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert "marketing:result:1/2" in payload["ai_notes"]
-    assert "marketing:incomplete:material_macro" in payload["ai_notes"]
+    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
 
 
 @pytest.mark.parametrize(
     ("method", "field", "blocker"),
-    [
-        ("_generate_detail_photo", "auto_detail", "精选普通详情图未生成"),
-        ("_generate_person_usage_photo", "auto_person", "精选人物使用图未生成"),
-    ],
+    [("_generate_detail_photo", "auto_detail", "精选普通详情图未生成")],
 )
 def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
     monkeypatch, _marketing_process, method, field, blocker,
@@ -1739,7 +1724,7 @@ def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
     assert payload["failure_class"] == "technical_retryable"
     assert payload["error_type"] == "marketing_images_incomplete"
     assert payload["retryable"] is True
-    assert payload["media_integrity"]["blockers"] == [blocker]
+    assert blocker in payload["media_integrity"]["blockers"]
     assert payload["media_integrity"]["marketing"][field] is False
     assert marketing_paths[0] in payload["carousel_image_paths"]
     assert "marketing:result:1/1" in payload["ai_notes"]

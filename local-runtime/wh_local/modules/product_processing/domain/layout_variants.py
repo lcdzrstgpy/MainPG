@@ -33,20 +33,21 @@ BAND_MAX_RATIO = 0.38
 # 生图时给每个结构预留的构图区（英文，直接拼进生图提示词）。
 SKELETON_SPACE: dict[str, str] = {
     "S1": (
-        "the product occupies only the upper 60% of the frame, the bottom 35% is clean "
-        "empty floor continuing the same surface, no props and nothing else in it"
+        "the product occupies the right 62% of the upper 64% of the frame; keep the top-left "
+        "area and bottom 36% as clean uncluttered background, with no props"
     ),
     "S2": (
-        "the product is centred inside the left 60% of the frame, the right 40% is clean "
+        "the product is centred inside the left 58% of the frame, the right 42% is clean "
         "seamless background with nothing in it"
     ),
     "S3": (
-        "the complete product is large and dominant in the central 58% of the frame; reserve "
-        "only the top 24% for a clean headline area and the bottom 10% for a subtle shadow"
+        "the product is large and dominant, filling the central 58% of the frame while staying "
+        "fully visible; reserve only the top 24% for a clean headline area and the bottom 10% "
+        "for a subtle shadow"
     ),
     "S4": (
-        "the product is centred with generous even empty margins on all four sides, "
-        "the whole product fully visible and nothing else in the frame"
+        "the product is centred with generous even margins on all four sides, the whole "
+        "product fully visible and nothing else in the frame"
     ),
 }
 

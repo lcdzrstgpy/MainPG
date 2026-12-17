@@ -202,10 +202,10 @@ def test_infographic_style_template_overrides_category() -> None:
     assert "#08090b" not in bag_dark
 
 
-def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() -> None:
+def test_vertical_hero_layout_keeps_large_photo_and_real_detail_cards() -> None:
     html = build_infographic_html(
         "infographic_hero", hero=_photo(), copy=_copy(), details=_details(4),
-        category_id="hand_tools",
+        category_id="hand_tools", variant_seed=0,
     )
     assert 'class="hero-pane has-cutout"><img' in html or 'class="hero-pane"><img' in html
     assert 'class="stage layout-vertical"' in html
@@ -221,42 +221,33 @@ def test_hero_layout_keeps_large_photo_and_places_only_real_details_in_band() ->
     assert '>Handle</b></div></div>' not in html
 
 
-@pytest.mark.parametrize("count", [2, 3])
-def test_infographic_uses_vertical_arrangement_and_preserves_images(count) -> None:
-    seed = 0
-    layout = "vertical"
-    cases = "is-band"
+def test_infographic_layouts_rotate_by_product_seed_and_keep_seed_stable() -> None:
     hero = _photo(0, 1)
-    details = _details(count)
-    options = dict(hero=hero, copy=_copy(), details=details, category_id="hand_tools")
-    html = build_infographic_html("infographic_hero", variant_seed=seed, **options)
-
-    assert html == build_infographic_html("infographic_hero", variant_seed=seed + 6, **options)
-    assert f'class="stage layout-{layout}"' in html
-    extra = " has-three" if layout == "left-bottom" and count == 3 else ""
-    assert f'class="cases {cases}{extra}"' in html
-    assert html.count('class="case"') == count
-
-    hero_url = b64encode(hero).decode()
-    assert f'class="hero-pane"><img src="data:image/jpeg;base64,{hero_url}"' in html
-    assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
-    assert "padding:1%;overflow:hidden" in html
-    assert "width:100%;height:100%;object-fit:contain" in html
-    previous = html.index(f'class="cases {cases}{extra}"')
-    for content, label in details:
-        detail_url = b64encode(content).decode()
-        image = html.index(f'class="case"><img src="data:image/jpeg;base64,{detail_url}"', previous)
-        previous = html.index(f'>{label}</b></div></div>', image)
+    options = dict(hero=hero, copy=_copy(), details=_details(3), category_id="hand_tools")
+    layouts = [
+        build_infographic_html("infographic_hero", variant_seed=seed, **options)
+        for seed in range(3)
+    ]
+    assert [f'layout-{layout}' in html for layout, html in zip(
+        ("vertical", "copy-left", "title-top"), layouts, strict=True
+    )] == [True, True, True]
+    assert layouts[2] == build_infographic_html("infographic_hero", variant_seed=5, **options)
+    assert '<div class="title-group"><div class="kicker">Premium Details</div>' in layouts[2]
+    assert layouts[2].index('<div class="title-top">') < layouts[2].index('<div class="hero-pane')
+    assert 'class="left-copy has-cases"' in layouts[1] and 'class="right-hero"' in layouts[1]
+    for html in layouts:
+        assert html.count('class="case"') == 3
+        assert "Product Highlights" in html
 
 
-
-@pytest.mark.parametrize("count", [0, 1])
-def test_infographic_keeps_vertical_layout_with_fewer_cards(count) -> None:
+@pytest.mark.parametrize(("count", "seed"), [(0, 0), (1, 1)])
+def test_infographic_keeps_selected_layout_with_fewer_cards(count, seed) -> None:
+    layout = ("vertical", "copy-left", "title-top")[seed % 3]
     html = build_infographic_html(
-        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=7,
+        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=seed,
         details=[*_details(count), (b"", "Missing image"), (_photo(), " ")],
     )
-    assert 'class="stage layout-vertical"' in html
+    assert f'class="stage layout-{layout}"' in html
     assert html.count('class="case"') == count
     if count:
         assert 'class="cases is-band is-single"' in html
@@ -437,7 +428,7 @@ def test_compose_routes_infographic_templates(monkeypatch) -> None:
             skeleton="S1",
         )
         assert out == b"jpeg"
-    assert 'class="stage layout-vertical"' in rendered[0]
+    assert 'class="stage layout-title-top"' in rendered[0]
     assert 'class="bg"' in rendered[1]
 
 

@@ -257,7 +257,7 @@ def test_single_topup_missing_layout_can_repair_after_target_but_not_exceed_cap(
     assert completion["completed"] == ["infographic_details"]
 
 
-def test_single_topup_retries_missing_layouts_round_robin_after_target(monkeypatch):
+def test_single_topup_attempts_each_missing_layout_once_before_repairs(monkeypatch):
     service = _service()
     context = _topup_context(14)
     context["candidates"].update({
@@ -270,18 +270,18 @@ def test_single_topup_retries_missing_layouts_round_robin_after_target(monkeypat
     def candidate(ctx, template):
         assert ctx["image_budget"].try_reserve()
         attempts.append(template)
-        return template + "-url" if attempts.count(template) == 2 else ""
+        return template + "-url" if template == "infographic_hero" else ""
 
     monkeypatch.setattr(service, "_marketing_candidate_attempt", candidate)
     carousel = ["old-url"]
     completion = {"completed": ["infographic_details"]}
     service._finish_marketing_candidates(context, carousel, completion)
 
-    assert attempts == ["infographic_hero", "feature_cards"] * 2
-    assert context["image_budget"].used == 18
-    assert carousel == ["infographic_hero-url", "old-url", "feature_cards-url"]
-    assert completion["completed"] == ["infographic_details", "infographic_hero", "feature_cards"]
-    assert context["ai_notes"][-1] == "marketing:topup:stop:target:18/14"
+    assert attempts == ["infographic_hero", "feature_cards"]
+    assert context["image_budget"].used == 16
+    assert carousel == ["infographic_hero-url", "old-url"]
+    assert completion["completed"] == ["infographic_details", "infographic_hero"]
+    assert context["ai_notes"][-1] == "marketing:topup:stop:target:16/14"
 
 
 def test_single_topup_can_reuse_studio_photo_for_missing_layouts_at_cap(monkeypatch):
@@ -337,6 +337,113 @@ def test_single_topup_reuses_studio_repaired_on_last_request(monkeypatch):
 
     assert carousel == ["focus-url", "old-url", "headline-url"]
     assert completion["completed"] == ["infographic_details", "infographic_hero", "headline_hero"]
+
+
+def test_single_topup_repairs_layout_then_white_person_then_two_approved_details(monkeypatch):
+    service = _service()
+    context = _topup_context(10)
+    context["candidates"] = {
+        "headline_hero": {"plan": SimpleNamespace(details=0)},
+    }
+    context["winners"] = {}
+    context["detail_image_paths"] = ["qc-failed"]
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *_: None)
+    monkeypatch.setattr(service, "_approved_detail_paths", lambda paths, _workspace: [
+        value for value in paths if value != "qc-failed"
+    ])
+    calls = []
+
+    def candidate(ctx, template):
+        assert ctx["image_budget"].try_reserve()
+        calls.append("layout")
+        ctx["winners"][template] = (b"hero", template + "-url")
+        return template + "-url"
+
+    monkeypatch.setattr(service, "_marketing_candidate_attempt", candidate)
+    completion = {"auto_detail_approved_count": 0}
+
+    def white():
+        calls.append("white")
+        return True
+
+    def person():
+        calls.append("person")
+        return True
+
+    def detail():
+        calls.append("detail")
+        completion["auto_detail_approved_count"] += 1
+        return True
+
+    service._finish_marketing_candidates(
+        context, [], completion,
+        {"auto-detail": detail, "auto-person": person, "white-main": white},
+    )
+
+    assert calls[:5] == ["layout", "white", "person", "detail", "detail"]
+    assert completion["auto_detail_approved_count"] == 2
+
+
+def test_single_topup_skips_detail_repairs_when_required_carousel_layout_is_missing(monkeypatch):
+    service = _service()
+    context = _topup_context(18)
+    context["candidates"] = {
+        "headline_hero": {"plan": SimpleNamespace(details=0)},
+        "infographic_hero": {"plan": SimpleNamespace(details=3)},
+    }
+    context["winners"] = {"headline_hero": (b"hero", "headline-url")}
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *_: None)
+    calls = []
+
+    def candidate(ctx, template):
+        assert ctx["image_budget"].try_reserve()
+        calls.append("carousel:" + template)
+        return ""  # Keep the required infographic missing.
+
+    def detail():
+        calls.append("detail")
+        return True
+
+    def person():
+        calls.append("person")
+        return True
+
+    monkeypatch.setattr(service, "_marketing_candidate_attempt", candidate)
+    completion = {
+        "requested": ["headline_hero", "infographic_hero"],
+        "completed": ["headline_hero"],
+        "auto_detail_approved_count": 0,
+    }
+    service._finish_marketing_candidates(
+        context, ["headline-url"], completion,
+        {"auto-detail": detail, "auto-person": person},
+    )
+
+    assert calls == ["carousel:infographic_hero"]
+    assert completion["auto_detail_deferred"] is True
+    assert "marketing:topup:skip-detail:carousel-incomplete:infographic_hero" in context["ai_notes"]
+
+
+def test_single_topup_bounds_detail_attempts_after_carousel_is_complete(monkeypatch):
+    service = _service()
+    context = _topup_context(14)
+    monkeypatch.setattr(service, "_raise_if_task_stopped", lambda *_: None)
+    budget = context["image_budget"]
+    calls = []
+
+    def reject_detail():
+        calls.append("detail")
+        assert budget.try_reserve()
+        assert budget.try_reserve()
+        return False
+
+    completion = {"requested": ["infographic_details"], "completed": ["infographic_details"]}
+    service._finish_marketing_candidates(
+        context, ["old-url"], completion, {"auto-detail": reject_detail},
+    )
+    assert calls == ["detail", "detail"]
+    assert budget.used == 18
+    assert budget.remaining == 2
 
 
 def test_single_topup_empty_or_exception_refunds_and_stops(monkeypatch):

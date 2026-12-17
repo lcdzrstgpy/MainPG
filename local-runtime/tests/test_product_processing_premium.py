@@ -3694,6 +3694,8 @@ def test_set_prompts_add_piece_count_dimension_single_unchanged() -> None:
     review_url = "data:image/jpeg;base64,BB"
     single = verify_candidate_messages(ref_urls, review_url, "S1")
     text = single[1]["content"][-1]["text"]
+    assert "first image is the primary REAL product reference" in text
+    assert "Any following images before the last are additional real references" in text
     assert "@@SET@@" not in text
     assert "set completeness" not in text
     # 单件提示词结构与旧版一致：layout 条目后直接空行 + Return，中间不多行
@@ -3951,23 +3953,26 @@ def test_category_packs_cover_five_categories() -> None:
     assert build_category_pack("general") == ""
 
 
-def test_marketing_judge_reference_uses_readable_managed_image(tmp_path) -> None:
+def test_marketing_judge_uses_up_to_three_readable_managed_references(tmp_path) -> None:
     from types import SimpleNamespace
 
     from wh_local.modules.product_processing.service import ProductProcessingService
 
-    photo = tmp_path / "reference.jpg"
-    photo.write_bytes(_photo_bytes(400))
+    photos = [tmp_path / f"reference-{index}.jpg" for index in range(4)]
+    for index, photo in enumerate(photos):
+        photo.write_bytes(_photo_bytes(400, (index * 30, index * 30, index * 30)))
     service = object.__new__(ProductProcessingService)
 
     def managed_file(value):
-        if value == str(photo):
+        photo = tmp_path / value
+        if photo in photos:
             return photo
         raise ValueError(value)
 
     service.assets = SimpleNamespace(require_managed_file=managed_file)
-    assert service._marketing_judge_reference_urls(["missing.jpg", str(photo)]) == [
-        service._marketing_vision_data_url(photo.read_bytes())
+    refs = ["missing.jpg", *(photo.name for photo in photos)]
+    assert service._marketing_judge_reference_urls(refs) == [
+        service._marketing_vision_data_url(photo.read_bytes()) for photo in photos[:3]
     ]
 
 
@@ -4123,15 +4128,15 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     assert callout_calls == [(photo, 4)]
     assert len(style_calls) == 6
     assert all(kwargs["allow_people"] is True for kwargs in style_calls)
-    # 一张卖点特写已生成，另两张仍有保护额，标注特写保留四个名额。
-    assert "marketing:budget-plan:essential15+spare5/cap20" in notes
+    # 一张卖点特写已生成，余量释放给版式补缺，详情图仅在精选版式后竞争额度。
+    assert "marketing:budget-plan:essential11+spare9/cap20" in notes
     assert [kwargs["plan"].candidates for kwargs in render_calls] == [1, 1, 1]
     assert budget.used == 10
-    assert budget.remaining == 6
-    assert budget.scope("auto-detail").remaining == 8
-    assert budget.scope("auto-person").remaining == 8
+    assert budget.remaining == 10
+    assert budget.scope("auto-detail").remaining == 10
+    assert budget.scope("auto-person").remaining == 10
     assert budget.scope("feature-details").remaining >= 4
-    assert budget.scope("qc-repair").remaining == 6
+    assert budget.scope("qc-repair").remaining == 10
     assert not any(":failed:" in note or "budget-exhausted" in note for note in notes)
 
     # 预取失败不把其他模板照片伪装成本模板场景或海报；缺图有明确诊断。
@@ -4160,7 +4165,7 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     assert budget.scope("auto-detail").remaining >= 2
     assert budget.scope("auto-person").remaining >= 2
 
-    # 主图候选用尽共享额度后，标注特写、卖点补图和两类详情仍可用各自保护额。
+    # 主图候选用尽共享额度后，版式与细节优先；详情/人物仅使用剩余额度。
     budget = image_budget.ImageBudget(total=20)
     styles_before = len(style_calls)
 
@@ -4178,10 +4183,6 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
     )
     assert len(complete) == 3
     assert len(style_calls) - styles_before == 6
-    for key in ("auto-detail", "auto-person"):
-        reserved = budget.scope(key)
-        assert reserved.try_reserve() and reserved.try_reserve()
-        budget.unprotect(key)
     assert budget.used <= 20
 
     # 与#164相同的四版式：真实分块管道和20张预算，生图替身实际占额。

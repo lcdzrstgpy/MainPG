@@ -535,26 +535,6 @@ def _promo_fragment(category_id: str, style_template: str = "auto") -> str:
         "detail, the product is clearly the brightest object and never underexposed. "
         "Avoid clutter."
     )
-_PROMO_SPACE = {
-    "S1": (
-        "the product occupies the right 62% of the upper 64% of the frame, the top-left "
-        "area and the bottom 36% are clean uncluttered background with nothing in them"
-    ),
-    "S2": (
-        "the product is centred inside the left 58% of the frame, the right 42% is clean "
-        "seamless background with nothing in it"
-    ),
-    "S3": (
-        "the product is large and dominant, filling the central 58% of the frame while staying "
-        "fully visible; reserve only the top 24% for a clean headline area and the bottom 10% "
-        "for a subtle shadow, with no extra objects"
-    ),
-    "S4": (
-        "the product is centred with generous even margins, the whole product fully visible "
-        "on a clean seamless background with nothing else in the frame"
-    ),
-}
-
 _SELECT_SYSTEM = (
     "You are an e-commerce photo editor choosing the best frame from several AI attempts."
 )
@@ -657,12 +637,13 @@ def template_judge_hint(template: str, skeleton: str = "") -> str:
 
 # 成图/候选终检：严格按参考图核对商品，再检查排版。
 _QC_SYSTEM = (
-    "You are a strict e-commerce listing image QA reviewer. "
+    "You are an e-commerce listing image QA reviewer. "
     "You compare the generated image with the real product reference and reject "
-    "anything that changed the product or broke the layout."
+    "substantive product changes or layout defects; minor tolerated differences "
+    "listed below are not failures."
 )
-_QC_USER = """Image 1 is the REAL product reference. The last image is the image under review.
-Check all of them:
+_QC_USER = """The first image is the primary REAL product reference. Any following images before the last are additional real references of the same product. The last image is the image under review.
+Check all references before assessing the image under review:
 1. product fidelity — same shape, parts, colours and proportions; no missing or extra parts.
    Tolerance for minor differences: small pose/orientation changes of flexible parts (ties, straps,
    laces, cords, fabric folds), slight deformation, camera angle, placement and perspective are NOT
@@ -732,7 +713,7 @@ def _qc_messages(
     usage_action: str = "",
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
-    for url in list(reference_urls or [])[:1]:
+    for url in list(reference_urls or [])[:3]:
         content.append({"type": "image_url", "image_url": {"url": url}})
     content.append({"type": "image_url", "image_url": {"url": reviewed_url}})
     sk = str(skeleton or "S1").strip().upper()
@@ -948,10 +929,8 @@ def build_prompt(
     key = str(template or "")
     style = resolve_style_template(style_template, category_id)
     space_rule = "" if key == "white_main" else skeleton_space(skeleton)
-    if space_rule:
-        space_rule = _PROMO_SPACE.get(
-            str(skeleton or "").strip().upper(), space_rule
-        )
+    if key in {"infographic_hero", "infographic_details"}:
+        space_rule = ""
     composition = _COMPOSITIONS.get(key, _COMPOSITIONS["headline_hero"])
     variant = _INFOGRAPHIC_COMPOSITIONS_STYLES.get(style, {}).get(key)
     if variant:
@@ -1059,8 +1038,8 @@ def _data_url(content: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(content).decode()
 
 
-def _judge_data_url(content: bytes, max_edge: int = 768) -> str:
-    """打分用的缩略图：长边压到 768 再编码。
+def _judge_data_url(content: bytes, max_edge: int = 1024) -> str:
+    """打分用的缩略图：长边压到 1024 再编码。
 
     打分只看构图/畸形/杂物，不需要 2048 原图的细节；原图 base64 会让请求体
     大好几倍，拖慢择优并挤占视觉模型的上下文。
@@ -1116,7 +1095,7 @@ def judge_order(
                 "adds props or obscures product structure."
             )
         content: list[dict[str, Any]] = []
-        for url in list(reference_data_urls or [])[:1]:
+        for url in list(reference_data_urls or [])[:3]:
             content.append({"type": "image_url", "image_url": {"url": url}})
         for candidate in candidates[:4]:
             content.append(

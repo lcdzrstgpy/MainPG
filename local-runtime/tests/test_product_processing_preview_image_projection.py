@@ -289,6 +289,34 @@ def test_v2_projection_keeps_qc_failed_review_flag(tmp_path: Path) -> None:
     )
 
 
+def test_marketing_rejected_candidates_project_to_library_only(tmp_path: Path) -> None:
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    asset = service.preview_images.register_generated(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=GeneratedMedia(
+            stage="marketing_rejected",
+            content=_jpeg("orange"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="ai-photo",
+            model="test-model",
+            reference_count=1,
+            review_status="qc_failed",
+            review_reason="handle structure mismatch",
+            library_only=True,
+        ),
+    )
+    preview = service.task_preview(task_id, workspace_id="ws")["items"][0]
+    manifest = preview["image_manifest"]
+    proxy = next(item for item in preview["assets"] if item["media_asset_id"] == asset["media_asset_id"])
+    assert proxy["id"] in manifest["library_asset_ids"]
+    assert proxy["id"] not in manifest["carousel_asset_ids"]
+    assert proxy["text_review_status"] == "qc_failed"
+    assert proxy["text_review_reason"] == "handle structure mismatch"
+
+
 def test_same_image_passed_recheck_clears_previous_qc_failure(tmp_path: Path) -> None:
     """同任务同字节复用资产时，明确通过的复检清除旧红标和轮播拦截。"""
     service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
