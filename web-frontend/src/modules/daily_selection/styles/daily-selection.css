@@ -1037,7 +1037,8 @@
   box-shadow: 0 4px 10px rgba(146, 56, 84, .3);
 }
 
-/* 重量筛选气泡：左上角的小圆泡，与上球轻咬合，点击设置重量上限 */
+/* 重量筛选气泡：与敏感词气泡同一尺寸/水平，落在左上角，点击设置重量上限。
+   背景要“实”：小尺寸下透明渐变会被后面的网格吃掉，看起来像没有底。 */
 .collection-gate-orb--weight {
   z-index: 4;
   width: 25%;
@@ -1049,31 +1050,34 @@
   --float-x: 4px;
   --float-y: 7px;
   --float-duration: 12.5s;
+  /* 与敏感词气泡同一套「高光 + 淡色 + 深内阴影」配比，只是把粉换成青：
+     页面底色本来就淡，太透的球面会被网格吞掉，看起来像没有背景。 */
   background:
-    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, .96), rgba(226, 248, 242, .5) 42%, rgba(186, 232, 216, .28) 70%);
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, .96), rgba(224, 249, 243, .6) 42%, rgba(158, 226, 209, .45) 70%),
+    linear-gradient(160deg, rgba(150, 222, 204, .5), rgba(92, 186, 164, .42));
   box-shadow:
     inset 0 14px 24px -10px rgba(255, 255, 255, .95),
-    inset 0 -22px 36px -14px rgba(18, 120, 98, .28),
-    0 22px 42px -10px rgba(18, 120, 98, .22);
+    inset 0 -22px 36px -14px rgba(9, 96, 78, .34),
+    0 22px 42px -10px rgba(9, 96, 78, .26);
 }
 .collection-gate-orb--weight .collection-gate-orb-body {
   padding: 8%;
   gap: 2px;
-  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, .9), rgba(242, 252, 248, .5) 60%, transparent 78%);
+  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, .88), rgba(236, 253, 248, .62) 60%, transparent 78%);
 }
-.collection-gate-orb--weight .collection-gate-orb-body .iconfont { font-size: 1.25rem; color: #12805c; }
-.collection-gate-orb--weight .collection-gate-orb-body strong { font-size: .92rem; }
-.collection-gate-orb--weight .collection-gate-orb-body small { font-size: .62rem; color: #4f7c6d; }
+.collection-gate-orb--weight .collection-gate-orb-body .iconfont { font-size: 1.25rem; color: #0d6b4d; }
+.collection-gate-orb--weight .collection-gate-orb-body strong { font-size: .92rem; color: #0b3d30; }
+.collection-gate-orb--weight .collection-gate-orb-body small { font-size: .62rem; color: #2c6553; }
 .collection-gate-orb--weight .collection-gate-orb-ring {
-  background: conic-gradient(from 300deg, rgba(70, 180, 145, .75), rgba(170, 240, 210, .2) 38%, rgba(255, 255, 255, .9) 52%, rgba(70, 180, 145, .55));
-  opacity: .65;
+  background: conic-gradient(from 300deg, rgba(46, 160, 126, .8), rgba(170, 240, 210, .25) 38%, rgba(255, 255, 255, .9) 52%, rgba(46, 160, 126, .6));
+  opacity: .7;
 }
 .collection-gate-orb--weight:hover,
 .collection-gate-orb--weight:focus-visible {
   box-shadow:
-    0 26px 54px rgba(18, 120, 98, .24),
-    0 0 0 1px rgba(90, 200, 165, .5),
-    0 0 34px rgba(90, 200, 165, .3);
+    0 26px 54px rgba(18, 120, 98, .26),
+    0 0 0 1px rgba(70, 190, 155, .55),
+    0 0 34px rgba(70, 190, 155, .34);
 }
 
 /* ---- 敏感词库弹窗 ---- */
@@ -1409,8 +1413,14 @@
   .collection-gate-orb--2,
   .collection-gate-orb--sensitive,
   .collection-gate-orb--weight { top: auto; right: auto; bottom: auto; left: auto; }
+  /* 窄屏下两个设置气泡都变成整行色卡：保持“有底”，透视球改成浅色块 */
   .collection-gate-orb--sensitive,
-  .collection-gate-orb--weight { width: 100%; min-height: 64px; }
+  .collection-gate-orb--weight { width: 100%; min-height: 64px; aspect-ratio: auto; border-radius: 18px; }
+  .collection-gate-orb--weight { background: linear-gradient(135deg, #e8faf3, #c9efe1); }
+  .collection-gate-orb--weight .collection-gate-orb-body {
+    background: linear-gradient(135deg, rgba(255, 255, 255, .96), rgba(240, 252, 247, .9));
+    border-radius: 18px;
+  }
   .collection-gate-orb:hover,
   .collection-gate-orb:focus-visible { scale: 1; }
   .collection-gate-orb-body { position: relative; grid-auto-flow: column; place-content: center; gap: 8px; padding: 16px; }
