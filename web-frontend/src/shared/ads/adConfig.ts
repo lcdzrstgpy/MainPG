@@ -58,12 +58,12 @@ export const AD_ITEMS: Record<AdSlotId, AdItem[]> = {
       target: { type: "panel", panelId: "wallet" },
     },
     {
-      id: "sidebar-ai-video",
+      id: "sidebar-product-data",
       tag: "新功能",
-      title: "AI 视频",
-      description: "脚本、素材到成片，批量出片。",
+      title: "商品数据管理",
+      description: "素材按区块标签统一管理与导入导出。",
       ctaLabel: "去看看",
-      target: { type: "module", moduleId: "ai_video" },
+      target: { type: "module", moduleId: "product_data_management" },
     },
   ],
   footer: [

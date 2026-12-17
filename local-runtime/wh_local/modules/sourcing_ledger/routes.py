@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .service import SourcingLedgerService
@@ -370,5 +370,55 @@ def create_sourcing_ledger_router(service: SourcingLedgerService) -> APIRouter:
             )
         except LookupError as error:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+
+    @router.get("/export")
+    def export_items(
+        scope: str = Query(default="all"),
+        migrate_mode: str = Query(default="all"),
+        skcs: str = Query(default=""),
+        workspace: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> Any:
+        """导出勾选商品（scope=selected）或全部商品，供产品库数据迁移。"""
+        from datetime import datetime
+        from urllib.parse import quote
+
+        from fastapi.responses import Response
+
+        codes = [value for value in (skcs or "").split(",") if value.strip()]
+        if scope == "selected" and not codes:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先勾选要导出的商品")
+        payload = service.export_workbook(
+            workspace_id(workspace), skcs=codes if scope == "selected" else None, migrate_mode=migrate_mode
+        )
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        name = f"货源与利润迁移-{stamp}.xlsx"
+        return Response(
+            content=payload,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+            },
+        )
+
+    @router.post("/import")
+    async def import_items(request: Request) -> dict[str, Any]:
+        """导入导出的迁移文件（未核价 / 已核价）。"""
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "请选择要导入的文件")
+        data = await upload.read()
+        if not data:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "导入文件为空")
+        filename = str(getattr(upload, "filename", "") or "")
+        try:
+            return service.import_workbook(
+                workspace_id(str(form.get("workspace") or "local")),
+                data,
+                filename=filename,
+                migrate_mode=str(form.get("migrate_mode") or "auto"),
+            )
+        except ValueError as error:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
 
     return router

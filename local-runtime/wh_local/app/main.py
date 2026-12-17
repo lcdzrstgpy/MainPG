@@ -1019,6 +1019,21 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         prefix="/api",
     )
 
+    # 商品数据管理：聚合产品处理/精选处理素材与 POD 定制上传素材，带区块标签导入导出。
+    from ..modules.product_data_management.routes import create_product_data_router
+    from ..modules.product_data_management.service import ProductDataManagementService
+
+    app.include_router(
+        create_product_data_router(
+            ProductDataManagementService(
+                database_path=db_path,
+                pod_assets_root=db_path.parent / "pod-customization-assets",
+                product_assets_root=db_path.parent / "product-processing-assets",
+            )
+        ),
+        prefix="/api",
+    )
+
     # 订单利润已下架（2026-11）：服务注册、店铺汇总任务与团队登记一并移除，
     # 模块代码保留在仓库里但不再挂载。同步自 MainPG-default 的下架决定。
 

@@ -1,5 +1,3 @@
-import { AI_VIDEO_NAV } from "../../modules/ai_video/nav.ts";
-
 export type WorkspaceModuleId =
   | "dashboard"
   | "daily_selection"
@@ -24,6 +22,7 @@ export type WorkspaceModuleId =
   | "pod_replica"
   | "pod_fission"
   | "ai_video"
+  | "product_data_management"
   | "profit_activity"
   | "profit_activity_products"
   | "price_verification"
@@ -210,6 +209,16 @@ const aiVideo: WorkspaceModule = {
   icon: "",
   iconClass: "iconfont icon-video",
   description: "通过 ClipForge 生成电商短视频",
+  // 入口已从侧栏移除；保留页面注册兼容旧页签。
+  hiddenFromSidebar: true,
+};
+
+const productDataManagement: WorkspaceModule = {
+  id: "product_data_management",
+  label: "商品数据管理",
+  icon: "",
+  iconClass: "iconfont icon-database",
+  description: "同步产品处理、精选处理与 POD 定制上传的全部素材，按区块标签统一管理与导入导出",
 };
 
 const productProcessingHistory: WorkspaceModule = {
@@ -449,13 +458,6 @@ export const systemSettingPanels: WorkspaceNavigationPanel[] = [
   { id: "plugin", label: "插件设置", iconClass: "iconfont icon-link" },
 ];
 
-/** AI 视频侧栏子导航：直接复用内嵌 ClipForge 的 7 个入口定义。 */
-export const aiVideoPanels: WorkspaceNavigationPanel[] = AI_VIDEO_NAV.map((item) => ({
-  id: item.href,
-  label: item.label,
-  icon: item.icon,
-}));
-
 const collectionPanel: WorkspaceModule = {
   id: "daily_selection_collection",
   label: "采集面板",
@@ -519,19 +521,6 @@ const podWorkflow: WorkspaceNavigationGroup = {
   children: [podFreeCustomization, podCustomization, podSemiCustomization, podReplica, podFission],
 };
 
-const aiVideoWorkflow: WorkspaceNavigationGroup = {
-  // AI 视频仍是单个页签模块，侧栏按分组展开 iframe 内的 7 个入口。
-  id: "ai_video",
-  // 和页面模块的 label 保持一致（都带空格）：分组与扁平表不一致会被守护测试拦下
-  label: "AI 视频（实验）",
-  icon: "",
-  iconClass: "iconfont icon-video",
-  description: "通过 ClipForge 生成电商短视频",
-  defaultChildId: "ai_video",
-  children: [aiVideo],
-  panels: aiVideoPanels,
-};
-
 /** 商品核价及利润一级分组（原「数据信息」外壳已拆，订单利润已下架移除）。 */
 const sourcingWorkflow: WorkspaceNavigationGroup = {
   id: "sourcing_workflow",
@@ -551,10 +540,11 @@ export const workspaceModules: WorkspaceNavigationItem[] = [
     label: "图像服务",
     icon: "",
     iconClass: "iconfont icon-image",
-    description: "产品处理、精选处理、POD定制、商品自定义与 AI 视频",
+    description: "产品处理、精选处理、POD定制、商品自定义与商品数据管理",
     defaultChildId: "daily_selection",
     // 精选处理直接挂在「图像服务」下，与产品处理/POD定制同级，不再埋在 AI 处理里。
-    children: [productWorkflow, marketingWorkflow, podWorkflow, comboWorkflow, aiVideoWorkflow],
+    // AI 视频（实验）已从侧栏移除，原位置替换为「商品数据管理」。
+    children: [productWorkflow, marketingWorkflow, podWorkflow, comboWorkflow, productDataManagement],
   },
   {
     // 海外上架：成品库在前、发布页在后 —— 进来第一眼是「有哪些成品可以发」，
@@ -599,6 +589,7 @@ export const workspacePageModules: WorkspaceModule[] = [
   aiVideo,
   collection,
   collectionPanel,
+  productDataManagement,
   productProcessing,
   productProcessingHistory,
   productProcessingMarketing,

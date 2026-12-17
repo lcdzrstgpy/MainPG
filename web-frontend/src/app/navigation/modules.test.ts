@@ -52,14 +52,14 @@ test("image service nests the existing workflows one level deeper", () => {
     "marketing_workflow",
     "pod_workflow",
     "combo_workflow",
-    "ai_video",
+    "product_data_management",
   ]);
   assert.deepEqual(imageService?.children.map((child) => child.label), [
     "产品处理",
     "精选处理",
     "POD定制",
     "商品自定义",
-    "AI 视频（实验）",
+    "商品数据管理",
   ]);
 
   const productWorkflow = findGroup("product_workflow");
@@ -108,6 +108,9 @@ test("image service nests the existing workflows one level deeper", () => {
     "发布历史",
   ]);
   assert.equal(workspacePageModules.find((module) => module.id === "ai_video")?.label, "AI 视频（实验）");
+  // 侧栏不再展示 AI 视频分组，原位置替换为「商品数据管理」。
+  assert.equal(findGroup("ai_video"), undefined);
+  assert.ok(workspacePageModules.some((module) => module.id === "product_data_management"));
 
   const podWorkflow = findGroup("pod_workflow");
   // 自由创意是 POD 首项，点开分组默认落到它。
@@ -137,9 +140,6 @@ test("image service nests the existing workflows one level deeper", () => {
     "历史组合套装",
   ]);
 
-  const aiVideo = findGroup("ai_video");
-  assert.ok(aiVideo?.panels?.length);
-  assert.equal(aiVideo?.defaultChildId, "ai_video");
 });
 
 test("overseas listing keeps the publish page and draft library side by side", () => {
@@ -191,6 +191,7 @@ test("personal center and system settings split their panels", () => {
     "系统版本",
     "偏好设置",
     "存储空间",
+    "数据迁移",
     "插件设置",
   ]);
 

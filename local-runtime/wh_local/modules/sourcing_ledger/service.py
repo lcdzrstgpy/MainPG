@@ -24,6 +24,8 @@ _SOURCE_SYNC_RULE_VERSION = 2
 # 手动填写申报价：固定批次与 SKU 标识，重复保存只覆盖这一行，不影响采集行。
 MANUAL_DECLARED_BATCH = "__manual__"
 MANUAL_DECLARED_SKU_REF = "__manual__"
+# 迁移导入的申报价批次：与采集/手动批次分开，重复导入同一文件只覆盖自己。
+IMPORT_DECLARED_BATCH = "__import__"
 
 # Temu 站点名 → 利润引擎站点代码（内置站点）。
 _SITE_ALIASES = {
@@ -1390,6 +1392,317 @@ class SourcingLedgerService:
                 break
         return {"deleted": bool(deleted), "site_code": site_code}
 
+    # ---- 勾选导出 / 迁移导入 ----
+    #
+    # 导出文件是「商品库数据迁移」用的 XLSX：按 migrate_mode 在
+    #   - 未核价：sheet「未核价」= 商品行 + 货源列（不含申报价），用于把一批商品搬去另一台机器继续核价；
+    #   - 已核价：sheet「已核价」= 商品行 + 货源列 + 申报价列（含 SKU 明细）；
+    #   - 全部（默认）：两张 sheet 都写，导入时各按各的规则回填。
+    # 两边都是「一行一个货源（没有货源的行也占一行）」，申报价按「选中/最低」那条汇总成
+    # 单列，完整 SKU 明细写在附加 JSON 列里，保证导入后利润能算出来。
+
+    def export_workbook(
+        self,
+        workspace_id: str,
+        *,
+        skcs: Sequence[str] | None = None,
+        migrate_mode: str = "all",
+    ) -> bytes:
+        import json as _json
+
+        from .workbook import build_ledger_workbook_bytes
+
+        workspace = _text(workspace_id)
+        self.sync_collected_sources(workspace)
+        titles = self._repository.product_titles(workspace)
+        library = self._repository.library_records(workspace)
+        sources_by_key: dict[str, list[dict[str, Any]]] = {}
+        for source in self._repository.all_active_sources(workspace):
+            sources_by_key.setdefault(_text(source["product_key"]), []).append(source)
+        overrides = self._repository.site_overrides(workspace)
+        store_map = self._repository.store_overrides(workspace)
+
+        # 商品全集：申报价（按 skc 分组）+ 纯货源 key；勾选导出时只保留选中的。
+        groups: dict[tuple[str, str], dict[str, Any]] = {}
+        declared_by_skc_site: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        exclusions = self._repository.price_exclusions(workspace)
+        selections = self._repository.price_selections(workspace)
+        for row in self._repository.declared_rows(workspace):
+            skc = _text(row.get("skc"))
+            if not skc:
+                continue
+            sku_ref = _text(row.get("sku_ref"))
+            if (skc, sku_ref) in exclusions:
+                continue
+            site_label = _text(row.get("site"))
+            key = (skc, site_label)
+            agg = groups.get(key)
+            if agg is None:
+                agg = {
+                    "skc": skc,
+                    "site": site_label,
+                    "market_skc_id": _text(row.get("market_skc_id")),
+                    "market_skc_code": _text(row.get("market_skc_code")),
+                    "sku_count": 0,
+                    "original_min": None,
+                    "adjusted_min": None,
+                    "captured_at": _text(row.get("captured_at")),
+                }
+                groups[key] = agg
+            agg["sku_count"] += 1
+            agg["original_min"] = _min_decimal(agg["original_min"], _num(row.get("original_price_cny")))
+            agg["adjusted_min"] = _min_decimal(agg["adjusted_min"], _num(row.get("adjusted_price_cny")))
+            declared_by_skc_site.setdefault(key, []).append(row)
+            picked = selections.get(skc, "")
+            if picked and picked == sku_ref:
+                price = _num(row.get("adjusted_price_cny"))
+                if price is not None:
+                    agg["selected_price"] = price
+                    agg["selected_sku_ref"] = sku_ref
+
+        items: list[dict[str, Any]] = []
+        covered: set[str] = set()
+        for (skc, site_label), agg in groups.items():
+            covered.add(skc)
+            items.append(
+                self._item_payload(
+                    workspace, skc, site_label, agg,
+                    sources_by_key.get(skc, []), titles.get(skc, {}), library,
+                    overrides.get(skc),
+                )
+            )
+        for skc, sources in sources_by_key.items():
+            if skc in covered:
+                continue
+            items.append(
+                self._item_payload(
+                    workspace, skc, "", None, sources, titles.get(skc, {}), library,
+                    overrides.get(skc),
+                )
+            )
+
+        wanted = {_text(value) for value in skcs or [] if _text(value)}
+        if wanted:
+            items = [item for item in items if _text(item["skc"]) in wanted]
+
+        rows: list[dict[str, Any]] = []
+        for item in items:
+            skc = _text(item["skc"])
+            key = (skc, _text(item.get("site")))
+            detail_rows = declared_by_skc_site.get(key, [])
+            selected_ref = selections.get(skc, "")
+            chosen = next(
+                (row for row in detail_rows if selected_ref and _text(row.get("sku_ref")) == selected_ref),
+                None,
+            )
+            declared_json = _json.dumps(
+                [
+                    {
+                        "site": _text(row.get("site")),
+                        "site_code": item.get("site_code", ""),
+                        "market_skc_id": _text(row.get("market_skc_id")),
+                        "market_skc_code": _text(row.get("market_skc_code")),
+                        "sku_id": _text(row.get("sku_id")),
+                        "sku_merchant_code": _text(row.get("sku_merchant_code")),
+                        "sku_attribute_text": _text(row.get("sku_attribute_text")),
+                        "sku_ref": _text(row.get("sku_ref")),
+                        "original_price_cny": _money(row.get("original_price_cny")),
+                        "adjusted_price_cny": _money(row.get("adjusted_price_cny")),
+                        "selected": bool(selected_ref and _text(row.get("sku_ref")) == selected_ref),
+                    }
+                    for row in detail_rows
+                ],
+                ensure_ascii=False,
+            )
+            base = {
+                "skc": skc,
+                "title": _text(item.get("title")),
+                "site": _text(item.get("site")),
+                "site_code": _text(item.get("site_code")),
+                "store_name": store_map.get(skc, ""),
+                "status": _text(item.get("status")),
+                "market_skc_id": _text(item.get("market_skc_id")),
+                "market_skc_code": _text(item.get("market_skc_code")),
+                "original_min": _text(item.get("original_min")),
+                "adjusted_min": _text(item.get("adjusted_min")),
+                "sku_count": int(item.get("sku_count") or 0),
+                "captured_at": _text(item.get("captured_at")),
+                "weight_kg": (
+                    (_pick_source(sources_by_key.get(skc, [])) or {}).get("weight_kg", "")
+                    if sources_by_key.get(skc)
+                    else ""
+                ),
+                "declared_json": declared_json if detail_rows else "",
+                "priced": bool(detail_rows),
+                "chosen_sku_attribute_text": _text((chosen or {}).get("sku_attribute_text")),
+                "chosen_adjusted_price": _money(_num((chosen or {}).get("adjusted_price_cny"))),
+            }
+            sources = sources_by_key.get(skc, [])
+            if not sources:
+                rows.append({**base, "source_url": ""})
+                continue
+            for source in sources:
+                rows.append(
+                    {
+                        **base,
+                        # 商品公共字段只在第一条货源行写，导入时按来源货号合并。
+                        "source_url": _text(source.get("source_url")),
+                        "source_title": _text(source.get("source_title")),
+                        "shop_name": _text(source.get("shop_name")),
+                        "offer_id": _text(source.get("offer_id")),
+                        "price_cny": _text(source.get("price_cny")),
+                        "domestic_freight_cny": _text(source.get("domestic_freight_cny")),
+                        "weight_kg": _text(source.get("weight_kg")),
+                        "source_note": _text(source.get("note")),
+                        "is_primary": bool(source.get("is_primary")),
+                    }
+                )
+        return build_ledger_workbook_bytes(rows, migrate_mode=migrate_mode)
+
+    def import_workbook(
+        self,
+        workspace_id: str,
+        data: bytes,
+        *,
+        filename: str = "",
+        migrate_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """导入导出的迁移文件：按「未核价 / 已核价」回填台账。
+
+        - 已核价行：写申报价（专用导入批次，覆盖同 SKU）+ 货源 + 站点/店铺覆盖；
+          商品主档仍来自产品处理结果，跨机器迁移需要先把产品数据导进来。
+        - 未核价行：没有申报价时用「申报价」列兜底生成一条手动申报价，
+          保证条目能在「未核价」里出现并可继续核价。
+        """
+        from .workbook import read_ledger_workbook
+
+        workspace = _text(workspace_id)
+        parsed = read_ledger_workbook(data, filename=filename, migrate_mode=migrate_mode)
+        summary = {
+            "rows": 0,
+            "products": 0,
+            "sources": 0,
+            "declared": 0,
+            "skipped": 0,
+            "warnings": [],
+        }
+        warnings: list[str] = summary["warnings"]
+        now = datetime.now(timezone.utc).isoformat()
+        declared_payloads: list[dict[str, Any]] = []
+        seen_products: set[str] = set()
+        for index, row in enumerate(parsed, start=1):
+            summary["rows"] += 1
+            skc = _text(row.get("skc"))
+            if not skc:
+                summary["skipped"] += 1
+                warnings.append(f"第 {index} 行缺少货号，已跳过")
+                continue
+            seen_products.add(skc)
+            site_label = _text(row.get("site"))
+            site_code = _text(row.get("site_code")) or self.resolve_site_code(workspace, site_label)
+            if site_label or site_code:
+                current = self._repository.site_overrides(workspace).get(skc) or {}
+                if _text(current.get("site_code")) != site_code or _text(current.get("site_label")) != site_label:
+                    self._repository.set_site_override(workspace, skc, site_label, site_code)
+            store_name = _text(row.get("store_name"))
+            if store_name:
+                self._repository.set_store_override(workspace, skc, store_name)
+
+            source_url = _text(row.get("source_url"))
+            if source_url:
+                price = _decimal_text(row.get("price_cny"))
+                freight = _decimal_text(row.get("domestic_freight_cny"))
+                inserted = self._repository.insert_source(
+                    {
+                        "workspace_id": workspace,
+                        "product_key": skc,
+                        "key_kind": "product_code",
+                        "offer_id": _text(row.get("offer_id")) or _offer_id(source_url),
+                        "source_url": source_url,
+                        "source_title": _clean_source_title(row.get("source_title")),
+                        "shop_name": _text(row.get("shop_name")),
+                        "price_cny": price,
+                        "moq": 1,
+                        "domestic_freight_cny": freight,
+                        "weight_kg": _decimal_text(row.get("weight_kg")),
+                        "landed_cost_cny": landed_cost(price, freight, 1),
+                        "is_primary": bool(row.get("is_primary")),
+                        "source_kind": "import",
+                        "note": _text(row.get("source_note")),
+                    }
+                )
+                if inserted:
+                    summary["sources"] += 1
+
+            market_skc_id = _text(row.get("market_skc_id")) or skc
+            market_skc_code = _text(row.get("market_skc_code")) or skc
+            if market_skc_id and site_code:
+                # 绑定一次后，后续采集自动命中这条商品，不再落到「未匹配货源」。
+                self._repository.upsert_market_link(
+                    workspace_id=workspace,
+                    skc=skc,
+                    market=MARKET,
+                    site=site_label,
+                    market_skc_id=market_skc_id,
+                    market_skc_code=market_skc_code,
+                    title_snapshot=_text(row.get("title")),
+                    match_method="import",
+                )
+
+            detail_rows = row.get("declared_rows") or []
+            if not detail_rows:
+                adjusted = _decimal_text(row.get("adjusted_min")) or _decimal_text(
+                    row.get("chosen_adjusted_price")
+                )
+                if not adjusted:
+                    continue
+                detail_rows = [
+                    {
+                        "site": site_label,
+                        "market_skc_id": market_skc_id,
+                        "market_skc_code": market_skc_code,
+                        "sku_attribute_text": _text(row.get("chosen_sku_attribute_text")) or "迁移导入",
+                        "sku_ref": MANUAL_DECLARED_SKU_REF,
+                        "original_price_cny": _decimal_text(row.get("original_min")) or adjusted,
+                        "adjusted_price_cny": adjusted,
+                    }
+                ]
+            for detail in detail_rows:
+                sku_ref = _text(detail.get("sku_ref")) or MANUAL_DECLARED_SKU_REF
+                price_row_site = _text(detail.get("site")) or site_label
+                row_id = f"import-{uuid_key(workspace, skc, sku_ref, price_row_site)}"
+                declared_payloads.append(
+                    {
+                        "id": row_id,
+                        "workspace_id": workspace,
+                        "batch_id": IMPORT_DECLARED_BATCH,
+                        "market": MARKET,
+                        "market_skc_id": _text(detail.get("market_skc_id")) or market_skc_id,
+                        "market_skc_code": _text(detail.get("market_skc_code")) or market_skc_code,
+                        "skc": skc,
+                        "site": price_row_site,
+                        "sku_id": _text(detail.get("sku_id")),
+                        "sku_merchant_code": _text(detail.get("sku_merchant_code")),
+                        "sku_attribute_text": _text(detail.get("sku_attribute_text")),
+                        "sku_ref": sku_ref,
+                        "original_price_cny": _decimal_text(detail.get("original_price_cny")),
+                        "adjusted_price_cny": _decimal_text(detail.get("adjusted_price_cny")),
+                        "product_title": _text(row.get("title")),
+                        "match_status": "matched",
+                        "match_method": "import",
+                        "captured_at": _text(detail.get("captured_at")) or _text(row.get("captured_at")) or now,
+                    }
+                )
+                if detail.get("selected"):
+                    self._repository.set_price_selection(workspace, skc, sku_ref)
+        if declared_payloads:
+            self._repository.upsert_declared_prices(declared_payloads)
+            summary["declared"] = len(declared_payloads)
+        summary["products"] = len(seen_products)
+        # 导入后让列表立刻重算（采集货源兜底也重跑一遍）。
+        self._source_sync.pop(workspace, None)
+        return summary
+
 
 @dataclass(frozen=True)
 class _LedgerActor:
@@ -1455,6 +1768,14 @@ def _source_summary(source: Mapping[str, Any] | None) -> dict[str, Any]:
 def _offer_id(url: str) -> str:
     match = re.search(r"(?:offer/|offerId=|offer_id=)(\d{3,})", url)
     return match.group(1) if match else ""
+
+
+def uuid_key(*parts: Any) -> str:
+    """稳定的行 ID：同一 (workspace, 货号, SKU) 反复导入只覆盖同一条申报价。"""
+    import hashlib
+
+    seed = "|".join(_text(part) for part in parts)
+    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:24]
 
 
 def _source_from_draft_payload(

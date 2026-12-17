@@ -12,6 +12,8 @@ import type {
   ProductProcessingOptions,
 } from '../types';
 import '../styles/ProductProcessingVerifyPage.css';
+import { ProductDataImportBlock } from '../../product_data_management/components/ProductDataImportBlock';
+import { BLOCK_COLLECT } from '../../product_data_management/api/productDataApi';
 
 const API_BASE = '/api/product-processing';
 
@@ -693,6 +695,8 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
       {(message || error) && (
         <div className={`verify-message ${error ? 'error' : ''}`}>{error || message}</div>
       )}
+
+      <ProductDataImportBlock block={BLOCK_COLLECT} title="产品处理素材导入" />
 
       <section className={`verify-section${isPoolEmpty ? ' is-empty' : ''}`} ref={draftListRef}>
         <div className="verify-sticky-toolbar">

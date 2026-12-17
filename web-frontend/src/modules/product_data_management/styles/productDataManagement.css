@@ -1,0 +1,359 @@
+/* 商品数据管理：素材台。沿用货源台账的浅色卡片风格，方便同屏切换不跳。 */
+
+.pdm-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 32px;
+  min-height: 100%;
+  color: var(--text-primary, #1f2329);
+}
+
+.pdm-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pdm-head h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.pdm-sub {
+  margin: 0;
+  max-width: 640px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pdm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base, #e3e5e9);
+  background: var(--bg-surface, #fff);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pdm-btn:hover:not(:disabled) {
+  border-color: var(--brand-primary, #4c6fff);
+  color: var(--brand-primary, #4c6fff);
+}
+
+.pdm-btn:disabled,
+.pdm-btn.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pdm-btn.is-primary {
+  background: var(--brand-primary, #4c6fff);
+  border-color: var(--brand-primary, #4c6fff);
+  color: #fff;
+}
+
+.pdm-btn.is-primary:hover:not(:disabled) {
+  color: #fff;
+  filter: brightness(1.05);
+}
+
+.pdm-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary, #6b7280);
+}
+
+/* 区块标签：整个模块的数据列都靠它区分来源 */
+.pdm-block-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pdm-block-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-base, #e3e5e9);
+  background: var(--bg-surface, #fff);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pdm-block-tab span {
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-block-tab.is-active {
+  border-color: var(--brand-primary, #4c6fff);
+  color: var(--brand-primary, #4c6fff);
+  background: rgba(76, 111, 255, 0.08);
+}
+
+.pdm-block-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+  background: rgba(255, 153, 0, 0.12);
+  color: #b26a00;
+}
+
+.pdm-block-tag.is-pod {
+  background: rgba(114, 46, 209, 0.12);
+  color: #722ed1;
+}
+
+.pdm-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pdm-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdm-search input {
+  height: 32px;
+  width: 220px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base, #e3e5e9);
+  background: var(--bg-surface, #fff);
+  font: inherit;
+  font-size: 13px;
+}
+
+.pdm-origin-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pdm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-base, #d8dbe0);
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+  cursor: pointer;
+}
+
+.pdm-chip.is-active {
+  border-style: solid;
+  border-color: var(--brand-primary, #4c6fff);
+  color: var(--brand-primary, #4c6fff);
+}
+
+.pdm-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-alert {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.pdm-alert.is-error {
+  background: rgba(245, 34, 45, 0.08);
+  color: #cf1322;
+}
+
+.pdm-alert.is-info {
+  background: rgba(76, 111, 255, 0.08);
+  color: #2f54eb;
+}
+
+.pdm-table-wrap {
+  overflow: auto;
+  border: 1px solid var(--border-base, #e3e5e9);
+  border-radius: 10px;
+  background: var(--bg-surface, #fff);
+}
+
+.pdm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.pdm-table th,
+.pdm-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-light, #f0f1f3);
+  white-space: nowrap;
+}
+
+.pdm-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-muted, #fafbfc);
+  font-weight: 500;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-table tr.is-selected {
+  background: rgba(76, 111, 255, 0.06);
+}
+
+.pdm-check {
+  width: 36px;
+}
+
+.pdm-owner {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pdm-filename {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border-light, #f0f1f3);
+  background: var(--bg-muted, #fafbfc);
+  display: block;
+}
+
+.pdm-thumb.is-empty {
+  border-style: dashed;
+}
+
+.pdm-empty {
+  padding: 40px 12px !important;
+  text-align: center;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary, #6b7280);
+}
+
+/* 嵌在各板块页面里的导入区块：与商品数据管理同一套按钮/标签样式。 */
+.pdm-ie-block {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--border-base, #e3e5e9);
+  border-radius: 12px;
+  background: var(--bg-surface, #fff);
+  font-family: inherit;
+}
+
+.pdm-ie-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.pdm-ie-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pdm-ie-head p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-ie-count {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.pdm-ie-strip {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  padding-bottom: 4px;
+  overflow-x: auto;
+}
+
+.pdm-ie-tile {
+  flex: none;
+  width: 84px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pdm-ie-tile .pdm-thumb {
+  width: 84px;
+  height: 84px;
+}
+
+.pdm-ie-tile figcaption {
+  font-size: 11px;
+  color: var(--text-secondary, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

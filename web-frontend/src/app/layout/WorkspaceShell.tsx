@@ -48,6 +48,7 @@ const ProductMarketingPage = lazy(() => import("../../modules/product_processing
 const ProductProcessingHistoryPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingHistoryPage").then((m) => ({ default: m.ProductProcessingHistoryPage })));
 const ProductSourcingCostPage = lazy(() => import("../../modules/product_processing/pages/ProductSourcingCostPage").then((m) => ({ default: m.ProductSourcingCostPage })));
 const ProductProcessingPrecheckPage = lazy(() => import("../../modules/product_processing/pages/ProductProcessingPrecheckPage").then((m) => ({ default: m.ProductProcessingPrecheckPage })));
+const ProductDataManagementPage = lazy(() => import("../../modules/product_data_management/pages/ProductDataManagementPage").then((m) => ({ default: m.ProductDataManagementPage })));
 const ComboKitPage = lazy(() => import("../../modules/combo_kit/pages/ComboKitPage").then((m) => ({ default: m.ComboKitPage })));
 const ComboKitPromptPresetPage = lazy(() => import("../../modules/combo_kit/pages/ComboKitPromptPresetPage").then((m) => ({ default: m.ComboKitPromptPresetPage })));
 const ComboKitHistoryPage = lazy(() => import("../../modules/combo_kit/pages/ComboKitHistoryPage").then((m) => ({ default: m.ComboKitHistoryPage })));
@@ -1134,6 +1135,9 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
         break;
       case "sourcing_ledger":
         content = <SourcingLedgerPage isActive={isActive} />;
+        break;
+      case "product_data_management":
+        content = <ProductDataManagementPage isActive={isActive} />;
         break;
       case "product_processing":
         content = <ProductProcessingVerifyPage onStartProcessing={openProcessingTask} onOpenCollection={() => openModule("daily_selection")} isActive={isActive} />;

@@ -73,6 +73,8 @@ import type {
   SpecCardConfig,
 } from "../types";
 import "../styles/podCustomization.css";
+import { ProductDataImportBlock } from "../../product_data_management/components/ProductDataImportBlock";
+import { BLOCK_POD } from "../../product_data_management/api/productDataApi";
 
 type Props = {
   isActive?: boolean;
@@ -1076,6 +1078,8 @@ export function PodCustomizationPage({ isActive = true }: Props) {
           <button type="button" onClick={() => setCompositionManagerOpen(true)}><span className="iconfont icon-skin" />构图模板管理</button>
         </div>
       </header>
+
+      <ProductDataImportBlock block={BLOCK_POD} title="POD 模板素材导入" />
 
       {/* portal 到 body：tab 面板 fill-mode 动画的层叠上下文会锁住 fixed toast 的 z-index，被顶栏盖住 */}
       {error && createPortal(<div className="pod-page-message is-error" role="alert"><span>!</span><p>{error}</p><button type="button" onClick={clearMessages} aria-label="关闭提示">×</button></div>, document.body)}
