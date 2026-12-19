@@ -326,7 +326,12 @@ def _cards(
     return cards
 
 
-def _benefits_html(copy: Any, details: Sequence[tuple[bytes, str]]) -> str:
+def _benefits_html(
+    copy: Any,
+    details: Sequence[tuple[bytes, str]],
+    *,
+    icon_style: str = "line",
+) -> str:
     from .premium_composer import icon_name_for_label  # noqa: PLC0415
 
     labels = _benefit_labels(copy, details)
@@ -334,21 +339,26 @@ def _benefits_html(copy: Any, details: Sequence[tuple[bytes, str]]) -> str:
     for index, label in enumerate(labels):
         # 图标跟卖点语义走（齿轮=耐用、羽毛=轻便…），不再按序号轮换。
         icon = icon_name_for_label(label, index)
+        suffix = f" icon-{icon_style}" if icon_style != "line" else ""
         rows.append(
-            f'<div class="benefit"><div class="bic">{icon_svg(icon, "#ffffff", 34)}</div>'
+            f'<div class="benefit"><div class="bic{suffix}">'
+            f'{icon_svg(icon, "var(--mark-text)", 34)}</div>'
             f'<b>{_escape(label)}</b></div>'
         )
     return "".join(rows)
 
 
-def _cards_html(cards: Sequence[tuple[bytes, str, str]], size: int) -> str:
+def _cards_html(
+    cards: Sequence[tuple[bytes, str, str]], size: int, *, icon_style: str = "line"
+) -> str:
     rows = []
     for index, (content, title, caption) in enumerate(cards):
         icon = _CASE_ICONS[index % len(_CASE_ICONS)]
         caption_html = f"<span>{_escape(caption)}</span>" if caption else ""
+        suffix = f" icon-{icon_style}" if icon_style != "line" else ""
         rows.append(
             f'<div class="case"><img src="{_data_url(content)}" alt="">'
-            f'<div class="case-badge">{icon_svg(icon, "#ffffff", max(1, round(size * 0.016)))}</div>'
+            f'<div class="case-badge{suffix}">{icon_svg(icon, "var(--mark-text)", max(1, round(size * 0.016)))}</div>'
             f'<div class="case-cap"><b data-max-height="{size * 0.040:.0f}" '
             f'data-min-height="{size * 0.011:.0f}">{_escape(title)}</b>{caption_html}</div></div>'
         )
@@ -388,7 +398,14 @@ def _text_detail_rows(copy: Any) -> str:
 
 
 def _callout_svg(
-    parts: Sequence[dict], *, size: int, accent: str, accent_light: str
+    parts: Sequence[dict],
+    *,
+    size: int,
+    accent: str,
+    accent_light: str,
+    mark_text: str = "#ffffff",
+    line: str = "#ffffff",
+    icon_style: str = "line",
 ) -> str:
     """编号引线：商品上的圆点 → 右侧编号圆。全部按 size 等比换算。"""
 
@@ -423,16 +440,22 @@ def _callout_svg(
         number, px, py = entries[entry_index]
         slot_y = 0.16 * size + slot_index * slot_step * size
         elbow_x = label_x - num_r * 3.4
+        marker_shape = (
+            f'<rect x="{label_x - num_r:.1f}" y="{slot_y - num_r:.1f}" width="{num_r * 2:.1f}" '
+            f'height="{num_r * 2:.1f}" rx="{num_r * 0.25:.1f}" fill="{accent}"/>'
+            if icon_style == "solid"
+            else f'<circle cx="{label_x:.1f}" cy="{slot_y:.1f}" r="{num_r:.1f}" fill="{accent}"/>'
+        )
         marks.append(
             f'<path d="M{px:.1f},{py:.1f} L{elbow_x:.1f},{slot_y:.1f} L{label_x - num_r:.1f},{slot_y:.1f}" '
-            f'fill="none" stroke="{accent}" stroke-width="{stroke:.2f}" opacity=".92"/>'
+            f'fill="none" stroke="{line if icon_style == "line" else accent}" stroke-width="{stroke:.2f}" opacity=".92"/>'
             f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{dot_r:.1f}" fill="{accent_light}"/>'
             f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{dot_r * 2.1:.1f}" fill="none" '
             f'stroke="{accent_light}" stroke-width="{stroke:.2f}" opacity=".55"/>'
-            f'<circle cx="{label_x:.1f}" cy="{slot_y:.1f}" r="{num_r:.1f}" fill="{accent}"/>'
+            f'{marker_shape}'
             f'<text x="{label_x:.1f}" y="{slot_y:.1f}" text-anchor="middle" '
             f'dominant-baseline="central" font-size="{size * 0.024:.1f}" font-weight="800" '
-            f'fill="#ffffff">{number + 1}</text>'
+            f'fill="{mark_text}">{number + 1}</text>'
         )
     return (
         f'<svg viewBox="0 0 {int(size)} {int(size)}" width="{int(size)}" height="{int(size)}" '
@@ -449,14 +472,12 @@ def _hero_document(
     size: int,
     style_template: str = "auto",
     variant_seed: int = 0,
+    visual_design: dict[str, Any] | None = None,
 ) -> str:
-    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .html_composer import _promo_palette, _visual_design_values, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
 
     palette = _promo_palette(category_id, hero)
-    accent = palette["accent"]
-    accent_dark = palette["dark"]
-    accent_light = palette["light"]
     head_font, body_font = font_pair(category_id)
     # 共通模板优先：工具也能选亮色，包袋也能选暗色；auto 才按品类回落。
     style = resolve_style_template(style_template, category_id)
@@ -473,6 +494,28 @@ def _hero_document(
     case_shadow = "0 14px 32px rgba(60,48,32,.16)"
     chip_bg = "rgba(255,255,255,.72)"
     chip_border = "rgba(31,35,40,.14)"
+    design_palette = {
+        **palette,
+        "page": page, "text": ink, "muted": sub_ink,
+        "accent_light": palette["light"], "card_fill": chip_bg,
+        "card_border": chip_border, "line": chip_border, "mark_text": "#ffffff",
+    }
+    palette, (head_font, body_font), icon_style, _ = _visual_design_values(
+        visual_design, palette_defaults=design_palette, fonts=(head_font, body_font)
+    )
+    accent = palette["accent"]
+    accent_dark = palette["dark"]
+    accent_light = palette["accent_light"]
+    page = palette["page"]
+    ink = palette["text"]
+    sub_ink = palette["muted"]
+    chip_bg = palette["card_fill"]
+    chip_border = palette["card_border"]
+    case_border = chip_border if chip_border != design_palette["card_border"] else "var(--acc)"
+    if visual_design:
+        stage_bg = page
+        case_bg = chip_bg
+        cap_bg = chip_bg
     from .html_composer import studio_product_cutout  # noqa: PLC0415
 
     hero_bg = "#f2f0eb"
@@ -485,7 +528,7 @@ def _hero_document(
     if foreground:
         photo_url = photo_url.replace("image/jpeg", "image/png", 1)
     cards = _cards(details, hero, copy)
-    benefits = _benefits_html(copy, [(content, title) for content, title, _caption in cards])
+    benefits = _benefits_html(copy, [(content, title) for content, title, _caption in cards], icon_style=icon_style)
     module_html, _module_name = _hero_module_html(copy, variant_seed)
     headline = _headline_html(getattr(copy, "headline", ""))
     if headline and "<span>" not in headline:
@@ -502,7 +545,7 @@ def _hero_document(
     title_at_top = layout == "title-top"
     case_class = "cases is-band is-single" if card_count == 1 else "cases is-band"
     cases_html = (
-        f'<div class="{case_class}">{_cards_html(cards, size)}</div>' if cards else ""
+        f'<div class="{case_class}">{_cards_html(cards, size, icon_style=icon_style)}</div>' if cards else ""
     )
     title_html = (
         '<div class="kicker">Premium Details</div>'
@@ -564,7 +607,7 @@ def _hero_document(
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
-  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};background:{stage_bg}}}
+  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};--mark-text:{palette['mark_text']};--line:{palette['line']};background:{stage_bg}}}
 .glow{{position:absolute;inset:0;background:
   radial-gradient(70% 50% at 84% 8%,var(--acc-light),transparent 62%);opacity:{'.07' if bright else '.18'}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:1;background:
@@ -589,7 +632,7 @@ h1 span{{color:{highlight_ink}}}
   background:linear-gradient(90deg,var(--acc),var(--acc2));display:flex;align-items:center;
   padding-left:{size * 0.014}px;border-radius:{size * 0.004}px}}
 .ribbon b{{font-family:{body_font};font-size:{size * 0.012}px;
-  letter-spacing:1.5px;text-transform:uppercase;color:#fff}}
+  letter-spacing:1.5px;text-transform:uppercase;color:var(--mark-text)}}
 /* 内容模块：按商品种子自动换（规格标签 / 场景标签），模板骨架不变。 */
 .mod{{position:absolute;right:0;top:0;display:flex;align-items:center;gap:{size * 0.006}px;
   max-width:60%;overflow:hidden}}
@@ -606,6 +649,10 @@ h1 span{{color:{highlight_ink}}}
   border-radius:50%;display:flex;align-items:center;justify-content:center;
   background:linear-gradient(160deg,var(--acc),var(--acc2))}}
 .bic svg{{width:68%;height:68%}}
+.bic{{color:var(--mark-text)}}
+.bic.icon-solid svg,.bic.icon-filled svg{{fill:currentColor;stroke:currentColor}}
+.bic.icon-solid{{border-radius:4px}}
+.bic.icon-filled{{border-radius:50%}}
 .benefit b{{font-size:{size * 0.0105}px;line-height:1.15;text-transform:uppercase;
   letter-spacing:0;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;
   overflow:hidden;overflow-wrap:anywhere}}
@@ -614,12 +661,14 @@ h1 span{{color:{highlight_ink}}}
   gap:{size * 0.012}px}}
 .cases.is-single .case{{width:min(100%,{size * 0.34}px);justify-self:center}}
 .case{{position:relative;min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;
-  border:1.5px solid var(--acc);border-radius:{size * 0.008}px;
+  border:1.5px solid {case_border};border-radius:{size * 0.008}px;
   overflow:hidden;background:{case_bg};box-shadow:{case_shadow}}}
 .case img{{width:100%;height:100%;object-fit:contain;display:block}}
 .case-badge{{position:absolute;left:{size * 0.006}px;top:{size * 0.006}px;
   width:{size * 0.022}px;height:{size * 0.022}px;border-radius:50%;
-  background:var(--acc2);display:flex;align-items:center;justify-content:center}}
+  background:var(--acc2);color:var(--mark-text);display:flex;align-items:center;justify-content:center}}
+.case-badge.icon-solid{{border-radius:4px}}
+.case-badge.icon-filled{{border-radius:2px}}
 .case-badge svg{{width:65%;height:65%}}
 .case-cap{{padding:{size * 0.006}px {size * 0.007}px;
   background:{cap_bg};color:{ink}}}
@@ -668,19 +717,32 @@ def _scene_document(
     size: int,
     style_template: str = "auto",
     contain: bool = False,
+    visual_design: dict[str, Any] | None = None,
 ) -> str:
     """「使用场景图」（历史 kind=infographic_details）：满幅生活场景 + 底部一句短词。
 
     与「卖点场景」（标题+亮点+利益点+细节卡）完全不同构：整幅就是照片，
     底部用短标题和已有场景词补足使用信息，照片保留满幅。
     """
-    from .html_composer import _promo_palette, font_pair  # noqa: PLC0415
+    from .html_composer import _promo_palette, _visual_design_values, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
 
     palette = _promo_palette(category_id, hero)
-    accent = palette["accent"]
     _head_font, body_font = font_pair(category_id)
     style = resolve_style_template(style_template, category_id)
+    bright = style_is_bright(style)
+    design_palette = {
+        **palette,
+        "accent_light": palette["light"],
+        "page": "#f4efe6" if bright else "#08090b",
+        "text": "#fff", "muted": "rgba(255,255,255,.86)",
+        "card_fill": "rgba(14,12,9,.40)", "card_border": "rgba(255,255,255,.16)",
+        "line": palette["accent"], "mark_text": "#fff",
+    }
+    palette, (_head_font, body_font), _, _ = _visual_design_values(
+        visual_design, palette_defaults=design_palette, fonts=(_head_font, body_font)
+    )
+    accent = palette["accent"]
     bright = style_is_bright(style)
     caption = _scene_caption(copy)
     # 电影感：底部羽化压暗托字 + 轻微四周暗角，画面中部保持通透。
@@ -743,8 +805,9 @@ def _details_document(
     kind: str = "infographic_details",
     badge: str = "",
     variant_seed: int = 0,
+    visual_design: dict[str, Any] | None = None,
 ) -> str:
-    from .html_composer import _badge_pill, _promo_palette, font_pair  # noqa: PLC0415
+    from .html_composer import _badge_pill, _promo_palette, _visual_design_values, font_pair  # noqa: PLC0415
     from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
 
     # 引线坐标绑定原图构图，有引线时不能动 hero；没有引线（AI hero）就裁掉
@@ -753,25 +816,39 @@ def _details_document(
         hero = _tighten_hero(hero)
 
     palette = _promo_palette(category_id, hero)
-    accent = palette["accent"]
-    accent_dark = palette["dark"]
-    accent_light = palette["light"]
     head_font, body_font = font_pair(category_id)
     style = resolve_style_template(style_template, category_id)
     bright = style_is_bright(style)
-    page = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#08090b")
-    ink = "#1f2328" if bright else "#fff"
-    grain = "rgba(31,35,40,.025)" if bright else "rgba(255,255,255,.02)"
-    sub_ink = "rgba(31,35,40,.70)" if bright else "rgba(255,255,255,.72)"
-    row_bg = (
+    page_default = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#08090b")
+    row_default = (
         "rgba(255,255,255,.92)"
         if style == "white"
         else ("rgba(255,255,255,.72)" if bright else "rgba(255,255,255,.035)")
     )
-    row_border = "rgba(31,35,40,.08)" if bright else "rgba(255,255,255,.07)"
+    design_palette = {
+        **palette,
+        "page": page_default, "text": "#1f2328" if bright else "#fff",
+        "muted": "rgba(31,35,40,.70)" if bright else "rgba(255,255,255,.72)",
+        "accent_light": palette["light"], "card_fill": row_default,
+        "card_border": "rgba(31,35,40,.08)" if bright else "rgba(255,255,255,.07)",
+        "line": "rgba(31,35,40,.08)" if bright else "rgba(255,255,255,.07)",
+        "mark_text": "#ffffff", "pane_bg": "",
+    }
+    palette, (head_font, body_font), icon_style, _ = _visual_design_values(
+        visual_design, palette_defaults=design_palette, fonts=(head_font, body_font)
+    )
+    accent = palette["accent"]
+    accent_dark = palette["dark"]
+    accent_light = palette["accent_light"]
+    page = palette["page"]
+    ink = palette["text"]
+    grain = "rgba(31,35,40,.025)" if bright else "rgba(255,255,255,.02)"
+    sub_ink = palette["muted"]
+    row_bg = palette["card_fill"]
+    row_border = palette["card_border"]
     # 台面色采样 hero 边缘主色：contain 留白与图同色，无接缝（模糊回声会因
     # 亮度差在 hero 边缘留下白带）。
-    pane_bg = _edge_tint(hero, "#ffffff" if style == "white" else ("#f3eee5" if bright else "#101216"))
+    pane_bg = palette["pane_bg"] or _edge_tint(hero, "#ffffff" if style == "white" else ("#f3eee5" if bright else "#101216"))
     pane_shadow = (
         "0 26px 60px rgba(60,48,32,.16)" if bright else "0 26px 60px rgba(0,0,0,.5)"
     )
@@ -789,7 +866,15 @@ def _details_document(
         f"linear-gradient(90deg,{accent_light},{accent})",
         "0 12px 28px rgba(60,48,32,.30)",
     )
-    marker_svg = _callout_svg(callout_parts, size=size, accent=accent, accent_light=accent_light)
+    marker_svg = _callout_svg(
+        callout_parts,
+        size=size,
+        accent=accent,
+        accent_light=accent_light,
+        mark_text=palette["mark_text"],
+        line=palette["line"],
+        icon_style=icon_style,
+    )
     headline = _escape(getattr(copy, "headline", ""))
     subline = _escape(getattr(copy, "subline", ""))
     title_html = (
@@ -808,7 +893,8 @@ def _details_document(
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
-  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light}}}
+  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};
+  --card-fill:{row_bg};--card-border:{row_border};--line:{palette['line']};--mark-text:{palette['mark_text']}}}
 .grain{{position:absolute;inset:0;pointer-events:none;z-index:2;background:
   repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 32px)}}
 .left{{position:absolute;left:4%;top:5%;width:30%;height:89%;
@@ -857,7 +943,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .detail-proof img{{width:100%;height:{size * 0.12:.0f}px;object-fit:cover;display:block;border-radius:{size * 0.008:.0f}px}}
 .detail-proof span{{display:block;margin-top:{size * 0.004:.0f}px;text-align:center;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;font-family:{body_font};font-size:{size * 0.010:.0f}px;
-  font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#1c1e22}}
+  font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:{ink}}}
 .detail-proofs.count-1 .detail-proof{{width:{size * 0.25:.0f}px}}
 .detail-proofs.count-1 .detail-proof img{{height:{size * 0.16:.0f}px}}
 .pspecs{{position:absolute;left:3.5%;top:3.5%;display:flex;flex-direction:column;
@@ -905,6 +991,7 @@ def build_infographic_html(
     badge: str = "",
     variant_seed: int = 0,
     contain: bool = False,
+    visual_design: dict[str, Any] | None = None,
 ) -> str:
     """拼出信息图 HTML（纯字符串，不启动浏览器，便于单测）。"""
 
@@ -918,6 +1005,7 @@ def build_infographic_html(
             size=int(size),
             style_template=style_template,
             variant_seed=variant_seed,
+            visual_design=visual_design,
         )
     if key == "infographic_details":
         # 历史 key（2026-12-02 起）：渲染为「使用场景图」——与「卖点场景」同族
@@ -929,6 +1017,7 @@ def build_infographic_html(
             size=int(size),
             style_template=style_template,
             contain=contain,
+            visual_design=visual_design,
         )
     if key == "set_lineup":
         return _details_document(
@@ -942,6 +1031,7 @@ def build_infographic_html(
             kind=key,
             badge=badge,
             variant_seed=variant_seed,
+            visual_design=visual_design,
         )
     raise ValueError(f"未知信息图版式: {kind}")
 
@@ -1335,6 +1425,7 @@ def render_infographic(
     badge: str = "",
     variant_seed: int = 0,
     contain: bool = False,
+    visual_design: dict[str, Any] | None = None,
 ) -> bytes:
     """渲染信息图；浏览器不可用时抛异常，由调用方降级/跳过。"""
 
@@ -1361,6 +1452,7 @@ def render_infographic(
         badge=badge,
         variant_seed=variant_seed,
         contain=contain,
+        visual_design=visual_design,
     )
     content = render_html(document, width=int(size), height=int(size), scale=factor)
     if factor > 1:

@@ -5290,3 +5290,329 @@ def test_material_legacy_no_evidence_never_masks_mixed_failure(extra_missing, de
     assert verdict["failure_class"] == "technical_retryable"
     assert verdict["error_type"] == "marketing_images_incomplete"
     assert verdict["retryable"] is True
+
+
+@pytest.fixture
+def marketing_background_pipeline(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+    from wh_local.modules.product_processing.domain import background_composite, dimension_source_reuse, image_budget, marketing_gen, white_main
+    from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+
+    hero = _photo_bytes(400, (190, 190, 190))
+    background = _photo_bytes(400, (225, 230, 240))
+    overlaid = _photo_bytes(400, (210, 215, 225))
+    parts = [{"label": "Jaw", "x": 370, "y": 420, "crop": [0.2, 0.2, 0.6, 0.6]}]
+    state = SimpleNamespace(
+        hero=hero, background=background, overlaid=overlaid, parts=parts,
+        source=_photo_bytes(400), backgrounds=[], overlays=[], blocks=[], compositions=[],
+        candidate_qc=[], composed_qc=[], budgets=[], background_error=None, total=20,
+    )
+
+    def budget_for(*_args):
+        budget = image_budget.ImageBudget(state.total)
+        state.budgets.append(budget)
+        return budget
+
+    def no_vision(*_args, **_kwargs):
+        pytest.fail("背景测试不允许访问真实视觉服务")
+
+    monkeypatch.setattr(image_budget, "budget_for", budget_for)
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=no_vision))
+    monkeypatch.setattr(service_module, "_marketing_lift_hero", lambda content: content)
+    monkeypatch.setattr(marketing_gen, "pick_best", lambda *_args, **_kwargs: 1)
+    # 背景测试不涉及白底派生；阻止 rembg/OCR 的本地模型加载和下载。
+    monkeypatch.setattr(dimension_source_reuse, "clean_product_canvas", lambda *_args, **_kwargs: b"")
+    monkeypatch.setattr(white_main, "white_background_main", lambda *_args, **_kwargs: b"")
+    service = object.__new__(service_module.ProductProcessingService)
+    service.assets = SimpleNamespace(output_root=tmp_path)
+    service.repository = SimpleNamespace(list_source_images=lambda **_kwargs: [])
+    service._raise_if_task_stopped = lambda *_args, **_kwargs: None
+    service._marketing_media_processor = lambda: object()
+    service._marketing_pick_references = lambda values, **_kwargs: values[:1]
+    service._marketing_reference_bytes = lambda _value: state.source
+    service._marketing_category_id = lambda **_kwargs: "general"
+    service._ensure_marketing_layout_plan = lambda *_args, **_kwargs: {}
+    service._marketing_judge_reference_urls = lambda _refs: ["data:image/jpeg;base64,AA"]
+    service._marketing_note_reference_distance = lambda *_args: None
+    service._marketing_hero_margins_ok = lambda *_args: True
+    service._marketing_has_chinese = lambda _content: False
+    service._marketing_copy_set = lambda _title, _category, templates, **_kwargs: {
+        template: MarketingCopy(headline="Product Details") for template in templates
+    }
+    service._marketing_white_main_from_bytes = lambda _content: b""
+    service._marketing_white_main_from_reference = lambda _value: b""
+    service._marketing_extra_white_mains = lambda **_kwargs: []
+    service._marketing_reference_score = lambda _content: 0.0
+    service._persist_media_for_preview = lambda media, *_args, **_kwargs: [f"preview://{media[0].stage}"]
+
+    def render(_processor, prompt, refs, _notes, pro_state, **_kwargs):
+        if "EMPTY MARKETING BACKGROUND ONLY" in prompt:
+            state.backgrounds.append((prompt, refs))
+            budget = pro_state["image_budget"]
+            assert budget.remaining >= 1
+            assert budget.scope("hero:feature_cards").remaining >= 1
+            assert budget.scope("feature-details").remaining >= 4
+            if state.background_error:
+                raise state.background_error
+            content = state.background
+        else:
+            content = state.hero
+        assert pro_state["image_budget"].try_reserve()
+        return SimpleNamespace(content=content)
+
+    def candidate_qc(content, *_args, **_kwargs):
+        assert content == state.hero, "原始候选 QC 不得收到叠底图"
+        state.candidate_qc.append(content)
+        return True
+
+    def composed_qc(content, _refs, template, *_args, **_kwargs):
+        state.composed_qc.append((template, content))
+        return True, []
+
+    def overlay(content, generated):
+        assert content == state.hero
+        state.overlays.append((content, generated))
+        return state.overlaid
+
+    def blocks(**kwargs):
+        # headline 独立 studio 后，剩一个普通 hero 时不会并行预取。
+        content = kwargs.get("hero_override") or kwargs["render"]("hero", kwargs["refs"], 1)
+        assert content == state.hero, "细节识别和裁片必须使用未叠底 hero"
+        state.blocks.append(kwargs)
+        details = [(content, "Jaw")] if kwargs["plan"].template == "feature_cards" else []
+        return {"hero": content, "details": details, "callout_parts": list(state.parts)}
+
+    def compose(**kwargs):
+        state.compositions.append(kwargs)
+        assert "original_hero" not in kwargs["blocks"]
+        return kwargs["blocks"].get("hero")
+
+    service._marketing_render = render
+    service._marketing_candidate_is_clean = candidate_qc
+    service._marketing_qc_composed = composed_qc
+    monkeypatch.setattr(background_composite, "overlay_subject_on_background", overlay)
+    monkeypatch.setattr(pipeline, "render_hero_block", lambda plan, **kwargs: kwargs["render"]("hero", kwargs["refs"], 1))
+    monkeypatch.setattr(pipeline, "render_blocks", blocks)
+    monkeypatch.setattr(pipeline, "compose", compose)
+
+    def run(task_id=901, **kwargs):
+        return service._generate_marketing_images(
+            task_id, 902, title="Pliers", category="", reference_urls=["same-source-url"],
+            workspace_id=kwargs.pop("workspace_id", "local"),
+            templates=kwargs.pop("templates", ["side_rail", "feature_cards"]), **kwargs,
+        )
+
+    state.service = service
+    state.run = run
+    return state
+
+
+def test_marketing_background_generated_once_and_reused_for_candidates(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    context = {}
+    values, _ = state.run(candidate_context_out=context)
+    assert len(values) == 2
+    assert len(state.backgrounds) == 1
+    prompt, refs = state.backgrounds[0]
+    assert "negative space" in prompt
+    assert "No products" in prompt and "no people" in prompt and "no logos" in prompt
+    assert len(refs) == 1 and refs[0].startswith("data:image/jpeg;base64,")
+    import base64
+    neutral = Image.open(BytesIO(base64.b64decode(refs[0].split(",", 1)[1])))
+    assert neutral.convert("RGB").getextrema() == ((242, 242),) * 3
+    feature = next(item for item in state.compositions if item["plan"].template == "feature_cards")
+    assert feature["blocks"]["hero"] == state.overlaid
+    assert feature["blocks"]["background_bytes"]
+    assert feature["blocks"]["details"] == [(state.hero, "Jaw")]
+    assert feature["callout_parts"] == state.parts
+    assert (feature["callout_parts"][0]["x"], feature["callout_parts"][0]["y"]) == (370, 420)
+    assert state.service._marketing_candidate_attempt(context, "feature_cards", studio_hero=state.hero)
+    assert state.service._marketing_candidate_attempt(context, "feature_cards", studio_hero=state.hero)
+    assert len(state.backgrounds) == len(state.overlays) == 1
+    assert context["winners"]["feature_cards"][0] == state.hero
+    assert state.candidate_qc and ("feature_cards", state.overlaid) in state.composed_qc
+
+
+def test_marketing_background_disk_cache_uses_downloaded_bytes_and_profile(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    state.run()
+    state.run(903)
+    assert len(state.backgrounds) == 1, "跨任务必须命中商品背景缓存"
+    state.source = _photo_bytes(400, (150, 160, 170))
+    state.run(904)
+    assert len(state.backgrounds) == 2, "同一 URL 返回不同图片字节必须失效"
+    state.run(905, style_template="dark")
+    assert len(state.backgrounds) == 3
+    state.run(906, workspace_id="other")
+    assert len(state.backgrounds) == 4
+    state.service._marketing_category_id = lambda **_kwargs: "hand_tools"
+    state.run(907)
+    assert len(state.backgrounds) == 5
+
+
+@pytest.mark.parametrize("failure", ["provider", "invalid"])
+def test_marketing_background_failure_keeps_original_and_does_not_retry(marketing_background_pipeline, failure):
+    state = marketing_background_pipeline
+    if failure == "provider":
+        state.background_error = RuntimeError("generation unavailable")
+    else:
+        state.background = b"not an image"
+    context = {}
+    values, _ = state.run(candidate_context_out=context)
+    assert len(values) == 2
+    assert state.service._marketing_candidate_attempt(context, "feature_cards", studio_hero=state.hero)
+    assert len(state.backgrounds) == 1
+    assert not state.overlays
+    assert all(item["blocks"]["hero"] == state.hero for item in state.compositions)
+    assert ("feature_cards", state.hero) in state.composed_qc
+    assert not list(state.service.assets.output_root.rglob("*.jpg"))
+
+
+def test_marketing_background_repair_reuses_same_backdrop(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    verdicts = []
+
+    def qc(content, _refs, template, *_args, **_kwargs):
+        if template == "feature_cards":
+            verdicts.append(content)
+            if len(verdicts) == 1:
+                return False, ["A blade is missing from the hero"]
+        return True, []
+
+    state.service._marketing_qc_composed = qc
+    context = {}
+    values, _ = state.run(candidate_context_out=context)
+    assert len(values) == 2
+    assert verdicts == [state.overlaid, state.overlaid]
+    assert len(state.backgrounds) == len(state.overlays) == 1
+    assert context["winners"]["feature_cards"][0] == state.hero
+
+
+def test_marketing_background_skips_set_mode(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    state.service._marketing_set_count = lambda *_args, **_kwargs: 1
+    state.service._marketing_dechinese = lambda content, **_kwargs: content
+    state.run(mode="set", templates=["feature_cards"])
+    assert not state.backgrounds
+    assert not state.overlays
+
+
+def test_marketing_background_cache_hit_does_not_need_free_budget(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    state.run()
+    state.total = 11
+    state.run(903)
+    assert len(state.backgrounds) == 1
+    assert len(state.overlays) == 2
+    feature_compositions = [item for item in state.compositions if item["plan"].template == "feature_cards"]
+    assert feature_compositions[-1]["blocks"]["hero"] == state.overlaid
+
+
+def test_marketing_background_overlay_failure_keeps_original(marketing_background_pipeline, monkeypatch):
+    from wh_local.modules.product_processing.domain import background_composite
+
+    state = marketing_background_pipeline
+    monkeypatch.setattr(background_composite, "overlay_subject_on_background", lambda *_args: None)
+    values, _ = state.run()
+    assert len(values) == 2 and len(state.backgrounds) == 1
+    assert all(item["blocks"]["hero"] == state.hero for item in state.compositions)
+
+
+def test_marketing_background_skips_unneeded_and_protected_budget(marketing_background_pipeline):
+    state = marketing_background_pipeline
+    state.run(901, templates=["headline_hero"])
+    assert not state.backgrounds
+    state.total = 7  # 白底1 + 两个hero2 + 标注特写4，无自由额度。
+    values, _ = state.run(902)
+    assert len(values) == 2
+    assert not state.backgrounds
+    assert state.candidate_qc
+    budget = state.budgets[-1]
+    assert budget.used <= state.total
+
+
+def test_marketing_visual_profile_reused_in_composition_and_repair(marketing_background_pipeline, monkeypatch):
+    from wh_local.modules.product_processing.domain import product_visual_design
+
+    state = marketing_background_pipeline
+    profile = {"category_id": "hand_tools", "product_color": "blue", "card_mood": "technical"}
+    design = {
+        "palette": {"accent": "#2478bc"}, "font_pair": ["Arial", "Arial"],
+        "background_prompt": "cool blue gray brushed metal studio", "icon_style": "line",
+    }
+    resolutions = []
+    categories = []
+
+    def resolve(**kwargs):
+        resolutions.append(kwargs)
+        return design
+
+    def category(**kwargs):
+        categories.append(kwargs)
+        return "hand_tools"
+
+    monkeypatch.setattr(product_visual_design, "resolve_product_visual_design", resolve)
+    state.service._marketing_category_id = category
+    context = {}
+    state.run(product_info={"vision_identity": {
+        "visual_design_profile": profile, "visible_attributes": ["Blue handles"],
+    }}, candidate_context_out=context)
+    assert len(resolutions) == 1
+    assert resolutions[0]["profile"] == profile
+    assert resolutions[0]["visible_attributes"] == ["Blue handles"]
+    assert categories[0]["visual_profile"] == profile
+    assert context["visual_design"] == design
+    marketing_compositions = [item for item in state.compositions if item["plan"].template != "white_main"]
+    assert marketing_compositions
+    assert all(item["blocks"]["visual_design"] == design for item in marketing_compositions)
+    assert "cool blue gray brushed metal studio" in state.backgrounds[0][0]
+    state.service._marketing_candidate_attempt(context, "feature_cards", studio_hero=state.hero)
+    assert state.compositions[-1]["blocks"]["visual_design"] == design
+    assert len(resolutions) == 1
+
+
+def test_marketing_visual_design_cache_isolates_sources_and_workspaces(monkeypatch):
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing.domain import product_visual_design
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    service = object.__new__(ProductProcessingService)
+    cache = {}
+    service.repository = SimpleNamespace(
+        get_ai_stage_cache=lambda key, workspace_id: cache.get((workspace_id, key)),
+        save_ai_stage_cache=lambda key, **kwargs: cache.update({
+            (kwargs["workspace_id"], key): {"output": kwargs["output_data"]},
+        }),
+    )
+    calls = []
+
+    def resolve(**kwargs):
+        calls.append(kwargs)
+        return {"palette": {"accent": "#2478bc"}, "background_prompt": "plain blue studio"}
+
+    monkeypatch.setattr(product_visual_design, "resolve_product_visual_design", resolve)
+    kwargs = dict(
+        draft_id=2, workspace_id="local", category_id="hand_tools", title="Pliers",
+        subject="Pliers", reference_bytes=b"source-a", identity={},
+        visual_profile={"product_color": "blue"}, style_template="auto",
+    )
+    first = service._marketing_visual_design(**kwargs)
+    assert service._marketing_visual_design(**{**kwargs, "visual_profile": {}}) == first
+    assert len(calls) == 1
+    for change in ({"reference_bytes": b"source-b"}, {"workspace_id": "other"}, {"style_template": "dark"}):
+        service._marketing_visual_design(**{**kwargs, **change})
+    assert len(calls) == 4
+
+
+def test_marketing_profile_category_skips_additional_vision():
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    service = object.__new__(ProductProcessingService)
+    service._marketing_vision_category = lambda **kwargs: pytest.fail("已有品类分析不应重复调用视觉")
+    for category in ("hand_tools", "general"):
+        assert service._marketing_category_id(
+            title="Product", category="", reference_urls=["source"],
+            visual_profile={"category_id": category},
+        ) == category

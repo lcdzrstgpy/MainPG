@@ -504,6 +504,8 @@ def compose(
     skeleton: str = "",
     contain: bool = False,
     style_template: str = "auto",
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> bytes | None:
     """拼版：按模板 + 结构选排版函数；缺块时自动降级。
 
@@ -512,6 +514,8 @@ def compose(
     ``render_blocks`` 产出的 ``headline_hero`` 走独立影棚排版。
     ``contain=True``：成图终检发现商品被裁后重排，照片整图完整缩放不裁切。
     """
+    visual_design = visual_design or blocks.get("visual_design")
+    background_bytes = background_bytes or blocks.get("background_bytes")
     hero: bytes = blocks.get("hero") or b""
     details: list[tuple[bytes, str]] = list(blocks.get("details") or [])
     detail_source = str(blocks.get("detail_source") or "")
@@ -576,6 +580,7 @@ def compose(
                 else len(details)
             ),
             contain=contain,
+            visual_design=visual_design,
         )
 
     if plan.template == "set_scene" and hero:
@@ -652,6 +657,7 @@ def compose(
             engine_notes=engine_notes,
             style_template=style_template,
             badge=badge,
+            visual_design=visual_design,
         )
 
     if plan.template == "set_cards":
@@ -734,6 +740,8 @@ def compose(
             copy,
             category_id,
             callouts,
+            **({"visual_design": visual_design} if visual_design else {}),
+            **({"background_bytes": background_bytes} if background_bytes else {}),
         )
         if rendered:
             if engine_notes is not None:
@@ -770,6 +778,7 @@ def compose(
             contain=contain,
             style_template=style_template,
             badge=badge if plan.template == "set_family" else "",
+            visual_design=visual_design,
         )
         if rendered:
             if engine_notes is not None:
@@ -955,6 +964,7 @@ def _compose_infographic(
     detail_source: str = "",
     generated_detail_count: int = 0,
     contain: bool = False,
+    visual_design: dict[str, Any] | None = None,
 ) -> bytes:
     """Strict hero infographics require at least one quality-passed generated detail."""
 
@@ -995,6 +1005,7 @@ def _compose_infographic(
             badge=badge,
             variant_seed=variant_seed,
             contain=contain,
+            visual_design=visual_design,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""
@@ -1035,6 +1046,7 @@ def _compose_skeleton_html(
     contain: bool = False,
     style_template: str = "auto",
     badge: str = "",
+    visual_design: dict[str, Any] | None = None,
 ) -> bytes:
     """HTML/CSS 版多结构骨架；任何失败返回空 bytes 让调用方回退 PIL。"""
     try:
@@ -1069,6 +1081,8 @@ def _compose_feature_cards_html(
     copy: MarketingCopy,
     category_id: str = "",
     callout_parts: list[dict] | None = None,
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> bytes:
     """HTML/CSS 版合并细节标注；浏览器失败回退 PIL。"""
     try:
@@ -1081,6 +1095,8 @@ def _compose_feature_cards_html(
             headline=str(copy.headline or ""),
             subline=str(copy.subline or ""),
             category_id=category_id,
+            visual_design=visual_design,
+            background_bytes=background_bytes,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题绝不能阻断出图
         return b""

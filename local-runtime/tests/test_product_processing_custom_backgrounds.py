@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 
 from wh_local.modules.product_processing.domain.background_composite import (
     compose_on_background,
+    compose_on_generated_background,
+    overlay_subject_on_background,
 )
 from wh_local.modules.product_processing.domain.custom_backgrounds import (
     MAIN_SIDE,
@@ -110,6 +112,74 @@ def test_compose_returns_square_jpeg_or_none(store: CustomBackgroundStore) -> No
     )
     assert sized is not None
     assert Image.open(io.BytesIO(sized)).size == (MAIN_SIDE, MAIN_SIDE)
+
+
+def _jpeg_bytes(image: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def _square_mask(image: Image.Image) -> Image.Image:
+    mask = Image.new("L", image.size, 0)
+    ImageDraw.Draw(mask).rectangle((30, 40, 69, 79), fill=255)
+    return mask
+
+
+def test_generated_background_uses_bytes_and_preserves_background(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import background_composite
+
+    monkeypatch.setattr(background_composite, "_subject_mask", _square_mask)
+    product = Image.new("RGB", (100, 100), (246, 246, 246))
+    ImageDraw.Draw(product).rectangle((30, 40, 69, 79), fill=(40, 110, 190))
+    background = Image.new("RGB", (140, 100), (224, 224, 224))
+    draw = ImageDraw.Draw(background)
+    draw.rectangle((20, 0, 49, 29), fill=(220, 70, 70))
+    draw.rectangle((90, 0, 119, 29), fill=(70, 90, 220))
+    draw.rectangle((20, 70, 49, 99), fill=(70, 190, 90))
+    draw.rectangle((90, 70, 119, 99), fill=(220, 200, 70))
+    output = compose_on_generated_background(
+        _jpeg_bytes(product), _jpeg_bytes(background), side=100
+    )
+
+    assert output is not None
+    composed = Image.open(io.BytesIO(output))
+    assert composed.size == (100, 100)
+    assert composed.format == "JPEG"
+    top_left = composed.getpixel((5, 5))
+    top_right = composed.getpixel((95, 5))
+    bottom_left = composed.getpixel((5, 95))
+    bottom_right = composed.getpixel((95, 95))
+    assert top_left[0] > top_left[1] + 50
+    assert top_right[2] > top_right[0] + 50
+    assert bottom_left[1] > bottom_left[0] + 50
+    assert bottom_right[0] > bottom_right[2] + 50
+    assert bottom_right[1] > bottom_right[2] + 50
+    center = composed.getpixel((50, 60))
+    assert center[2] > center[0] and center[2] > center[1]
+
+
+def test_overlay_preserves_subject_coordinates(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import background_composite
+
+    monkeypatch.setattr(background_composite, "_subject_mask", _square_mask)
+    product = Image.new("RGB", (100, 100), (246, 246, 246))
+    ImageDraw.Draw(product).rectangle((30, 40, 69, 79), fill=(40, 110, 190))
+    background = Image.new("RGB", (100, 100), (70, 180, 80))
+    output = overlay_subject_on_background(_jpeg_bytes(product), _jpeg_bytes(background))
+
+    assert output is not None
+    composed = Image.open(io.BytesIO(output))
+    assert composed.size == (100, 100)
+    assert composed.getpixel((20, 20))[1] > composed.getpixel((20, 20))[0]
+    center = composed.getpixel((50, 60))
+    assert center[2] > center[0] and center[2] > center[1]
+
+
+def test_generated_background_rejects_bad_bytes() -> None:
+    product = _jpeg_bytes(Image.new("RGB", (100, 100), (250, 250, 250)))
+    assert compose_on_generated_background(product, b"not an image") is None
+    assert overlay_subject_on_background(product, b"not an image") is None
 
 
 def test_compose_returns_none_for_missing_background(tmp_path: Path) -> None:

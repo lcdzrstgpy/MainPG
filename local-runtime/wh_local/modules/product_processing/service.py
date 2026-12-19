@@ -3863,6 +3863,140 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:pro-unavailable:{str(exc)[:160]}")
             return _generate(fallback_model)
 
+    def _marketing_visual_design(
+        self,
+        *,
+        draft_id: int,
+        workspace_id: str,
+        category_id: str,
+        title: str,
+        subject: str,
+        reference_bytes: bytes,
+        identity: dict[str, Any],
+        visual_profile: dict[str, Any],
+        style_template: str,
+    ) -> dict[str, Any]:
+        from .domain.product_visual_design import VISUAL_DESIGN_VERSION, resolve_product_visual_design
+
+        cache_input = {
+            "draft_id": draft_id,
+            "source_sha256": hashlib.sha256(reference_bytes).hexdigest(),
+            "category_id": category_id,
+            "style_template": style_template,
+            "version": VISUAL_DESIGN_VERSION,
+        }
+        cache_key = self._ai_stage_cache_key("marketing_visual_design", input_data=cache_input)
+        cached = self._load_ai_stage_cache("marketing_visual_design", cache_key, workspace_id=workspace_id)
+        if isinstance(cached, dict) and isinstance(cached.get("palette"), dict):
+            return cached
+        design = resolve_product_visual_design(
+            category_id=category_id, title=title, subject=subject,
+            visible_attributes=identity.get("visible_attributes") or (),
+            image_bytes=reference_bytes, profile=visual_profile, style_template=style_template,
+        )
+        self._save_ai_stage_cache(
+            "marketing_visual_design", cache_key, output_data=design,
+            input_data=cache_input, workspace_id=workspace_id,
+        )
+        return design
+
+    def _marketing_background_overlay(
+        self,
+        processor: Any,
+        *,
+        reference_bytes: bytes,
+        category_id: str,
+        style_template: str,
+        draft_id: int,
+        workspace_id: str,
+        pro_state: dict[str, Any],
+        ai_notes: list[str] | None = None,
+        visual_design: dict[str, Any] | None = None,
+    ) -> Callable[[bytes], bytes]:
+        """一个商品共用一张空背景；叠底只替换背景，不移动商品或标注。"""
+        from io import BytesIO
+
+        from PIL import Image
+
+        from .domain.background_composite import overlay_subject_on_background
+        from .domain.marketing_gen import resolve_style_template
+        from .domain.product_visual_assets import ProductVisualAssetStore
+
+        def unchanged(hero: bytes) -> bytes:
+            return hero
+
+        if not reference_bytes:
+            return unchanged
+        style = resolve_style_template(style_template, category_id)
+        profile = {
+            "source_sha256": hashlib.sha256(reference_bytes).hexdigest(),
+            "category": category_id,
+            "style": style,
+            "visual_design": visual_design or {},
+            "version": "marketing-empty-background-v2",
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(profile, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        try:
+            store = ProductVisualAssetStore(self.assets.output_root)
+            background = store.get(str(draft_id), fingerprint, str(workspace_id))
+            if background:
+                if ai_notes is not None:
+                    ai_notes.append("marketing:background:cache-hit")
+            else:
+                budget = pro_state.get("image_budget")
+                if budget is None or budget.remaining < 1:
+                    return unchanged
+                neutral = BytesIO()
+                Image.new("RGB", (512, 512), (242, 242, 242)).save(neutral, format="JPEG")
+                reference = "data:image/jpeg;base64," + base64.b64encode(neutral.getvalue()).decode("ascii")
+                mood = {
+                    "dark": "charcoal neutral tones, subtle low-key studio lighting",
+                    "white": "a clean white seamless studio backdrop with gentle light falloff",
+                    "lifestyle": "a softly blurred neutral interior backdrop with natural daylight",
+                }.get(style, "light neutral tones with soft diffused studio lighting")
+                direction = (visual_design or {}).get("background_prompt") or f"{category_id}: {mood}"
+                prompt = (
+                    "EMPTY MARKETING BACKGROUND ONLY. Generate one photorealistic square backdrop. "
+                    f"Art direction: {direction}. "
+                    "Keep broad uninterrupted negative space across the center and around all edges "
+                    "for later product and callout placement. The reference is only a blank tonal guide. "
+                    "No products, no objects, no props, no people, no body parts, no text, no letters, "
+                    "no numbers, no logos, no watermarks. Background only."
+                )
+                photo = self._marketing_render(
+                    processor, prompt, [reference], ai_notes, pro_state, tier="standard",
+                )
+                content = bytes(getattr(photo, "content", b"") or b"")
+                with Image.open(BytesIO(content), formats=("JPEG", "PNG", "WEBP")) as image:
+                    image.verify()
+                background = store.save(str(draft_id), fingerprint, content, str(workspace_id))
+                if ai_notes is not None:
+                    ai_notes.append("marketing:background:generated")
+        except Exception as exc:  # noqa: BLE001 - 可选背景失败时沿用传统照片层
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:background:fallback:{type(exc).__name__}")
+            return unchanged
+
+        overlays: dict[bytes, bytes] = {}
+
+        def overlay(hero: bytes) -> bytes:
+            if not hero:
+                return hero
+            key = hashlib.sha256(hero).digest()
+            if key not in overlays:
+                try:
+                    composed = overlay_subject_on_background(hero, background)
+                except Exception:  # noqa: BLE001 - 抠图不可用不影响排版
+                    composed = None
+                overlays[key] = composed or hero
+                overlays[hashlib.sha256(overlays[key]).digest()] = overlays[key]
+            return overlays[key]
+
+        overlay.background_bytes = background
+        return overlay
+
     def _translate_combo_prompt(self, text: str) -> str:
         """组合图用户提示词中译英：仅当含中文时调用豆包翻译。
 
@@ -4802,6 +4936,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         category: str,
         reference_urls: list[str],
         ai_notes: list[str] | None = None,
+        visual_profile: dict[str, Any] | None = None,
     ) -> str:
         """精选处理用的商品大类：规则优先 + 高置信短路 + 同批缓存。
 
@@ -4817,6 +4952,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .domain.category_classifier import classify_title, normalize_title  # noqa: PLC0415
         from .domain.premium_prompts import CATEGORY_FRAGMENTS  # noqa: PLC0415
 
+        profile_category = str((visual_profile or {}).get("category_id") or "").strip()
+        if profile_category in {*CATEGORY_FRAGMENTS, "general"}:
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:category:{profile_category}:visual-profile")
+            return profile_category
         category_text = str(category or "").strip()
         cache = getattr(self, "_marketing_category_cache", None)
         if cache is None:
@@ -4915,6 +5055,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         candidate_context_out: dict[str, Any] | None = None,
         sku_showcase_out: list[str] | None = None,
         sku_main_source_url: str = "",
+        product_info: dict[str, Any] | None = None,
     ) -> tuple[list[str], str]:
         """营销图生成（分块 → 拼版）：hero 与细节块各自走 Pro，再确定性拼版。
 
@@ -5017,12 +5158,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ]
                 if ai_notes is not None:
                     ai_notes.append("marketing:reference:color-sku-majority")
+        identity = (product_info or {}).get("vision_identity") or {}
+        visual_profile = dict(identity.get("visual_design_profile") or {})
         if anchor_value and str(mode or "single").lower() != "set":
             identity_refs = self._marketing_lock_references(
                 anchor_value,
                 [*preferred_candidates, *list(detail_reference_urls or [])],
                 bytes_cache=reference_cache,
                 ai_notes=ai_notes,
+                visual_profile=visual_profile,
+                workspace_id=workspace_id,
             )
             # Rank only already verified matches; keep the authoritative main photo first.
             others = self._marketing_pick_references(
@@ -5090,7 +5235,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 先判品类再挑细节：细节特写重绘要和 hero 用同一套场景/光线。
         # （上移到件卡构建前：带模特的件卡要现场生成纯商品件图，同样要用品类/熔断。）
         category_id = self._marketing_category_id(
-            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
+            title=title, category=category, reference_urls=refs, ai_notes=ai_notes,
+            visual_profile=visual_profile,
+        )
+        visual_design = self._marketing_visual_design(
+            draft_id=draft_id, workspace_id=workspace_id, category_id=category_id,
+            title=title, subject=vision_subject, reference_bytes=reference_bytes,
+            identity=identity, visual_profile=visual_profile, style_template=style_template,
         )
         from .domain.image_budget import budget_for  # noqa: PLC0415
 
@@ -5243,6 +5394,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "image_budget": image_budget.scope(key),
                 "_circuit_state": pro_state,
             }
+
+        background_overlay = lambda hero: hero
+        if not is_set_mode and "feature_cards" in selected:
+            background_overlay = self._marketing_background_overlay(
+                processor, reference_bytes=reference_bytes, category_id=category_id,
+                style_template=style_template, draft_id=draft_id, workspace_id=workspace_id,
+                pro_state=pro_state, ai_notes=ai_notes, visual_design=visual_design,
+            )
 
         # 细节卡用原始商品图的真实近景做锚（视觉挑图 + 按图给标签），再重绘成与
         # hero 同风格的特写：主图一旦被模型改件，从主图裁的「细节」必然也是错的。
@@ -6092,6 +6251,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes=ai_notes,
                 )
                 blocks["set_count"] = set_count
+                blocks["visual_design"] = visual_design
                 if template == "material_macro":
                     blocks["material_level"] = material_outcome.get("level") or "macro"
                 if not is_set_mode and template == "infographic_hero":
@@ -6129,6 +6289,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         f"marketing:{template}:blocks:hero{1 if blocks.get('hero') else 0}"
                         f"+detail{detail_count}:{blocks.get('detail_source') or 'label'}"
                     )
+                original_hero = blocks.get("hero") or b""
+                if template == "feature_cards":
+                    blocks = {**blocks, "hero": background_overlay(original_hero),
+                              "background_bytes": getattr(background_overlay, "background_bytes", None)}
                 compose_notes: list[str] = []
                 composed = compose_plan(
                     plan=plan,
@@ -6162,6 +6326,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     details = list(blocks.get("details") or [])
 
                     def repair_composed(issues: list[str]) -> bytes:
+                        nonlocal original_hero
                         repair_scope = image_budget.scope("qc-repair")
                         if repair_scope.remaining <= 0:
                             if ai_notes is not None:
@@ -6203,12 +6368,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         if template == "feature_cards":
                             # 坐标属于旧主图，保留细节卡及其标签，去除旧编号引线。
                             repaired_blocks["callout_parts"] = [{"label": label} for _, label in details]
+                            repaired_blocks["hero"] = background_overlay(repaired_hero)
                         replacement = compose_plan(
                             plan=plan, copy=copy, blocks=repaired_blocks,
                             skeleton=skeleton,
                             style_template=style_template,
                         )
                         if replacement:
+                            original_hero = repaired_hero
                             blocks.clear()
                             blocks.update(repaired_blocks)
                             if ai_notes is not None:
@@ -6250,7 +6417,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     approved_white_hero = bytes(blocks.get("hero") or b"")
                 urls = self._persist_media_for_preview([part], task_id, draft_id, workspace_id)
                 if urls:
-                    candidate_winners[template] = (bytes(blocks.get("hero") or b""), urls[0])
+                    candidate_winners[template] = (bytes(original_hero), urls[0])
                     if completion_out is not None:
                         completion_out["completed"].append(template)
                         if template == "material_macro" and material_outcome.get("level") == "closeup":
@@ -6303,6 +6470,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 is_set_mode=is_set_mode,
                 make_render=_make_render,
                 detail_specs_for=_detail_specs_for,
+                background_overlay=background_overlay,
+                visual_design=visual_design,
             )
 
         # ── 白底主图（第 4 格 / 尺寸画布底图）────────────────────────────
@@ -6667,11 +6836,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             skip_hero=True, ai_notes=notes,
         )
         blocks["set_count"] = 1
+        blocks["visual_design"] = context.get("visual_design")
         if template == "infographic_hero":
             blocks["strict_details"] = True
         callouts = list(blocks.get("callout_parts") or []) or None
         if callouts and blocks.get("details"):
             callouts = callouts[:len(blocks["details"])]
+        original_hero = blocks.get("hero") or hero
+        background_overlay = context.get("background_overlay", lambda image: image)
+        if template == "feature_cards":
+            blocks = {**blocks, "hero": background_overlay(original_hero),
+                      "background_bytes": getattr(background_overlay, "background_bytes", None)}
         def recompose(layout: str, contain: bool = False) -> bytes:
             return compose(
                 plan=plan, copy=recipe["copy"], blocks=blocks, callout_parts=callouts,
@@ -6679,6 +6854,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
 
         def repair_composed(issues: list[str]) -> bytes:
+            nonlocal original_hero
             budget = context["image_budget"]
             repair_scope = budget.scope("qc-repair")
             if repair_scope.remaining <= 0:
@@ -6712,12 +6888,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             repair_blocks = {**blocks, "hero": repaired_hero}
             if template == "feature_cards":
                 repair_blocks["callout_parts"] = [{"label": label} for _, label in blocks.get("details", [])]
+                repair_blocks["hero"] = background_overlay(repaired_hero)
             replacement = compose(
                 plan=plan, copy=recipe["copy"], blocks=repair_blocks,
                 skeleton=skeleton,
                 style_template=context["style_template"],
             )
             if replacement:
+                original_hero = repaired_hero
                 blocks.clear()
                 blocks.update(repair_blocks)
                 if notes is not None:
@@ -6747,7 +6925,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )], context["task_id"], context["draft_id"], context["workspace_id"])
         if not urls:
             return ""
-        context["winners"][template] = (blocks.get("hero") or hero, urls[0])
+        context["winners"][template] = (original_hero, urls[0])
         return urls[0]
 
     def _finish_marketing_candidates(
@@ -7070,6 +7248,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         *,
         bytes_cache: dict[str, bytes],
         ai_notes: list[str] | None = None,
+        visual_profile: dict[str, Any] | None = None,
+        workspace_id: str = "local",
     ) -> list[str]:
         """Anchor identity to the main photo; uncertain variants never enter generation.
 
@@ -7077,12 +7257,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         missing/invalid verdict falls back to the main photo, not the mixed gallery.
         Only content hashes are logged; signed URLs and image payloads stay private.
         """
+        from .doubao_vision import (  # noqa: PLC0415
+            VISUAL_DESIGN_PROFILE_PROMPT,
+            normalize_visual_design_profile,
+        )
+
+        profile_out = visual_profile
         anchor_data = bytes_cache.get(anchor) or self._marketing_reference_bytes(anchor)
         if not anchor_data:
             if ai_notes is not None:
                 ai_notes.append("marketing:reference:identity-unavailable")
             return []
         bytes_cache[anchor] = anchor_data
+        profile_cache_key = self._ai_stage_cache_key("marketing_visual_profile", input_data={
+            "source_sha256": hashlib.sha256(anchor_data).hexdigest(),
+            "version": DOUBAO_VISION_PROMPT_VERSION,
+        })
+        visual_profile = normalize_visual_design_profile(visual_profile) or normalize_visual_design_profile(
+            self._load_ai_stage_cache("marketing_visual_profile", profile_cache_key, workspace_id=workspace_id)
+        )
+        if profile_out is not None and visual_profile:
+            profile_out.update(visual_profile)
         candidates: list[tuple[str, bytes]] = []
         for value in list(dict.fromkeys(value for value in values if value and value != anchor))[:8]:
             if not value or value == anchor:
@@ -7095,7 +7290,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if len(candidates) >= 8:
                 break
         accepted = [anchor]
-        if candidates:
+        if candidates or not visual_profile:
             try:
                 from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
@@ -7112,12 +7307,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "colours and uncertain matches. Do not assume gallery images match. "
                     "Return ONLY JSON {\"matches\":[{\"index\":1,\"same_product\":true,"
                     "\"confidence\":\"high\"}]}; indices start at 1 after the anchor."
+                    + ("\n" + VISUAL_DESIGN_PROFILE_PROMPT if not visual_profile else "")
                 )})
                 response = DoubaoArkClient(usage_kind="vision").complete(
                     [{"role": "user", "content": content}], timeout=VISION_TIMEOUT_SECONDS
                 )
                 match = re.search(r"\{.*\}", str(response or ""), re.DOTALL)
                 parsed = json.loads(match.group(0)) if match else {}
+                if isinstance(parsed, dict):
+                    visual_profile = normalize_visual_design_profile(
+                        visual_profile or parsed.get("visual_design_profile")
+                    )
+                    if visual_profile:
+                        self._save_ai_stage_cache(
+                            "marketing_visual_profile", profile_cache_key, output_data=visual_profile,
+                            workspace_id=workspace_id,
+                        )
+                        if profile_out is not None:
+                            profile_out.update(visual_profile)
                 verdicts = parsed.get("matches", []) if isinstance(parsed, dict) else []
                 for item in verdicts if isinstance(verdicts, list) else []:
                     if not isinstance(item, dict):
@@ -9541,6 +9748,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         *,
         workspace_id: str = "local",
         mode: str = "single",
+        style_template: str = "auto",
     ) -> dict[str, Any]:
         """精选处理独立入口：为一个草稿生成一张营销图（照片层 + 本地排版合成）。
 
@@ -9563,6 +9771,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         processor = self._media_processor()
         is_set_mode = str(mode or "").strip().lower() == "set"
         reference_cache: dict[str, bytes] = {}
+        identity = raw.get("vision_identity") or {}
+        visual_profile = dict(identity.get("visual_design_profile") or {})
         anchor = ""
         if not is_set_mode:
             anchor = str(
@@ -9581,6 +9791,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         reference_values,
                         bytes_cache=reference_cache,
                         ai_notes=ai_notes,
+                        visual_profile=visual_profile,
+                        workspace_id=workspace_id,
                     )
                     refs = [identity_refs[0]] if identity_refs else []
                     if len(identity_refs) > 1:
@@ -9617,7 +9829,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         reference_bytes = reference_cache.get(refs[0], b"") if not is_set_mode else b""
         # 品类/Pro 熔断上移到件卡构建前：带模特的件卡要现场生成纯商品件图。
         category_id = self._marketing_category_id(
-            title=title, category=category, reference_urls=refs, ai_notes=ai_notes
+            title=title, category=category, reference_urls=refs, ai_notes=ai_notes,
+            visual_profile=visual_profile,
+        )
+        if not reference_bytes:
+            reference_bytes = self._marketing_reference_bytes(refs[0])
+            if reference_bytes:
+                reference_cache[refs[0]] = reference_bytes
+        visual_design = self._marketing_visual_design(
+            draft_id=draft_id, workspace_id=workspace_id, category_id=category_id,
+            title=title, subject=str(identity.get("sellable_subject") or ""),
+            reference_bytes=reference_bytes, identity=identity,
+            visual_profile=visual_profile, style_template=style_template,
         )
         from .domain.image_budget import ImageBudget, SINGLE_IMAGE_BUDGET
 
@@ -9877,6 +10100,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes=ai_notes,
         )
         blocks["set_count"] = set_count
+        blocks["visual_design"] = visual_design
         if template == "material_macro":
             blocks["material_level"] = material_outcome.get("level") or "macro"
         if not is_set_mode and template == "infographic_hero":
@@ -9891,6 +10115,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             callout_parts = list(blocks.get("callout_parts") or []) or None
         else:
             callout_parts = None
+        if not is_set_mode and template == "feature_cards":
+            background_overlay = self._marketing_background_overlay(
+                processor, reference_bytes=reference_bytes, category_id=category_id,
+                style_template=style_template, draft_id=draft_id, workspace_id=workspace_id,
+                pro_state=pro_state, ai_notes=ai_notes, visual_design=visual_design,
+            )
+            blocks = {**blocks, "hero": background_overlay(blocks.get("hero") or b""),
+                      "background_bytes": getattr(background_overlay, "background_bytes", None)}
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
@@ -17772,6 +18004,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     candidate_context_out=marketing_candidate_context,
                     sku_showcase_out=sku_showcase_paths,
                     sku_main_source_url=image_url,
+                    product_info={"vision_identity": vision_identity},
                 )
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")
