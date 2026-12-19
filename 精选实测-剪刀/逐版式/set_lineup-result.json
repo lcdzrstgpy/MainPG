@@ -1,0 +1,13 @@
+{
+  "template": "set_lineup",
+  "label": "套装清单",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 3,
+  "notes": [
+    "set_lineup:html"
+  ]
+}

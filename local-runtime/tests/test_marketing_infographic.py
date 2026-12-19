@@ -49,6 +49,57 @@ def _parts(count: int = 5) -> list[dict]:
     ]
 
 
+def test_verified_full_detail_set_composes_without_generating_more(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    details = _details(3)
+    monkeypatch.setattr(infographic_composer, "render_infographic", lambda *_a, **_k: b"composed")
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=_copy(), refs=[],
+        render=lambda *_a, **_k: pytest.fail("已有主图和合格细节时不应再次生图"),
+        hero_override=_photo(), detail_images=details, verified_detail_images=True,
+    )
+    blocks["strict_details"] = True
+    assert blocks["details"] == details
+    assert blocks["generated_detail_count"] == 3
+    assert compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks) == b"composed"
+
+
+def test_material_evidence_composes_without_unused_hero_generation() -> None:
+    plan = plan_for("material_macro")
+    blocks = render_blocks(
+        plan=plan, copy=_copy(), refs=[], material_cards=_details(3),
+        render=lambda *_a, **_k: pytest.fail("材质证据合成不得调用生图"),
+    )
+    assert plan.hero is False
+    assert not blocks["hero"]
+    output = compose(plan=plan, copy=_copy(), blocks=blocks)
+    assert output
+    with Image.open(BytesIO(output)) as rendered:
+        assert rendered.size == (1600, 1600)
+    assert compose(plan=plan, copy=_copy(), blocks={"hero": _photo(), "details": []}) is None
+
+
+def test_material_evidence_is_never_upscaled(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_material_macro
+
+    image = Image.new("RGB", (240, 240), (35, 44, 55))
+    source = BytesIO()
+    image.save(source, format="PNG")
+    observed = []
+    original_paste = Image.Image.paste
+
+    def capture(target, value, box=None, mask=None):
+        if isinstance(value, Image.Image):
+            observed.append(value.size)
+        return original_paste(target, value, box, mask)
+
+    monkeypatch.setattr(Image.Image, "paste", capture)
+    output = compose_material_macro(b"", [(source.getvalue(), "Fabric")], _copy(), canvas_size=800)
+    assert output
+    assert observed and observed[0][0] <= 240 and observed[0][1] <= 240
+
+
 def test_infographic_hero_html_has_benefits_icons_and_cards() -> None:
     html = build_infographic_html(
         "infographic_hero",
@@ -114,13 +165,8 @@ def test_infographic_hero_renders_only_available_real_cards(count) -> None:
         category_id="hand_tools",
     )
     assert html.count('class="case"') == count
-    assert f"grid-template-columns:repeat({count},minmax(0,1fr));grid-template-rows:minmax(0,1fr)" in html
-    if count == 1:
-        assert 'class="cases is-band is-single"' in html
-        assert ".cases.is-single .case{width:min(100%," in html
-        assert "justify-self:center" in html
-    else:
-        assert 'class="cases is-band"' in html
+    assert f"grid-template-columns:repeat({count},minmax(0,1fr))" in html
+    assert 'class="cases is-band is-single"' in html if count == 1 else 'class="cases is-band"' in html
     for _content, label in details:
         assert f'>{label}</b></div></div>' in html
 
@@ -147,7 +193,10 @@ def test_infographic_cards_never_fabricate_from_hero() -> None:
 
 
 def test_infographic_theme_follows_category_brightness() -> None:
-    """auto 默认浅色信息图（含工具类，不出暗黑环境图）；显式 dark 才走暗色。"""
+    """信息图保持浅色，背景从照片采色，显式 dark 也保留可读的浅底。"""
+    from wh_local.modules.product_processing.domain.infographic_composer import _edge_tint, _tighten_hero
+
+    page = "#f7f5f0"
     bright = build_infographic_html(
         "infographic_hero",
         hero=_photo(),
@@ -155,7 +204,7 @@ def test_infographic_theme_follows_category_brightness() -> None:
         details=_details(2),
         category_id="apparel_accessories",
     )
-    assert "#f4efe6" in bright
+    assert f"overflow:hidden;background:{page}" in bright
     assert "#08090b" not in bright
 
     tool_auto = build_infographic_html(
@@ -176,11 +225,14 @@ def test_infographic_theme_follows_category_brightness() -> None:
         style_template="dark",
     )
     assert "#08090b" not in dark
-    assert "background:#f2f0eb" in dark
+    assert f"linear-gradient(90deg,{page} 0%,{page} 30%,transparent 70%)" in dark
 
 
 def test_infographic_style_template_overrides_category() -> None:
-    """工具选亮色、包袋选暗色时，信息图主题要跟用户选择走。"""
+    """亮色沿用照片底色，白底样式明确使用白底，深色选择仍保证可读性。"""
+    from wh_local.modules.product_processing.domain.infographic_composer import _edge_tint, _tighten_hero
+
+    page = "#f7f5f0"
     tool_bright = build_infographic_html(
         "infographic_hero",
         hero=_photo(),
@@ -189,7 +241,14 @@ def test_infographic_style_template_overrides_category() -> None:
         category_id="hand_tools",
         style_template="bright",
     )
-    assert "#f4efe6" in tool_bright
+    assert f"overflow:hidden;background:{page}" in tool_bright
+
+    white = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=_copy(), category_id="hand_tools",
+        style_template="white",
+    )
+    assert "overflow:hidden;background:#ffffff" in white
+    assert "linear-gradient(90deg,#ffffff 0%,#ffffff 30%,transparent 70%)" in white
 
     bag_dark = build_infographic_html(
         "infographic_hero",
@@ -202,52 +261,134 @@ def test_infographic_style_template_overrides_category() -> None:
     assert "#08090b" not in bag_dark
 
 
-def test_vertical_hero_layout_keeps_large_photo_and_real_detail_cards() -> None:
+def test_hero_uses_scene_photo_and_places_copy_and_details_in_fixed_regions() -> None:
+    from wh_local.modules.product_processing.domain.infographic_composer import _edge_tint, _tighten_hero
+
+    page = "#f7f5f0"
     html = build_infographic_html(
-        "infographic_hero", hero=_photo(), copy=_copy(), details=_details(4),
+        "infographic_hero", hero=_photo(), copy=_copy(), details=_details(3),
         category_id="hand_tools", variant_seed=0,
     )
-    assert 'class="hero-pane has-cutout"><img' in html or 'class="hero-pane"><img' in html
-    assert 'class="stage layout-vertical"' in html
-    assert ".hero-pane{position:absolute;left:4%;right:4%;top:3%;height:49%;" in html
-    assert "background:#f2f0eb" in html
-    assert "#0c90" not in html
-    assert ".hero-pane img{position:relative;display:block;width:100%;height:100%;object-fit:contain}" in html
-    assert ".left.has-cases > .cases{flex:1 1 0;min-height:0;display:grid" in html
-    assert html.index('<div class="benefits">') < html.index('<div class="cases is-band">')
-    assert ".case img{width:100%;height:100%;object-fit:contain" in html
-    assert "border:1.5px solid var(--acc)" in html
-    assert "background:rgba(255,255,255,.95);color:#1f2328" in html
-    assert '>Handle</b></div></div>' not in html
+    assert 'class="stage layout-scene"' in html
+    assert 'class="hero-backdrop"' in html and 'class="copy-wash"' in html
+    assert 'class="hero-pane"><img src="data:image/jpeg;base64,' in html
+    assert ".hero-pane{position:absolute;left:39%;right:2%;top:2%;height:70%;" in html
+    assert ".left-copy{position:absolute;left:4%;top:6%;width:39%;height:64%;" in html
+    assert '<div class="left-copy"><header class="title-copy">' in html
+    assert page != "#ffffff"
+    assert f"linear-gradient(90deg,{page} 0%,{page} 30%,transparent 70%)" in html
+    assert ".bottom-highlights{position:absolute;left:4%;right:4%;top:73%;bottom:3%;" in html
+    assert "grid-template-columns:repeat(3,minmax(0,1fr))" in html
+    assert html.index('<div class="benefits">') < html.index('<div class="bottom-highlights">')
+    assert ".case img{width:100%;height:100%;object-fit:cover" in html
+    assert "studio_product_cutout" not in html
+    assert ".hero-pane img{max-width:100%;max-height:100%;width:auto;height:auto;" in html
+    assert "mask-composite:intersect" in html
+    assert ".stage:after" not in html
+    assert "rgba(115,105,88,.045)" in html
+    assert ".stage:before{content:\"\";position:absolute;inset:0;pointer-events:none;z-index:1;" in html
+    assert ".hero-pane{position:absolute;left:39%;right:2%;top:2%;height:70%;overflow:hidden;z-index:2;" in html
+    assert "height:70%;align-items:flex-end" in html
+    assert 'class="left-copy has-cases"' not in html
 
 
-def test_infographic_layouts_rotate_by_product_seed_and_keep_seed_stable() -> None:
-    hero = _photo(0, 1)
-    options = dict(hero=hero, copy=_copy(), details=_details(3), category_id="hand_tools")
-    layouts = [
+@pytest.mark.parametrize("style_template", ["auto", "bright"])
+def test_infographic_layouts_and_modules_rotate_and_repeat_by_seed(style_template) -> None:
+    options = dict(
+        hero=_photo(0, 1), copy=_scene_copy(), details=_details(3),
+        category_id="hand_tools", style_template=style_template,
+    )
+    documents = [
         build_infographic_html("infographic_hero", variant_seed=seed, **options)
-        for seed in range(3)
+        for seed in range(6)
     ]
-    assert [f'layout-{layout}' in html for layout, html in zip(
-        ("vertical", "copy-left", "title-top"), layouts, strict=True
-    )] == [True, True, True]
-    assert layouts[2] == build_infographic_html("infographic_hero", variant_seed=5, **options)
-    assert '<div class="title-group"><div class="kicker">Premium Details</div>' in layouts[2]
-    assert layouts[2].index('<div class="title-top">') < layouts[2].index('<div class="hero-pane')
-    assert 'class="left-copy has-cases"' in layouts[1] and 'class="right-hero"' in layouts[1]
-    for html in layouts:
+    for seed, html in enumerate(documents):
+        layout = ("scene", "studio", "stack")[seed % 3]
+        module = ("specs", "use")[seed % 2]
+        assert f'class="stage layout-{layout}"' in html
+        assert f'class="mod mod-{module}"' in html
+        assert html == build_infographic_html("infographic_hero", variant_seed=seed + 6, **options)
         assert html.count('class="case"') == 3
         assert "Product Highlights" in html
+    assert len(set(documents)) == 6
 
 
-@pytest.mark.parametrize(("count", "seed"), [(0, 0), (1, 1)])
-def test_infographic_keeps_selected_layout_with_fewer_cards(count, seed) -> None:
-    layout = ("vertical", "copy-left", "title-top")[seed % 3]
+@pytest.mark.parametrize(
+    ("style_template", "layouts"),
+    [("lifestyle", ("scene", "scene", "stack")), ("white", ("studio", "studio", "stack"))],
+)
+def test_infographic_style_overrides_first_two_layouts_only(style_template, layouts) -> None:
+    options = dict(
+        hero=_photo(), copy=_scene_copy(), details=_details(3),
+        category_id="hand_tools", style_template=style_template,
+    )
+    for seed in range(6):
+        html = build_infographic_html("infographic_hero", variant_seed=seed, **options)
+        assert f'class="stage layout-{layouts[seed % 3]}"' in html
+        assert html == build_infographic_html("infographic_hero", variant_seed=seed + 6, **options)
+
+
+@pytest.mark.parametrize("seed", [2, 5])
+def test_infographic_stack_keeps_title_and_module_above_photo(seed) -> None:
     html = build_infographic_html(
-        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=seed,
+        "infographic_hero", hero=_photo(), copy=_scene_copy(), details=_details(3),
+        category_id="hand_tools", variant_seed=seed,
+    )
+    assert 'class="stage layout-stack"' in html
+    header_start = html.index('<header class="title-copy">')
+    header_end = html.index("</header>", header_start)
+    title_html = html[header_start:header_end]
+    assert "<h1 " in title_html and "Premium Kitchen" in title_html
+    assert _scene_copy().subline in title_html
+    assert f'class="mod mod-{"specs" if seed % 2 == 0 else "use"}"' in title_html
+    assert 'class="ribbon"' not in title_html and 'class="benefits"' not in title_html
+    assert header_end < html.index('<div class="hero-pane">')
+    assert ".layout-stack .title-copy{position:absolute;left:4%;right:4%;top:3%;height:11%;" in html
+    assert ".layout-stack .hero-pane{left:4%;right:4%;top:14%;height:47%}" in html
+    assert ".layout-stack .left-copy{left:4%;top:62%;width:92%;height:10%}" in html
+    assert ".layout-stack .bottom-highlights{top:74%}" in html
+    assert 'data-max-height="96"' in title_html
+    assert '<div class="left-copy"><div class="ribbon">' in html
+    assert ".layout-stack .benefits{flex-direction:row;" in html
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_infographic_accent_colors_follow_product_palette(monkeypatch, seed) -> None:
+    from wh_local.modules.product_processing.domain import html_composer
+
+    hero = _photo()
+    options = dict(hero=hero, copy=_copy(), details=_details(3), category_id="hand_tools", variant_seed=seed)
+    palettes = [
+        {"accent": "#237a58", "dark": "#164b36", "light": "#80bea5"},
+        {"accent": "#7252b8", "dark": "#45316f", "light": "#baa6de"},
+    ]
+    documents = []
+    observed = []
+    for palette in palettes:
+        def product_palette(category_id, content):
+            observed.append((category_id, content))
+            return palette
+
+        monkeypatch.setattr(html_composer, "_promo_palette", product_palette)
+        html = build_infographic_html("infographic_hero", **options)
+        assert f'--acc:{palette["accent"]};--acc2:{palette["dark"]};--acc-light:{palette["light"]}' in html
+        assert "h1 span{color:var(--acc)}" in html
+        assert "background:linear-gradient(90deg,var(--acc),var(--acc2))" in html
+        assert "border:1.5px solid var(--acc)" in html
+        documents.append(html)
+    assert observed == [("hand_tools", hero)] * 2
+    assert documents[0] != documents[1]
+    for index, html in enumerate(documents):
+        assert all(color not in html for color in palettes[1 - index].values())
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_infographic_keeps_bottom_band_adaptive_to_available_cards(count) -> None:
+    html = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=_copy(), variant_seed=2,
         details=[*_details(count), (b"", "Missing image"), (_photo(), " ")],
     )
-    assert f'class="stage layout-{layout}"' in html
+    assert 'class="stage layout-stack"' in html
     assert html.count('class="case"') == count
     if count:
         assert 'class="cases is-band is-single"' in html
@@ -423,12 +564,13 @@ def test_compose_routes_infographic_templates(monkeypatch) -> None:
             copy=_copy(),
             blocks={
                 "hero": _photo(), "details": _details(3),
-                "detail_source": "generated", "category_id": "hand_tools", "variant_seed": 2,
+                "detail_source": "generated", "category_id": "hand_tools", "variant_seed": 0,
             },
             skeleton="S1",
         )
         assert out == b"jpeg"
-    assert 'class="stage layout-title-top"' in rendered[0]
+    assert 'class="stage layout-scene"' in rendered[0]
+    assert 'class="hero-backdrop"' in rendered[0]
     assert 'class="bg"' in rendered[1]
 
 
@@ -724,15 +866,29 @@ def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, coun
     service._marketing_qc_composed = lambda *_a, **_k: (True, [])
     service._ensure_marketing_layout_plan = lambda *_a, **_k: {}
     service._marketing_copy = lambda *_a, **_k: _copy()
-    service._marketing_detail_images = lambda *_a, **_k: []
+    selling_detail_calls = []
+
+    def selling_detail_images(_values, *, plans_out, **kwargs):
+        selling_detail_calls.append(kwargs)
+        plans = [
+            {"label": part["label"], "selling_point": f"Visible {part['label']}"}
+            for part in parts
+        ]
+        plans_out.extend(plans)
+        return [(photo + plan["label"].encode(), plan["label"]) for plan in plans]
+
+    service._marketing_selling_detail_images = selling_detail_images
     service._marketing_detail_parts = lambda *_a, **_k: parts
     service._marketing_style_detail = lambda _crop, label, **_k: photo + label.encode()
     service._marketing_render = no_network
 
     if count > 0:
-        assert service.generate_marketing_image_api(2, "infographic_hero")["template"] == "infographic_hero"
+        assert service.generate_marketing_image_api(
+            2, "infographic_hero", style_template="dark"
+        )["template"] == "infographic_hero"
         assert len(rendered) == len(persisted) == 1
         assert rendered[0] == [(photo + part["label"].encode(), part["label"]) for part in parts]
+        assert selling_detail_calls[0]["style_template"] == "dark"
         service._marketing_qc_composed = lambda *_a, **_k: (False, ["商品部件错误"])
         with pytest.raises(service_module.ProductProcessingValidationError):
             service.generate_marketing_image_api(2, "infographic_hero")

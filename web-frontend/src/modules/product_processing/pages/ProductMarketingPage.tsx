@@ -47,11 +47,11 @@ type TemplateKey =
   | 'material_macro';
 
 const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }> = [
-  { key: 'infographic_hero', label: '卖点焦点', hint: '左侧短卖点、右侧完整商品，底部优先展示 2–3 张不同部位的清晰特写' },
-  { key: 'infographic_details', label: '真实使用', hint: '满幅真实使用照片，只留一句简短场景说明' },
+  { key: 'infographic_hero', label: '卖点焦点', hint: '场景融合、干净影棚、上标题大主体三种结构按商品轮换；强调色跟随商品，底部展示可靠部位特写' },
+  { key: 'infographic_details', label: '真实使用', hint: '满幅真实使用照片，配简短标题和一句场景说明' },
   { key: 'headline_hero', label: '影棚主视觉', hint: '完整商品大主体 + 一句短标题，干净影棚背景，不放小卡片' },
   { key: 'feature_cards', label: '细节标注', hint: '大幅完整商品图 + 1–4 个准确编号和对应局部特写；不可靠就少展示' },
-  { key: 'material_macro', label: '材质工艺', hint: '真实材质局部大幅展示，可配一张辅助证据；无可靠纹理时不出图' },
+  { key: 'material_macro', label: '材质工艺', hint: '展示 1–3 张真实材质证据，保持原始纹理、不放大低清裁片；无可靠纹理时不出图' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；

@@ -88,6 +88,28 @@ def test_auto_repull_only_targets_retryable_drafts(monkeypatch: pytest.MonkeyPat
     assert state["round"] == 1
 
 
+@pytest.mark.parametrize("completed", [[], ["headline_hero"]])
+def test_studio_single_attempt_never_restarts_with_whole_product(monkeypatch, completed):
+    task = _task_with_failures()
+    task["settings"] = {"marketing_images": True}
+    item = task["items"][0]
+    item["result"]["media_integrity"] = {"marketing": {
+        "single_attempt_templates": ["headline_hero"],
+        "completed": completed,
+    }}
+    # 不依赖会被截短的诊断日志，持久结果必须阻止整商品重跑。
+    item["result"]["ai_notes"] = []
+    repository = FakeRepository(task)
+    service = _make_service(repository)
+    launched = []
+    monkeypatch.setattr(service, "_launch_auto_repull", lambda *args, **kwargs: launched.append(args))
+
+    service._maybe_launch_auto_repull(1, "local", [item])
+
+    assert launched == []
+    assert repository.reset_calls == []
+
+
 def test_auto_repull_skipped_without_retryable_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     repository = FakeRepository(_task_with_failures())
     service = _make_service(repository)

@@ -1,0 +1,13 @@
+{
+  "template": "infographic_details",
+  "notes": [
+    "infographic_details:html"
+  ],
+  "rendered": true,
+  "details": 0,
+  "qc": {
+    "passed": true,
+    "issues": [],
+    "raw": "{\"pass\": true, \"issues\": []}"
+  }
+}

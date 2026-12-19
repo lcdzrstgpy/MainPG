@@ -1,0 +1,13 @@
+{
+  "template": "set_scene",
+  "label": "场景实拍",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 3,
+  "notes": [
+    "set_scene:html"
+  ]
+}

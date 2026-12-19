@@ -488,15 +488,15 @@ class SQLiteCustomerAuthService:
         resend_cutoff = (now_dt - timedelta(seconds=EMAIL_CODE_RESEND_SECONDS)).isoformat(timespec="seconds")
         request_ip = _text(payload, "request_ip")
 
-        # 反枚举：register 对已注册邮箱、reset_password 对未注册邮箱，都返回同一
-        # 成功响应且不发码，避免该接口被用来探测账号是否存在。
+        # register 对已注册邮箱明确提示已注册（产品要求，不再伪装成功）；
+        # reset_password/change_username 对未注册邮箱仍返回成功假响应。
         with transaction(self.database_path) as conn:
             existing_account = conn.execute(
                 "SELECT 1 FROM auth_accounts WHERE lower(email) = lower(?)",
                 (email,),
             ).fetchone()
             if purpose == "register" and existing_account is not None:
-                return _email_code_success()
+                raise ValueError("username or email already exists")
             if purpose == "reset_password" and existing_account is None:
                 return _email_code_success()
             if purpose == "change_username" and existing_account is None:

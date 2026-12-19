@@ -1,0 +1,41 @@
+{
+  "source": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\white_main.jpg",
+  "model_reference": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\headline_hero-photo.png",
+  "background": "D:\\xiangmu2\\local-runtime\\wh_local\\data\\studio-backdrops\\porcelain_sweep.jpg",
+  "draft": "D:\\xiangmu2\\影棚重绘对照\\assets\\layout-draft-no-text.png",
+  "local_composite": "D:\\xiangmu2\\影棚重绘对照\\assets\\A-local-composite.jpg",
+  "model_redraw_no_text": "D:\\xiangmu2\\影棚重绘对照\\assets\\B-model-redraw-no-text.png",
+  "model_redraw_with_copy": "D:\\xiangmu2\\影棚重绘对照\\assets\\B-model-redraw-with-copy.jpg",
+  "comparison": "D:\\xiangmu2\\影棚重绘对照\\scissor-local-vs-model-comparison.jpg",
+  "copy": {
+    "title_lines": [
+      "CLASSIC CRAFT",
+      "SCISSORS"
+    ],
+    "subtitle": "Black handle · stainless steel",
+    "title_font_px": 52
+  },
+  "draft_meta": {
+    "product_size": [
+      508,
+      1029
+    ],
+    "placed_size": [
+      420,
+      850
+    ],
+    "position": [
+      546,
+      109
+    ]
+  },
+  "redraw": {
+    "model": "gpt-image-2.6-flare",
+    "size": [
+      1024,
+      1024
+    ],
+    "bytes": 982380,
+    "attempt": 1
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "template": "set_family",
+  "label": "全家福",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 3,
+  "notes": [
+    "set_family:html"
+  ]
+}

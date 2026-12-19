@@ -1091,9 +1091,13 @@ class PreviewImageService:
         )
         grid_fallback = grid_status == "source_fallback"
         if processing_failed:
-            blockers.append(
-                AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
-            )
+            if isinstance(media_integrity, Mapping) and isinstance(media_integrity.get("marketing"), Mapping):
+                marketing_blockers = [str(value) for value in (media_integrity.get("blockers") or []) if str(value or "").strip()]
+                blockers.extend(marketing_blockers or [str(result.get("operator_hint") or "精选图片尚未补齐或通过质检，请查看已有图片和缺失版式")])
+            else:
+                blockers.append(
+                    AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
+                )
         if grid_fallback:
             blockers.append("轮播图仍是来源原图，尚未经过 AI 处理")
         return {
@@ -1146,9 +1150,13 @@ class PreviewImageService:
         )
         grid_fallback = grid_status == "source_fallback"
         if processing_failed:
-            blockers.append(
-                AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
-            )
+            if isinstance(media_integrity, Mapping) and isinstance(media_integrity.get("marketing"), Mapping):
+                marketing_blockers = [str(value) for value in (media_integrity.get("blockers") or []) if str(value or "").strip()]
+                blockers.extend(marketing_blockers or [str(result.get("operator_hint") or "精选图片尚未补齐或通过质检，请查看已有图片和缺失版式")])
+            else:
+                blockers.append(
+                    AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
+                )
         if "four_grid" in scope:
             if len(carousel_ids) != 4:
                 blockers.append(f"轮播图需 4 张，当前 {len(carousel_ids)} 张")
@@ -1603,6 +1611,12 @@ class PreviewImageService:
                 status,
                 str(asset.get("text_review_reason") or ""),
             )
+        confirmed_by_media = {
+            str(acceptance.get("media_asset_id") or ""): str(acceptance["confirmed_at"])
+            for acceptance in (saved.get("qc_user_acceptances") or [])
+            if isinstance(acceptance, Mapping) and acceptance.get("confirmed_at")
+        } if saved_manifest_task_id == current_task_id else {}
+        live_ids = set(manifest.live_asset_ids())
         public_assets: list[dict[str, Any]] = []
         for entry in entries:
             asset_view = self.public_asset(
@@ -1613,6 +1627,13 @@ class PreviewImageService:
             if review:
                 asset_view["text_review_status"] = review[0]
                 asset_view["text_review_reason"] = review[1]
+            confirmed_at = confirmed_by_media.get(str(entry["media_id"]), "")
+            accepted = bool(
+                confirmed_at and review and review[0] == "qc_failed"
+                and str(asset_view["id"]) in live_ids
+            )
+            asset_view["qc_user_accepted"] = accepted
+            asset_view["qc_user_accepted_at"] = confirmed_at if accepted else ""
             public_assets.append(asset_view)
         preview_by_id = {asset["id"]: asset["preview_url"] for asset in public_assets}
         readiness = self._preview_export_readiness(result, manifest, public_assets)

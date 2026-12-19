@@ -1,0 +1,7 @@
+{
+  "passed": false,
+  "issues": [
+    "The three cropped detail thumbnails on the left 'BUY SEPARATELY' card all show clipped, partial scissors (only blade/handle sections, truncated by frame edges) ",
+    "Scissor blades in the main product showcase on the right are unnaturally semi-transparent, with erased blade material that does not match the solid opaque metal"
+  ]
+}

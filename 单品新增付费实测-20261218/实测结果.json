@@ -1,0 +1,100 @@
+{
+  "image_submissions": 7,
+  "model": "gpt-image-2.6-sunburst",
+  "set_submissions": 0,
+  "verification_scope": "单品照片层直连生图、真实视觉质检与生产排版函数；未经过完整任务入库及计费结算链路",
+  "supplier_photo_dimensions": [1254, 1254],
+  "composed_dimensions": [1600, 1600],
+  "manual_review": {
+    "headline_hero": "通过：完整单件，标题与商品分离",
+    "infographic_details": "通过当前软门槛：完整单件及桌面场景；画面未能明确证明真实剪切动作",
+    "infographic_hero": "通过当前质检：主商品完整，三张新生成的对应部位特写；仍有较多留白",
+    "feature_cards": "未出图：本次新照片两轮定位均无有效坐标；未虚构编号或手工补点",
+    "material_macro": "展示效果未通过：模型放行，但真实裁片过小、留白过多；此版式未调用付费生图"
+  },
+  "results": [
+    {
+      "template": "feature_cards",
+      "notes": [
+        "marketing:callout:no-parts-in-response",
+        "marketing:callout:skipped:no-precise-coords",
+        "feature_cards:skipped:no-callout-details"
+      ],
+      "rendered": false,
+      "details": 0
+    },
+    {
+      "template": "headline_hero",
+      "notes": [
+        "headline_hero:studio:caption_below:porcelain_sweep:html"
+      ],
+      "rendered": true,
+      "details": 0,
+      "qc": {
+        "passed": true,
+        "issues": [],
+        "raw": "{\"pass\": true, \"issues\": []}"
+      }
+    },
+    {
+      "template": "infographic_details",
+      "notes": [
+        "infographic_details:html"
+      ],
+      "rendered": true,
+      "details": 0,
+      "qc": {
+        "passed": true,
+        "issues": [],
+        "raw": "{\"pass\": true, \"issues\": []}"
+      }
+    },
+    {
+      "template": "infographic_hero",
+      "notes": [
+        "marketing:detail-parts:4",
+        "infographic_hero:html"
+      ],
+      "rendered": true,
+      "details": 3,
+      "qc": {
+        "passed": true,
+        "issues": [],
+        "raw": "{\"pass\": true, \"issues\": []}"
+      }
+    },
+    {
+      "template": "material_macro",
+      "notes": [
+        "marketing:material:color-filter:1/1",
+        "marketing:material:evidence:1/3",
+        "marketing:material:degraded:closeup",
+        "material_macro:source-contain"
+      ],
+      "evidence": {
+        "status": "completed",
+        "reason": "",
+        "level": "closeup",
+        "evidence": [
+          {
+            "source_index": 0,
+            "bbox": [
+              0.176,
+              0.634,
+              0.556,
+              0.95
+            ],
+            "level": "closeup"
+          }
+        ],
+        "rejections": []
+      },
+      "rendered": true,
+      "details": 1,
+      "qc": {
+        "passed": true,
+        "issues": []
+      }
+    }
+  ]
+}

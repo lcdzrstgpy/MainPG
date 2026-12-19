@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { PreviewImageAsset } from "../types/index.ts";
 import {
   addAssets,
   assetFullUrl,
   assetThumbUrl,
+  collectQcAcceptedAssetIds,
+  toggleQcAcceptance,
   moveAsset,
   promoteToLibrary,
   removeAsset,
@@ -123,4 +126,47 @@ test("promote and remove library membership", () => {
   assert.deepEqual(promoted.library_asset_ids, ["source-1"]);
   const removed = removeFromLibrary(promoted, "source-1");
   assert.deepEqual(removed.library_asset_ids, []);
+});
+
+const qcAsset = (id: string, accepted = false, failed = true): PreviewImageAsset => ({
+  id,
+  origin: "generated",
+  preview_url: "",
+  public_url: null,
+  publication_status: "ready",
+  width: 800,
+  height: 800,
+  bucket: "processed",
+  source_kind: "",
+  sku_id: "",
+  media_asset_id: id,
+  media_status: "ready",
+  text_review_status: failed ? "qc_failed" : "clear",
+  text_review_reason: failed ? "质检未通过" : "",
+  qc_user_accepted: accepted,
+});
+
+test("QC acceptance uses saved asset projections and only current export identities", () => {
+  const assets = [qcAsset("a", true), qcAsset("d", true), qcAsset("library", true), qcAsset("b", true, false)];
+  assert.deepEqual(collectQcAcceptedAssetIds(assets, { ...base, library_asset_ids: ["library"] }), ["a", "d"]);
+  assert.deepEqual(collectQcAcceptedAssetIds(assets, base, ["d", "a", "a", "b", "library", "foreign"]), ["a", "d"]);
+  assert.deepEqual(collectQcAcceptedAssetIds(assets, base, []), [], "显式撤销不可回退成已保存的确认");
+});
+
+test("QC acceptance toggles one selected image without changing QC or manifest", () => {
+  const assets = [qcAsset("a"), qcAsset("d"), qcAsset("library"), qcAsset("b", false, false)];
+  const before = structuredClone({ assets, manifest: base });
+  const accepted = toggleQcAcceptance(assets, base, ["d"], "a");
+  assert.deepEqual(accepted, ["a", "d"]);
+  assert.deepEqual(toggleQcAcceptance(assets, base, accepted, "a"), ["d"]);
+  assert.deepEqual(toggleQcAcceptance(assets, base, accepted, "library"), accepted);
+  assert.deepEqual(toggleQcAcceptance(assets, base, accepted, "b"), accepted);
+  assert.deepEqual({ assets, manifest: base }, before);
+});
+
+test("removing a QC-failed image from all export lists omits its acceptance", () => {
+  const assets = [qcAsset("a", true), qcAsset("d", true)];
+  const removed = removeAsset(base, "carousel", "a").manifest;
+  assert.deepEqual(collectQcAcceptedAssetIds(assets, removed, ["a", "d"]), ["d"]);
+  assert.deepEqual(collectQcAcceptedAssetIds(assets, { ...base, carousel_asset_ids: ["a", "d"] }), ["a", "d"]);
 });

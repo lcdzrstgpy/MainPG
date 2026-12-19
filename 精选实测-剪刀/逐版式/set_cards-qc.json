@@ -1,0 +1,7 @@
+{
+  "passed": false,
+  "issues": [
+    "Each scissors detail thumbnail is cropped and clipped, only showing partial sections of the scissors with the full product blade/handle structure truncated, and"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Each scissors detail thumbnail is cropped and clipped, only showing partial sections of the scissors with the full product blade/handle structure truncated, and the complete product shape is not displayed.\"]}"
+}

@@ -1,0 +1,21 @@
+{
+  "id": "hat-editorial",
+  "brand": {
+    "name": "帽子细节标注 · 深色金属墨风格",
+    "checkedAt": "2026-12-18",
+    "sources": [{"kind": "user-provided", "reference": "用户提供的剪刀满幅实景细节标注图", "note": "借鉴深色氛围、暖金文字、三组卡片与引线层级；帽子素材来自用户产品截图。"}]
+  },
+  "palette": {
+    "primary": "#D6BC8C",
+    "series": ["#D6BC8C"],
+    "background": "#F7F6F5",
+    "text": "#0A0A0A",
+    "mutedText": "#5D615D",
+    "connector": "#92958F",
+    "onPrimary": "#0A0A0A",
+    "emphasisFill": "#F3E9D5",
+    "emphasisText": "#0A0A0A",
+    "neutral": {"fill": "#FFFFFF", "stroke": "#92958F", "text": "#0A0A0A"},
+    "secondary": {"fill": "#FAFAFA", "stroke": "#92958F", "text": "#0A0A0A"}
+  }
+}

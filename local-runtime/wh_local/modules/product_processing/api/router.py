@@ -389,6 +389,7 @@ def create_product_processing_router(
                 body.template,
                 workspace_id=_workspace(workspace_id),
                 mode=body.mode,
+                style_template=body.marketing_style_template,
             ),
         )
 

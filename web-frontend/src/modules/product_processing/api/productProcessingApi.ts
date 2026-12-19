@@ -92,6 +92,7 @@ export type PreviewSavePayload = {
     excluded_variant_keys?: string[];
     /** 逐个 SKU 指定的规格图：键=变种键，值=预览资产 ID 或 http(s) 图片地址。 */
     variant_image_overrides?: Record<string, string>;
+    qc_user_accepted_asset_ids?: string[];
   };
 };
 

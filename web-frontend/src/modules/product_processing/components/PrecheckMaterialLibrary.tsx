@@ -11,19 +11,22 @@ type PrecheckMaterialLibraryProps = {
   assets: PreviewImageAsset[];
   manifest: PreviewImageManifest;
   disabled: boolean;
+  qcAcceptedAssetIds: string[];
+  onToggleQcAcceptance: (assetId: string) => void;
   onManifestChange: (manifest: PreviewImageManifest) => void;
   onRemoveFromLibrary: (assetId: string) => void;
   onPreview: (url: string) => void;
   onCompose?: () => void;
 };
 
-const CATEGORY_ORDER = ["generated", "dimension", "upload", "source"] as const;
+const CATEGORY_ORDER = ["generated", "composite", "dimension", "upload", "source"] as const;
 
 // 本地拼装入口暂时隐藏：拼装成品质量未达标，待重做后再放开（逻辑与抽屉保留）。
 const COMPOSE_ENTRY_HIDDEN = true;
 
 const CATEGORY_LABELS: Record<string, string> = {
   generated: "AI 处理图",
+  composite: "精选合成图",
   dimension: "尺寸图",
   upload: "本地导入",
   source: "已选原图",
@@ -46,6 +49,8 @@ function MaterialCard({
   category,
   manifest,
   disabled,
+  qcAcceptedAssetIds,
+  onToggleQcAcceptance,
   onManifestChange,
   onRemoveFromLibrary,
   onPreview,
@@ -54,6 +59,8 @@ function MaterialCard({
   category: string;
   manifest: PreviewImageManifest;
   disabled: boolean;
+  qcAcceptedAssetIds: string[];
+  onToggleQcAcceptance: (assetId: string) => void;
   onManifestChange: (manifest: PreviewImageManifest) => void;
   onRemoveFromLibrary: (assetId: string) => void;
   onPreview: (url: string) => void;
@@ -124,6 +131,16 @@ function MaterialCard({
           disabled={disabled || inDetail}
           onClick={() => onManifestChange(addAssets(manifest, "detail", [asset.id]))}
         >{inDetail ? "已在详情" : "加入详情"}</button>
+        {asset.text_review_status === "qc_failed" && (
+          <button
+            type="button"
+            className="ghost"
+            disabled={disabled || !inExport}
+            aria-pressed={qcAcceptedAssetIds.includes(asset.id)}
+            title={inExport ? "人工确认不会更改质检结果；再次点击可撤销确认" : "请先将此图片加入轮播或详情导出清单"}
+            onClick={() => onToggleQcAcceptance(asset.id)}
+          >{qcAcceptedAssetIds.includes(asset.id) ? "已确认使用（点击撤销）" : "我仍要使用"}</button>
+        )}
         {isSource && (
           <button
             type="button"
@@ -142,6 +159,8 @@ export function PrecheckMaterialLibrary({
   assets,
   manifest,
   disabled,
+  qcAcceptedAssetIds,
+  onToggleQcAcceptance,
   onManifestChange,
   onRemoveFromLibrary,
   onPreview,
@@ -162,7 +181,7 @@ export function PrecheckMaterialLibrary({
       <header>
         <div>
           <h3>处理后素材库</h3>
-          <p>AI 处理图、尺寸图与本地导入自动进入素材库；手动加入的原图也在此显示。</p>
+          <p>AI 处理图、精选合成图、尺寸图与本地导入自动进入素材库；手动加入的原图也在此显示。</p>
         </div>
         {!COMPOSE_ENTRY_HIDDEN && onCompose && assets.length > 0 && (
           <button
@@ -193,6 +212,8 @@ export function PrecheckMaterialLibrary({
                   category={category}
                   manifest={manifest}
                   disabled={disabled}
+                  qcAcceptedAssetIds={qcAcceptedAssetIds}
+                  onToggleQcAcceptance={onToggleQcAcceptance}
                   onManifestChange={onManifestChange}
                   onRemoveFromLibrary={onRemoveFromLibrary}
                   onPreview={onPreview}

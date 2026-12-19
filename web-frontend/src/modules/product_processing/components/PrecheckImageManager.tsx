@@ -22,6 +22,8 @@ type PrecheckImageManagerProps = {
   assets: PreviewImageAsset[];
   manifest: PreviewImageManifest;
   disabled: boolean;
+  qcAcceptedAssetIds: string[];
+  onToggleQcAcceptance: (assetId: string) => void;
   onAddFiles: (target: PrecheckImageTarget, files: File[]) => void;
   onManifestChange: (manifest: PreviewImageManifest) => void;
   onPreview: (url: string) => void;
@@ -148,6 +150,8 @@ export function PrecheckImageManager({
   assets,
   manifest,
   disabled,
+  qcAcceptedAssetIds,
+  onToggleQcAcceptance,
   onAddFiles,
   onManifestChange,
   onPreview,
@@ -203,6 +207,8 @@ export function PrecheckImageManager({
         assets={materialAssets}
         manifest={manifest}
         disabled={disabled}
+        qcAcceptedAssetIds={qcAcceptedAssetIds}
+        onToggleQcAcceptance={onToggleQcAcceptance}
         onManifestChange={onManifestChange}
         onRemoveFromLibrary={(assetId) => onManifestChange(removeFromLibrary(manifest, assetId))}
         onPreview={onPreview}

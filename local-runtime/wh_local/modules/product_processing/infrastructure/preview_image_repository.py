@@ -1292,6 +1292,55 @@ class PreviewImageRepository:
                         "preview finalization main image must be retained in carousel"
                     )
 
+            # Accept only selected preview identities owned by this task/draft.
+            # The no-copy proxy may have no QC status; the original generated
+            # asset with the same media identity remains the QC authority.
+            requested_acceptances = overrides.pop("qc_user_accepted_asset_ids", [])
+            overrides.pop("qc_user_acceptances", None)
+            live_media_ids = {
+                str(rows_by_id[asset_id].media_asset_id or "")
+                for asset_id in live_ids
+                if asset_id in rows_by_id and rows_by_id[asset_id].media_asset_id
+            }
+            failed_media_ids = set()
+            if live_media_ids:
+                failed_media_ids = set(session.scalars(
+                    select(PreviewImageAssetRow.media_asset_id).where(
+                        PreviewImageAssetRow.workspace_id == workspace_id,
+                        PreviewImageAssetRow.task_id == int(task_id),
+                        PreviewImageAssetRow.product_draft_id == draft_id,
+                        PreviewImageAssetRow.media_asset_id.in_(live_media_ids),
+                        PreviewImageAssetRow.text_review_status == "qc_failed",
+                    )
+                ).all())
+            previous_overrides = _loads(draft.preview_overrides_json, {}) or {}
+            previous_manifest = previous_overrides.get(MANIFEST_KEY) or {}
+            previous_task_id = previous_manifest.get("task_id")
+            previous_acceptances = (
+                previous_overrides.get("qc_user_acceptances") or []
+                if previous_task_id == int(task_id)
+                else []
+            )
+            confirmed_by_media = {
+                str(acceptance.get("media_asset_id") or ""): str(acceptance["confirmed_at"])
+                for acceptance in previous_acceptances
+                if isinstance(acceptance, Mapping)
+                and acceptance.get("confirmed_at")
+                and str(acceptance.get("media_asset_id") or "") in failed_media_ids
+            }
+            if isinstance(requested_acceptances, list):
+                for asset_id in requested_acceptances:
+                    if not isinstance(asset_id, str) or asset_id not in live_ids:
+                        continue
+                    row = rows_by_id.get(asset_id)
+                    media_id = str(row.media_asset_id or "") if row is not None else ""
+                    if media_id in failed_media_ids:
+                        confirmed_by_media.setdefault(media_id, utc_now())
+            overrides["qc_user_acceptances"] = [
+                {"media_asset_id": media_id, "confirmed_at": confirmed_by_media[media_id]}
+                for media_id in sorted(confirmed_by_media)
+            ]
+
             serialized = _dumps(overrides)
             next_revision = current_revision
             if draft.preview_overrides_json != serialized:

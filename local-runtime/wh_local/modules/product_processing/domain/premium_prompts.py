@@ -635,37 +635,34 @@ def parse_category_response(text: str) -> tuple[str, str]:
 # 未命中品类的商品整段跳过，不影响现有行为。
 CATEGORY_PACKS: dict[str, dict[str, str]] = {
     "hand_tools": {
-        "parts": "two handles, the jaws or blades, teeth and serrations, pivot, rivets, spring and lock button — every item present exactly once",
-        "materials": "steel shows anisotropic streaks on brushed faces and a sharp shaped highlight on polished bevels; rubber grips show mould seams and matte micro-texture",
-        "forbidden": "an extra handle or arm, merged or melted jaws, changed tooth count or pitch, a straight edge where the reference is serrated, plastic-looking grips",
-        "proof": "the jaw edges meeting exactly along their full length, with the pivot bolt centred",
+        "parts": "reference-visible working ends, joints and grips, with their actual count and connections",
+        "materials": "match the observed finish, edge thickness and grip texture; do not turn a matte surface into polished metal",
+        "forbidden": "an extra handle or mechanism, merged working ends, changed tooth count or pitch where teeth are visible",
+        "proof": "a visible working edge or connection in its reference state, not a staged performance claim",
     },
     "apparel_accessories": {
-        "parts": "body panels, straps or handles, buckles, zipper with slider, stitching lines, lining, hardware feet — count them and keep the count",
-        "materials": "fabric shows weave and fibre direction with natural drape; leather shows fine grain and pores with edge paint; hardware reads at real thickness with a shaped highlight",
-        "forbidden": "stiff cardboard-like straps, buckles that read as plastic, zipper teeth merged into one line, a print or logo redrawn or moved",
-        "proof": "the stitching at the strap attachment or the zipper tape seam, sharp enough to count stitches",
+        "parts": "reference-visible panels, openings, seams and attached accessories, with their actual count and placement",
+        "materials": "match visible weave, pile, grain, drape and hardware finish only where present; retain real plastic hardware",
+        "forbidden": "invented fasteners or lining, stiffened flexible fabric, a print or logo redrawn or moved",
+        "proof": "an existing seam or surface texture without inventing hidden construction",
     },
     "home_kitchen": {
-        "parts": "body, lid, rim, base, handle or spout, seal or gasket, threads — every part the reference shows, no invented ones",
-        "materials": "wood keeps grain and pore scale with a satin finish; steel keeps its wall thickness with a crisp highlight; glass shows refraction, edge highlight and a caustic pool",
-        "forbidden": "a lid that does not match the reference, a floating or duplicated handle, liquid where the reference has none, a warped rim",
-        "proof": "the lid or seal seating line, and the thread engagement where the cap meets the body",
+        "parts": "reference-visible body outline, openings and attachments, preserving their actual fit and count",
+        "materials": "match observed grain, gloss, opacity and wall thickness; do not infer a coating or material grade",
+        "forbidden": "invented closures, floating or duplicated attachments, added contents, warped rims",
+        "proof": "a visible rim, surface or joint as photographed, without implying a seal or other unverified performance",
     },
     "passive_tech": {
-        "parts": "ports, buttons, seams, screws, cable with connector pins, indicator area — same count and layout as the reference",
-        "materials": "plastic is fine-matte with a crisp parting line; metal is anodised with a subtle grain; screens or windows are deep black glass with a soft reflection and no content",
-        "forbidden": (
-            "invented ports or buttons, glowing lights, an invented logo or added text on the device, "
-            "a cable melting into the body (printed model numbers and certification marks must stay)"
-        ),
-        "proof": "the connector pins and port depth, sharp enough to count",
+        "parts": "reference-visible housing details, openings and attached components, with the same count and layout",
+        "materials": "match observed surface grain, gloss and transparency; do not assume anodising, glass or a matte finish",
+        "forbidden": "invented controls, connections, lights or lettering, merged component boundaries",
+        "proof": "an existing edge or interface at its visible depth; retain legible model numbers and certification marks",
     },
     "beauty_tools": {
-        "parts": "bottle or tube body, cap, pump or dropper, nozzle, label area, seal — exactly as the reference",
-        "materials": "glass and plastic read at true transparency and true wall thickness; labels stay matte with a crisp edge; pumps show a clean moulded seam",
-        "forbidden": "invented label text or branding, a different cap or pump type, glass that reads as plastic, a missing dropper or nozzle",
-        "proof": "the pump seam or cap thread engagement, and the edge of the label",
+        "parts": "reference-visible silhouette, strands, working surfaces and attachments only where present",
+        "materials": "match observed fibre direction, texture, gloss, opacity and thickness; do not assume packaging materials",
+        "forbidden": "invented packaging or applicators, changed hair length or style, added label text or branding",
+        "proof": "a visible texture or existing attachment, not an assumed container mechanism or efficacy claim",
     },
 }
 
@@ -676,10 +673,10 @@ def build_category_pack(category_id: str) -> str:
     if not pack:
         return ""
     return (
-        f"PARTS TO KEEP: {pack['parts']}. "
-        f"MATERIALS: {pack['materials']}. "
+        f"PARTS TO KEEP (only those actually present in the reference): {pack['parts']}. "
+        f"MATERIALS (reference evidence only): {pack['materials']}. "
         f"AVOID: {pack['forbidden']}. "
-        f"PROOF: show {pack['proof']}."
+        f"PROOF (visible evidence only, where shown): {pack['proof']}."
     )
 
 

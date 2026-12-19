@@ -1553,8 +1553,21 @@ def _settings() -> dict:
 
 @pytest.fixture
 def _marketing_process(monkeypatch):
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
     service = _process_service(monkeypatch)
     monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+
+    class PreviewImages:
+        @staticmethod
+        def review_status_for_preview_url(value, _workspace_id):
+            return "qc_failed" if "rejected" in value else "approved"
+
+        @staticmethod
+        def media_asset_id_for_preview_url(_value, _workspace_id):
+            return ""
+
+    service.preview_images = PreviewImages()
 
     def reject_network(*_args, **_kwargs):
         pytest.fail("营销降级测试不得访问网络或真实模型")
@@ -1568,12 +1581,20 @@ def _marketing_process(monkeypatch):
         "material": {"status": "skipped", "reason": "resolution-insufficient"},
         "warnings": ["材质素材不足，已跳过材质版式，其余图片正常保留"],
     }
-    marketing_paths = ["/tmp/marketing-feature.jpg"]
+    marketing_paths = ["/tmp/marketing-feature.jpg", "/tmp/marketing-white.jpg"]
 
     def marketing(*_args, **kwargs):
         kwargs["completion_out"].update(completion)
         kwargs["locked_reference_out"].append("/tmp/marketing-reference.jpg")
-        return list(marketing_paths), ""
+        budget = ImageBudget()
+        budget.protect("auto-detail", 2)
+        budget.protect("auto-person", 2)
+        kwargs["candidate_context_out"].update(
+            enabled=bool(marketing_paths) and kwargs["mode"] != "set",
+            image_budget=budget, ai_notes=kwargs["ai_notes"], task_id=_args[0],
+            workspace_id=kwargs["workspace_id"], selected=[], candidates={}, winners={},
+        )
+        return list(marketing_paths), marketing_paths[-1] if marketing_paths else ""
 
     monkeypatch.setattr(service, "_generate_marketing_images", marketing)
     monkeypatch.setattr(
@@ -1605,14 +1626,20 @@ def test_process_marketing_material_skip_completes_with_other_images(
 
     result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
 
-    assert result["status"] == "attention_required"
+    assert result["status"] == "completed"
     payload = result["result"]
     integrity = payload["media_integrity"]
-    assert integrity["ok"] is False
-    assert "精选普通详情图未生成" in integrity["blockers"]
-    assert integrity["marketing"]["auto_detail"] is False
-    assert payload["carousel_image_paths"] == marketing_paths
-    assert payload["detail_image_paths"] == []
+    assert integrity["ok"] is True
+    assert integrity["blockers"] == []
+    assert integrity["marketing"]["auto_detail"] is True
+    assert integrity["marketing"]["auto_detail_approved_count"] == 1
+    assert integrity["marketing"]["auto_person"] is True
+    assert payload["carousel_image_paths"] == [
+        marketing_paths[0], "/tmp/marketing-detail.jpg", marketing_paths[1],
+    ]
+    assert payload["detail_image_paths"] == [
+        "/tmp/marketing-person.jpg", "/tmp/marketing-detail.jpg",
+    ]
     assert "marketing:result:1/1" in payload["ai_notes"]
     assert not any(note.startswith("marketing:incomplete:") for note in payload["ai_notes"])
 
@@ -1640,11 +1667,15 @@ def test_process_marketing_material_skip_keeps_other_template_failure_retryable(
     assert result["status"] == "attention_required"
     payload = result["result"]
     assert payload["source_url"] == "https://example.com/original-product"
-    assert payload["carousel_image_paths"] == marketing_paths
-    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
+    assert payload["carousel_image_paths"] == [
+        marketing_paths[0], "/tmp/marketing-detail.jpg", marketing_paths[1],
+    ]
+    assert payload["media_integrity"]["blockers"] == ["精选版式未齐：scene_hero"]
     marketing = payload["media_integrity"]["marketing"]
-    assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert payload["media_integrity"]["marketing"]["auto_detail"] is False
+    assert marketing["auto_detail"] is True
+    assert marketing["auto_person"] is True
+    assert payload["failure_class"] == "technical_retryable"
+    assert payload["retryable"] is True
     assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is False
 
 
@@ -1670,7 +1701,7 @@ def test_process_marketing_all_templates_skipped_without_output_blocks_completio
     payload = result["result"]
     assert payload["media_integrity"]["ok"] is False
     assert payload["media_integrity"]["blockers"] == [
-        "精选营销图未生成（无合格成图，本次不扣积分）",
+        "精选营销图未生成；费用请以本轮处理模式与账户结算记录为准",
     ]
     assert payload["carousel_image_paths"] == []
     assert payload["detail_image_paths"] == []
@@ -1697,20 +1728,31 @@ def test_process_marketing_material_qc_failure_is_not_exempted(
 
     assert result["status"] == "attention_required"
     payload = result["result"]
-    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
+    assert payload["media_integrity"]["blockers"] == ["精选版式未齐：material_macro"]
     assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert "精选普通详情图未生成" in payload["media_integrity"]["blockers"]
+    assert payload["media_integrity"]["marketing"]["auto_detail"] is True
+    assert payload["media_integrity"]["marketing"]["auto_person"] is True
 
 
 @pytest.mark.parametrize(
     ("method", "field", "blocker"),
-    [("_generate_detail_photo", "auto_detail", "精选普通详情图未生成")],
+    [
+        ("_generate_detail_photo", "auto_detail", "精选普通详情图未生成"),
+        ("_generate_person_usage_photo", "auto_person", "精选人物使用图未生成"),
+    ],
 )
+@pytest.mark.parametrize("failure", ["empty", "qc_failed", "not_ai"])
 def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
-    monkeypatch, _marketing_process, method, field, blocker,
+    monkeypatch, _marketing_process, method, field, blocker, failure,
 ) -> None:
     service, completion, marketing_paths = _marketing_process
-    monkeypatch.setattr(service, method, lambda *_args, **_kwargs: ([], False))
+    candidate = "/tmp/marketing-rejected.jpg"
+    output = {
+        "empty": ([], False),
+        "qc_failed": ([candidate], True),
+        "not_ai": (["/tmp/marketing-fallback.jpg"], False),
+    }[failure]
+    monkeypatch.setattr(service, method, lambda *_args, **_kwargs: output)
     settings = {
         **_settings(),
         "marketing_images": True,
@@ -1728,6 +1770,63 @@ def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
     assert payload["media_integrity"]["marketing"][field] is False
     assert marketing_paths[0] in payload["carousel_image_paths"]
     assert "marketing:result:1/1" in payload["ai_notes"]
+    assert payload["media_integrity"]["marketing"][
+        "auto_person" if field == "auto_detail" else "auto_detail"
+    ] is True
+    assert all(value not in payload["carousel_image_paths"] for value in output[0])
+    assert set(output[0]) <= set(payload["detail_image_paths"])
+    if field == "auto_detail":
+        assert payload["media_integrity"]["marketing"]["auto_detail_approved_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "context_state"),
+    [("single", "missing"), ("single", "disabled"), ("single", "failed"),
+     ("set", "missing"), ("set", "disabled")],
+)
+def test_process_marketing_missing_repair_context_keeps_single_image_gate(
+    monkeypatch, _marketing_process, mode, context_state,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    generate = service._generate_marketing_images
+
+    def marketing(*args, **kwargs):
+        output = generate(*args, **kwargs)
+        kwargs["candidate_context_out"].clear()
+        if context_state == "disabled":
+            kwargs["candidate_context_out"]["enabled"] = False
+        if context_state == "failed":
+            raise RuntimeError("营销版式已保存，候选修复上下文创建失败")
+        return output
+
+    def unexpected_generation(*_args, **_kwargs):
+        pytest.fail("缺少候选上下文时不能直接发起额外生图")
+
+    monkeypatch.setattr(service, "_generate_marketing_images", marketing)
+    monkeypatch.setattr(service, "_generate_detail_photo", unexpected_generation)
+    monkeypatch.setattr(service, "_generate_person_usage_photo", unexpected_generation)
+    settings = {
+        **_settings(), "marketing_images": True, "marketing_mode": mode,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    payload = result["result"]
+    integrity = payload["media_integrity"]
+    assert payload["carousel_image_paths"] == ([] if context_state == "failed" else marketing_paths)
+    assert payload["detail_image_paths"] == []
+    if mode == "single":
+        assert result["status"] == "attention_required"
+        assert integrity["blockers"] == ["精选普通详情图未生成", "精选人物使用图未生成"]
+        assert integrity["marketing"]["auto_detail"] is False
+        assert integrity["marketing"]["auto_person"] is False
+        assert payload["error_type"] == "marketing_images_incomplete"
+    else:
+        assert result["status"] == "completed"
+        assert integrity["blockers"] == []
+        assert "auto_detail" not in integrity["marketing"]
+        assert "auto_person" not in integrity["marketing"]
 
 
 def test_explicit_image_weight_reaches_final_dimensions_and_beats_ai_estimate(

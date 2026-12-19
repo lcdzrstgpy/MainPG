@@ -2225,12 +2225,16 @@ def build_studio_html(
 
     if not hero:
         raise ValueError("studio layout requires a product photo")
-    if layout not in STUDIO_LAYOUTS or backdrop not in STUDIO_BACKDROPS:
+    if layout not in (*STUDIO_LAYOUTS, "copy_left") or backdrop not in STUDIO_BACKDROPS:
         raise ValueError("unknown studio layout or backdrop")
     size = int(size)
     if size <= 0:
         raise ValueError("studio size must be positive")
     title = _headline_html(headline)
+    if "<span>" not in title:
+        words = str(headline or "").strip().split()
+        if len(words) > 1:
+            title = f'{_escape(" ".join(words[:-1]))} <span>{_escape(words[-1])}</span>'
     photo_url = _data_url(hero)
     if hero.startswith(b"\x89PNG\r\n\x1a\n"):
         photo_url = photo_url.replace("image/jpeg", "image/png", 1)
@@ -2240,7 +2244,7 @@ def build_studio_html(
         f'data-min-height="{size * .014:g}">{caption}</p>'
         if caption else ""
     )
-    title_height = .21 if layout == "caption_right" else .105
+    title_height = .20 if layout == "copy_left" else (.23 if layout == "caption_right" else .16)
     from pathlib import Path  # noqa: PLC0415
 
     background = STUDIO_BACKDROPS[backdrop]
@@ -2260,30 +2264,40 @@ def build_studio_html(
 * {{ box-sizing:border-box; margin:0; }}
 html,body {{ width:{size}px; height:{size}px; }}
 .studio {{ --u:{size / 100:g}px; width:100%; height:100%; display:grid; padding:5%; gap:2.5%;
-  position:relative;background:{background}; }}
-.studio-figure {{ position:relative;min-width:0;min-height:0;display:grid;isolation:isolate; }}
-.studio-figure::before {{content:"";position:absolute;left:20%;right:20%;bottom:1%;height:6%;z-index:-1;
-  background:radial-gradient(ellipse closest-side,#1f171e70,transparent);filter:blur(calc(.65 * var(--u)));}}
+  position:relative;isolation:isolate;overflow:hidden;background:{background}; }}
+.studio::before {{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:.075;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23807566' filter='url(%23n)' opacity='.65' d='M0 0h180v180H0z'/%3E%3C/svg%3E");
+  mix-blend-mode:multiply;}}
+.studio::after {{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(ellipse at 12% 8%,rgba(255,255,255,{'.04' if dark else '.40'}),transparent 60%),
+    linear-gradient(135deg,transparent 38%,rgba(30,25,20,.045) 100%);}}
+.studio-figure {{ position:relative;min-width:0;min-height:0;display:grid;isolation:isolate;z-index:1; }}
 .studio-photo {{ width:100%; height:100%; min-height:0; min-width:0;
   object-fit:contain;object-position:center bottom;display:block;
-  filter:drop-shadow(calc(.6 * var(--u)) calc(.8 * var(--u)) calc(.8 * var(--u)) #19161340); }}
-.studio-copy {{ min-width:0; align-self:center; color:{ink}; }}
-.studio-copy::before {{ content:""; display:block; width:calc(5.8 * var(--u));
-  height:max(1px,calc(.16 * var(--u))); margin-bottom:calc(1.5 * var(--u)); background:currentColor; }}
-.studio-title {{ font:700 calc(6.6 * var(--u))/.98 Georgia,"Times New Roman",serif;
-  letter-spacing:-.045em; overflow-wrap:anywhere; text-wrap:balance; }}
-.studio-title span {{font-weight:500;font-style:italic}}
-.studio-subline {{ margin-top:calc(1.2 * var(--u));
-  font:500 calc(2.5 * var(--u))/1.2 "Segoe UI",Arial,sans-serif;
+  filter:drop-shadow(calc(.12 * var(--u)) calc(.18 * var(--u)) calc(.16 * var(--u)) #19161338)
+    drop-shadow(calc(.45 * var(--u)) calc(.60 * var(--u)) calc(.85 * var(--u)) #19161324); }}
+.studio-copy {{ position:relative;z-index:2;min-width:0;align-self:center;color:{ink}; }}
+.studio-copy::before {{ content:""; display:block; width:calc(4.2 * var(--u));opacity:.55;
+  height:max(1px,calc(.08 * var(--u))); margin-bottom:calc(1.8 * var(--u)); background:currentColor; }}
+.studio-title {{ font:400 calc(8.4 * var(--u))/1.02 "Bodoni MT",Didot,"Times New Roman",serif;
+  letter-spacing:-.035em; overflow-wrap:anywhere; text-wrap:balance;font-kerning:normal; }}
+.studio-title span {{font-weight:400;font-style:italic}}
+.studio-subline {{ margin-top:calc(1.8 * var(--u));letter-spacing:.025em;
+  font:400 calc(1.7 * var(--u))/1.45 "Segoe UI",Arial,sans-serif;
   color:{secondary_ink}; overflow-wrap:anywhere; }}
-.caption_below,.headline_above {{display:block}}
-.caption_below .studio-figure {{position:absolute;inset:4% 8% 12% 19%}}
-.caption_below .studio-copy {{position:absolute;left:5%;right:24%;bottom:4%}}
+.caption_below {{grid-template-rows:minmax(0,1fr) minmax(0,27%);padding:5% 8%;gap:3%}}
+.caption_below .studio-photo {{object-position:center}}
+.caption_below .studio-copy {{min-height:0;overflow:hidden}}
+.headline_above {{display:flex;flex-direction:column-reverse;padding:4.5% 7% 7%;gap:2%}}
 .caption_right {{grid-template:minmax(0,1fr) / minmax(0,1fr) 35%;padding-bottom:11%}}
-.caption_right .studio-title {{ font-size:calc(6.1 * var(--u)); }}
-.headline_above .studio-copy {{position:absolute;top:5%;left:8%;right:8%;text-align:center}}
+.caption_right .studio-title {{ font-size:calc(7.2 * var(--u)); }}
+.copy_left {{ grid-template-columns:minmax(0,43%) minmax(0,1fr); grid-template-areas:"copy figure"; padding:6%;gap:3% }}
+.copy_left .studio-copy {{grid-area:copy; min-width:0; max-height:100%; overflow:hidden}}
+.copy_left .studio-figure {{grid-area:figure}}
+.copy_left .studio-title {{font-size:calc(7.0 * var(--u)); line-height:1.03; overflow-wrap:anywhere; text-wrap:pretty}}
+.headline_above .studio-copy {{flex:0 0 auto;text-align:center}}
 .headline_above .studio-copy::before {{ margin-inline:auto; }}
-.headline_above .studio-figure {{position:absolute;inset:23% 8% 10%}}
+.headline_above .studio-figure {{flex:1 1 0;width:100%;min-height:0}}
 </style></head><body>
 <main class="studio {layout}" data-backdrop="{backdrop}">
   <div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>

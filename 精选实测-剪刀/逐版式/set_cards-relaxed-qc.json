@@ -1,0 +1,6 @@
+{
+  "passed": false,
+  "issues": [
+    "Each of the three product cards displays only a cropped detail of the corresponding scissors, rather than a complete view of each named piece as required by per"
+  ]
+}

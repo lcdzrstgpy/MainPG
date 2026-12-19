@@ -1,0 +1,11 @@
+{
+  "template": "set_lineup",
+  "stage": "composed",
+  "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_lineup.jpg",
+  "passed": false,
+  "issues": [
+    "Medium and large scissors are distorted, their blades excessively thin/fragmented and no longer match the thick metal blade shape in the reference.",
+    "Three scissor detail thumbnails are cropped and do not show complete scissors, leaving the medium/large piece cut off at the thumbnail edge"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Medium and large scissors are distorted, their blades excessively thin/fragmented and no longer match the thick metal blade shape in the reference.\", \"Three scissor detail thumbnails are cropped and do not show complete scissors, leaving the medium/large piece cut off at the thumbnail edge\"]}"
+}

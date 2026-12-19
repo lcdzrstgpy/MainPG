@@ -91,6 +91,24 @@ def test_preview_export_readiness_blocks_failed_link_even_with_complete_manifest
     assert any("上游厂家" in item for item in readiness["export_blockers"])
 
 
+def test_marketing_preview_keeps_actual_blocker_instead_of_supplier_blame() -> None:
+    result = {
+        "optimized_title": "Winter hat", "processing_scope": ["marketing_images"],
+        "status": "attention_required", "partial_result": True,
+        "media_integrity": {
+            "ok": False, "marketing": {"completed": ["feature_cards"]},
+            "blockers": ["精选版式未齐：infographic_hero"],
+        },
+    }
+    readiness = PreviewImageService._preview_export_readiness(result, PreviewImageManifest(), [])
+    assert readiness["exportable"] is False
+    assert "精选版式未齐：infographic_hero" in readiness["export_blockers"]
+    assert not any("上游厂家" in item for item in readiness["export_blockers"])
+    lazy = PreviewImageService.lazy_export_readiness(result)
+    assert lazy["exportable"] is False
+    assert lazy["export_blockers"] == readiness["export_blockers"]
+
+
 def test_preview_export_readiness_blocks_unprocessed_source_carousel() -> None:
     result = {
         "optimized_title": "Test Product",

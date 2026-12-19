@@ -1,0 +1,323 @@
+{
+  "summary": {
+    "photo": {
+      "total": 13,
+      "passed": 13,
+      "failed": 0,
+      "unavailable": 0
+    },
+    "composed": {
+      "total": 16,
+      "passed": 12,
+      "failed": 4,
+      "unavailable": 0
+    }
+  },
+  "changes": [
+    {
+      "template": "feature_strip",
+      "before": false,
+      "after": true,
+      "issues": [],
+      "note": ""
+    },
+    {
+      "template": "material_macro",
+      "before": false,
+      "after": true,
+      "issues": [],
+      "note": "material_macro now uses a dedicated evidence-board check"
+    },
+    {
+      "template": "material_strip",
+      "before": false,
+      "after": true,
+      "issues": [],
+      "note": ""
+    },
+    {
+      "template": "set_flow",
+      "before": true,
+      "after": false,
+      "issues": [
+        "Each of the three circular detail thumbnails is cropped, showing only a partial section of its corresponding scissors instead of a complete, separate named scis"
+      ],
+      "note": ""
+    },
+    {
+      "template": "set_lineup",
+      "before": true,
+      "after": false,
+      "issues": [
+        "Medium and large scissors are distorted, their blades excessively thin/fragmented and no longer match the thick metal blade shape in the reference.",
+        "Three scissor detail thumbnails are cropped and do not show complete scissors, leaving the medium/large piece cut off at the thumbnail edge"
+      ],
+      "note": ""
+    }
+  ],
+  "not_rendered": [
+    {
+      "template": "feature_cards",
+      "label": "细节标注",
+      "rendered": false,
+      "notes": [
+        "marketing:callout:skipped:no-precise-coords",
+        "feature_cards:skipped:no-callout-details"
+      ]
+    },
+    {
+      "template": "infographic_hero",
+      "label": "信息图·卖点场景",
+      "rendered": false,
+      "notes": [
+        "infographic_hero:skipped:incomplete-generated-details:0/3:generated0"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "template": "action_proof",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\action_proof.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "feature_strip",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\feature_strip.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "headline_hero",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\headline_hero.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "icon_grid",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\icon_grid.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "infographic_details",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\infographic_details.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "material_macro",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\material_macro.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "material_strip",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\material_strip.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "set_cards",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_cards.jpg",
+      "passed": false,
+      "issues": [
+        "Each per-size card only displays a cropped partial section of a scissors, rather than a complete scissors piece matching the card's size label",
+        "No complete small/medium/large scissors is shown as a whole product in its corresponding card, so set completeness for the 3-piece scissors set fails"
+      ],
+      "raw": "{\"pass\": false, \"issues\": [\"Each per-size card only displays a cropped partial section of a scissors, rather than a complete scissors piece matching the card's size label\", \"No complete small/medium/large scissors is shown as a whole product in its corresponding card, so set completeness for the 3-piece scissors set fails\"]}"
+    },
+    {
+      "template": "set_family",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_family.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "set_flow",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_flow.jpg",
+      "passed": false,
+      "issues": [
+        "Each of the three circular detail thumbnails is cropped, showing only a partial section of its corresponding scissors instead of a complete, separate named scis"
+      ],
+      "raw": "{\"pass\": false, \"issues\": [\"Each of the three circular detail thumbnails is cropped, showing only a partial section of its corresponding scissors instead of a complete, separate named scissors piece.\"]}"
+    },
+    {
+      "template": "set_lineup",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_lineup.jpg",
+      "passed": false,
+      "issues": [
+        "Medium and large scissors are distorted, their blades excessively thin/fragmented and no longer match the thick metal blade shape in the reference.",
+        "Three scissor detail thumbnails are cropped and do not show complete scissors, leaving the medium/large piece cut off at the thumbnail edge"
+      ],
+      "raw": "{\"pass\": false, \"issues\": [\"Medium and large scissors are distorted, their blades excessively thin/fragmented and no longer match the thick metal blade shape in the reference.\", \"Three scissor detail thumbnails are cropped and do not show complete scissors, leaving the medium/large piece cut off at the thumbnail edge\"]}"
+    },
+    {
+      "template": "set_scene",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_scene.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "set_value",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_value.jpg",
+      "passed": false,
+      "issues": [
+        "All three scissors in the main display have truncated transparent-appearing blades instead of complete solid silver metal blades as in the real reference.",
+        "Left-side detail thumbnails show cropped partial scissors that are incomplete, only displaying segments of scissors rather than full individual pieces."
+      ],
+      "raw": "{\"pass\": false, \"issues\": [\"All three scissors in the main display have truncated transparent-appearing blades instead of complete solid silver metal blades as in the real reference.\", \"Left-side detail thumbnails show cropped partial scissors that are incomplete, only displaying segments of scissors rather than full individual pieces.\"]}"
+    },
+    {
+      "template": "side_rail",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\side_rail.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "use_cases",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\use_cases.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "white_main",
+      "stage": "composed",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\white_main.jpg",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "action_proof",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\action_proof-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "feature_cards",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\feature_cards-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "feature_strip",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\feature_strip-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "headline_hero",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\headline_hero-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "icon_grid",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\icon_grid-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "infographic_details",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\infographic_details-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "infographic_hero",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\infographic_hero-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "material_strip",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\material_strip-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "set_family",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_family-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "set_scene",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_scene-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "side_rail",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\side_rail-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "use_cases",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\use_cases-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    },
+    {
+      "template": "white_main",
+      "stage": "photo",
+      "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\white_main-photo.png",
+      "passed": true,
+      "issues": [],
+      "raw": "{\"pass\": true, \"issues\": []}"
+    }
+  ],
+  "new_image_generation_requests": 0
+}

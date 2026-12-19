@@ -1,0 +1,8 @@
+{
+  "passed": false,
+  "issues": [
+    "Blade portions of the scissors in the main product photo are abnormally transparent, erasing original physical blade structure",
+    "Close-up thumbnails at left incorrectly crop/scissor handles, resulting in partially missing product structure"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Blade portions of the scissors in the main product photo are abnormally transparent, erasing original physical blade structure\", \"Close-up thumbnails at left incorrectly crop/scissor handles, resulting in partially missing product structure\"]}"
+}

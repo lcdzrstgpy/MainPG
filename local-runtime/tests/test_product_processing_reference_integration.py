@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import ast
+import base64
+import copy
+import json
+import socket
 from collections import Counter
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+from PIL import Image
 
 import wh_local.modules.product_processing.service as service_module
 
@@ -26,6 +34,16 @@ from wh_local.modules.product_processing.service import ProductProcessingService
 LOCAL_RUNTIME_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = LOCAL_RUNTIME_ROOT.parent
 SERVICE_PATH = LOCAL_RUNTIME_ROOT / "wh_local/modules/product_processing/service.py"
+
+
+@pytest.fixture(autouse=True)
+def _forbid_reference_test_network(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("离线参考图测试禁止网络连接")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(socket.socket, "connect_ex", forbidden)
+    monkeypatch.setattr(socket, "create_connection", forbidden)
 
 
 def _raw() -> dict:
@@ -593,6 +611,7 @@ def test_detail_image_receives_doubao_json_and_original_1688_reference(monkeypat
         ),
     )
     monkeypatch.setattr(service, "_detail_photo_ok", lambda *args, **kwargs: True)
+    monkeypatch.setattr(service, "_local_source_bytes", lambda _value: None)
 
     result = service._generate_detail_photo(
         1,
@@ -633,3 +652,255 @@ def test_premium_images_never_repeats_a_paid_whole_grid_call(monkeypatch) -> Non
     assert processor.attempts == 1
     assert "premium_images:whole_4k_retry" not in notes
     assert any(note.startswith("premium_images:ai-failed:") for note in notes)
+
+
+def _reference_photo(color=(40, 80, 160), *, exif_orientation=None) -> bytes:
+    buffer = BytesIO()
+    image = Image.new("RGB", (180, 260), color)
+    exif = Image.Exif()
+    if exif_orientation is not None:
+        exif[274] = exif_orientation
+    image.save(buffer, format="PNG", exif=exif)
+    return buffer.getvalue()
+
+
+def _reference_verdict(**primary_overrides) -> dict:
+    return {
+        "primary": {
+            "product_count": 1, "bbox": [0.1, 0.1, 0.9, 0.9],
+            "complete": True, "confidence": "high", "name": "blue pliers",
+            "background": "complex", "reference_safe": False, **primary_overrides,
+        },
+        "matches": [],
+    }
+
+
+def _reference_service(monkeypatch, replies, photos=None):
+    service = object.__new__(ProductProcessingService)
+    photos = photos if photos is not None else {"anchor": _reference_photo()}
+    calls = []
+    pending = iter(replies)
+
+    def complete(messages, **_kwargs):
+        calls.append(copy.deepcopy(messages))
+        reply = next(pending)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, str) else json.dumps(reply)
+
+    monkeypatch.setattr(service_module, "DoubaoArkClient", lambda **_kwargs: SimpleNamespace(complete=complete))
+    monkeypatch.setattr(service, "_marketing_reference_bytes", lambda value: photos.get(value, b""))
+    monkeypatch.setattr(service, "_load_ai_stage_cache", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(service, "_save_ai_stage_cache", lambda *_args, **_kwargs: None)
+    return service, calls
+
+
+@pytest.mark.parametrize(("name", "bad_bbox"), [
+    ("scissors", [100, 100, 900, 900]),
+    ("pliers", [0.1, 100, 0.9, 900]),
+])
+def test_marketing_identity_corrects_coordinates_once_with_original_images(monkeypatch, name, bad_bbox):
+    good = _reference_verdict(name=name)
+    service, calls = _reference_service(monkeypatch, [_reference_verdict(name=name, bbox=bad_bbox), good])
+    notes, primary, cache = [], {}, {}
+
+    assert service._marketing_lock_references(
+        "anchor", [], bytes_cache=cache, ai_notes=notes, primary_out=primary,
+    ) == ["anchor"]
+    assert len(calls) == 2
+    first, second = (call[0]["content"] for call in calls)
+    assert [item for item in first if item["type"] == "image_url"] == [
+        item for item in second if item["type"] == "image_url"
+    ]
+    assert "primary.bbox-normalized-0..1-required-no-mixed-units" in second[-1]["text"]
+    assert "SAME original images" in second[-1]["text"]
+    assert primary["bbox"] == [0.1, 0.1, 0.9, 0.9]
+    assert primary["name"] == name
+    assert "marketing:reference:identity-locked:1/1" in notes
+
+
+@pytest.mark.parametrize("bad", [
+    "not-json", '{"primary":', {}, _reference_verdict(bbox=[0.1, "0.1", 0.9, 0.9]),
+    _reference_verdict(bbox=[0.1, 0.1, 900, 900]), _reference_verdict(bbox=[0.9, 0.1, 0.1, 0.9]),
+    _reference_verdict(product_count=True), _reference_verdict(name=""),
+    _reference_verdict(complete="true"), _reference_verdict(confidence="certain"),
+    {**_reference_verdict(), "matches": "invalid"},
+    {**_reference_verdict(), "matches": [{"index": 1}]},
+    _reference_verdict(bbox=[0.1, 0.1, float("nan"), 0.9]),
+    _reference_verdict(bbox=[0.1, 0.1, 10 ** 400, 0.9]),
+])
+def test_marketing_identity_rejects_two_invalid_responses(monkeypatch, bad):
+    service, calls = _reference_service(monkeypatch, [bad, bad, _reference_verdict()])
+    notes, primary = [], {"stale": True}
+    assert service._marketing_lock_references(
+        "anchor", [], bytes_cache={}, ai_notes=notes, primary_out=primary,
+    ) == []
+    assert len(calls) == 2
+    assert primary == {}
+    assert notes[-1].startswith("marketing:reference:identity-failed:invalid-response:")
+
+
+@pytest.mark.parametrize(("overrides", "reason"), [
+    ({"confidence": "low"}, "primary-low-confidence"),
+    ({"confidence": "medium"}, "primary-low-confidence"),
+    ({"complete": False}, "primary-incomplete"),
+    ({"confidence": "low", "bbox": [100, 100, 900, 900]}, "primary-low-confidence"),
+])
+def test_marketing_identity_business_rejection_is_not_corrected(monkeypatch, overrides, reason):
+    service, calls = _reference_service(monkeypatch, [_reference_verdict(**overrides), _reference_verdict()])
+    notes = []
+    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes) == []
+    assert len(calls) == 1
+    assert notes[-1] == f"marketing:reference:identity-failed:{reason}"
+
+
+@pytest.mark.parametrize("kind", ["transient", "invalid_response", "configuration", "provider_http"])
+@pytest.mark.parametrize("recovers", [True, False])
+def test_marketing_identity_provider_retry_is_bounded_and_classified(monkeypatch, kind, recovers):
+    from wh_local.modules.product_processing.doubao_ark import DoubaoArkError
+
+    error = DoubaoArkError("private detail must not leak", error_kind=kind, retryable=False)
+    service, calls = _reference_service(monkeypatch, [error, _reference_verdict() if recovers else error])
+    notes = []
+    refs = service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes)
+    retryable = kind in ("transient", "invalid_response")
+    assert len(calls) == (2 if retryable else 1)
+    assert refs == (["anchor"] if retryable and recovers else [])
+    assert not any("private detail" in note for note in notes)
+    if not refs:
+        assert notes[-1] == f"marketing:reference:identity-failed:provider-{kind}"
+
+
+@pytest.mark.parametrize("overrides", [{"confidence": "low"}, {"complete": False}])
+def test_marketing_identity_correction_does_not_override_business_rejection(monkeypatch, overrides):
+    service, calls = _reference_service(monkeypatch, [
+        _reference_verdict(bbox=[100, 100, 900, 900]), _reference_verdict(**overrides), _reference_verdict(),
+    ])
+    notes = []
+    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes) == []
+    assert len(calls) == 2
+    assert notes[-1] in (
+        "marketing:reference:identity-failed:primary-low-confidence",
+        "marketing:reference:identity-failed:primary-incomplete",
+    )
+
+
+def test_marketing_identity_shares_one_retry_budget_across_format_and_provider_errors(monkeypatch):
+    from wh_local.modules.product_processing.doubao_ark import DoubaoArkError
+
+    error = DoubaoArkError("unavailable", error_kind="transient", retryable=True)
+    service, calls = _reference_service(monkeypatch, ["bad json", error, _reference_verdict()])
+    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=[]) == []
+    assert len(calls) == 2
+
+
+def test_marketing_identity_skips_bad_candidates_and_keeps_variant_filter(monkeypatch):
+    photos = {
+        "anchor": _reference_photo(), "bad": b"not an image", "empty": b"",
+        "wrong-color": _reference_photo((200, 30, 30)), "good": _reference_photo((45, 85, 165)),
+    }
+    verdict = _reference_verdict()
+    verdict["matches"] = [
+        {"index": index, "same_product": same, "single_product": True, "confidence": "high",
+         "complete": True, "background": "white", "reference_safe": True}
+        for index, same in [(1, False), (2, True)]
+    ]
+    service, calls = _reference_service(monkeypatch, [verdict], photos)
+    notes, primary = [], {}
+    assert service._marketing_lock_references(
+        "anchor", list(photos), bytes_cache={}, ai_notes=notes, primary_out=primary,
+    ) == ["good"]
+    assert len([item for item in calls[0][0]["content"] if item["type"] == "image_url"]) == 3
+    assert primary["detail_references"] == ["good"]
+    assert "marketing:reference:candidate-skip:unreadable-image" in notes
+    assert "marketing:reference:candidate-skip:empty-image" in notes
+
+
+@pytest.mark.parametrize(("data", "reason"), [(b"bad", "anchor-unreadable-image"), (b"", "anchor-empty")])
+def test_marketing_identity_bad_anchor_fails_without_candidate_substitution(monkeypatch, data, reason):
+    service, calls = _reference_service(monkeypatch, [], {"anchor": data, "good": _reference_photo()})
+    notes = []
+    assert service._marketing_lock_references("anchor", ["good"], bytes_cache={}, ai_notes=notes) == []
+    assert calls == []
+    assert notes[-1] == f"marketing:reference:identity-failed:{reason}"
+
+
+def test_marketing_identity_small_primary_crop_keeps_existing_gate(monkeypatch):
+    service, calls = _reference_service(monkeypatch, [_reference_verdict(product_count=3, bbox=[0.1, 0.1, 0.2, 0.9])])
+    notes = []
+    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes) == []
+    assert len(calls) == 1
+    assert notes[-1] == "marketing:reference:identity-failed:primary-crop-too-small"
+
+
+def test_marketing_identity_keeps_exif_coordinates_and_profile_cache(monkeypatch):
+    photo = _reference_photo(exif_orientation=6)
+    cached_profile = {"category_id": "hand_tools", "product_color": "blue", "card_mood": "technical"}
+    service, calls = _reference_service(monkeypatch, [_reference_verdict()], {"anchor": photo})
+    saved = []
+    monkeypatch.setattr(service, "_load_ai_stage_cache", lambda *_args, **_kwargs: cached_profile)
+    monkeypatch.setattr(service, "_save_ai_stage_cache", lambda *args, **kwargs: saved.append((args, kwargs)))
+    cache, primary = {}, {}
+    assert service._marketing_lock_references("anchor", [], bytes_cache=cache, primary_out=primary) == ["anchor"]
+    with Image.open(BytesIO(cache["anchor"])) as opened:
+        assert opened.size == (260, 180)
+    assert primary["visual_design_profile"] == cached_profile
+    assert "primary.visual_design_profile" not in calls[0][0]["content"][-1]["text"]
+    assert saved[0][1]["output_data"] == cached_profile
+
+
+@pytest.mark.parametrize("values", [["empty", "good"], ["bad", "good"], ["good"], ["bad"]])
+def test_marketing_pick_returns_only_readable_unique_item(monkeypatch, values):
+    photos = {"empty": b"", "bad": b"broken", "good": _reference_photo()}
+    service, calls = _reference_service(monkeypatch, [], photos)
+    notes = []
+    assert service._marketing_pick_references(values, ai_notes=notes, bytes_cache={}) == (
+        ["good"] if "good" in values else []
+    )
+    assert calls == []
+    assert notes
+
+
+def test_marketing_pick_usable_fallback_does_not_restore_unusable_prefix(monkeypatch):
+    service, calls = _reference_service(monkeypatch, [], {"bad-encoding": _reference_photo(), "good": _reference_photo((10, 20, 30))})
+    monkeypatch.setattr(service, "_marketing_reference_data_url", lambda data: "" if data == _reference_photo() else "data:image/jpeg;base64,AA==")
+    assert service._marketing_pick_references(["bad-encoding", "good"], ai_notes=[]) == ["good"]
+    assert calls == []
+
+
+def test_marketing_reference_bytes_accepts_only_allowed_base64_images(monkeypatch):
+    service = object.__new__(ProductProcessingService)
+    reads = []
+
+    def denied_path(value):
+        reads.append(value)
+        raise ValueError("unmanaged")
+
+    service.assets = SimpleNamespace(require_managed_file=denied_path)
+    photo = _reference_photo()
+    url = "data:image/png;base64," + base64.b64encode(photo).decode("ascii")
+    assert service._marketing_reference_bytes(url) == photo
+    for invalid in ("data:image/png,raw", "data:image/png;base64,@@@", "data:image/png;base64,A", "data:text/plain;base64,AAAA"):
+        assert service._marketing_reference_bytes(invalid) == b""
+    monkeypatch.setattr(service, "_is_safe_reference_value", lambda _value: False)
+    assert service._marketing_reference_bytes(url) == b""
+    assert service._marketing_reference_bytes("C:/private/file.png") == b""
+    assert reads == ["data:text/plain;base64,AAAA", "C:/private/file.png"]
+
+
+def test_single_marketing_anchor_prefers_draft_and_bad_anchor_does_not_fall_back(monkeypatch):
+    service = object.__new__(ProductProcessingService)
+    service.repository = SimpleNamespace(get_draft=lambda *_args, **_kwargs: {
+        "image_url": "https://example.com/chosen.png",
+        "raw_payload": {"image_url": "https://example.com/old.png", "main_image_url": "https://example.com/older.png"},
+    })
+    monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+    monkeypatch.setattr(service, "_marketing_reference_values", lambda *_args, **_kwargs: ["https://example.com/old.png"])
+    monkeypatch.setattr(service, "_media_processor", lambda: object())
+    anchors = []
+    monkeypatch.setattr(service, "_marketing_cached_anchor", lambda value, *_args: anchors.append(value) or value)
+    monkeypatch.setattr(service, "_marketing_reference_bytes", lambda _value: b"")
+    monkeypatch.setattr(service, "_marketing_pick_references", lambda *_args, **_kwargs: pytest.fail("坏 anchor 不得替换商品"))
+    with pytest.raises(service_module.ProductProcessingValidationError, match="没有可用的参考图"):
+        service.generate_marketing_image_api(1, "headline_hero")
+    assert anchors == ["https://example.com/chosen.png"]

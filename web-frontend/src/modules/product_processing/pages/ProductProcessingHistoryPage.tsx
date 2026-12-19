@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { ppRequest, type ApiContext } from "../api/client";
 import { productProcessingApiContext } from "../api/context";
-import type { TaskHistoryItem } from "../types";
+import type { TaskHistoryItem, TaskOutputsResponse } from "../types";
 import "../styles/ProductProcessingVerifyPage.css";
 
 const API_BASE = "/api/product-processing";
@@ -53,8 +53,18 @@ function statusIcon(status: string): string {
   return "icon-filedone";
 }
 
-function canEnterPrecheck(task: TaskHistoryItem): boolean {
-  return task.success_count > 0 && ["completed", "completed_with_review", "partial_failure", "cancelled"].includes(task.status);
+function canEnterPrecheck(task: TaskHistoryItem, hasResultImages = false): boolean {
+  if (task.status === "cancelled") return task.success_count > 0;
+  return ["completed", "completed_with_review", "partial_failure", "failed"].includes(task.status)
+    && (task.success_count > 0 || hasResultImages);
+}
+
+function hasTaskResultImages(items: TaskOutputsResponse["items"]): boolean {
+  return items.some(({ result }) =>
+    ["carousel_image_paths", "detail_image_paths", "provider_original_image_paths"].some((key) =>
+      Array.isArray(result?.[key]) && result[key].some((path: unknown) => typeof path === "string" && path.trim().length > 0)
+    )
+  );
 }
 
 /**
@@ -86,6 +96,7 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
   const marketing = kind === "marketing";
   const ctx = api();
   const [tasks, setTasks] = useState<TaskHistoryItem[]>([]);
+  const [resultImageTasks, setResultImageTasks] = useState<Set<number>>(new Set());
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [dateFrom, setDateFrom] = useState("");
@@ -114,7 +125,21 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
     if (marketing && nextMode !== "all") params.set("mode", nextMode);
     try {
       const data = await ppRequest<{ tasks: TaskHistoryItem[]; total?: number }>(ctx, `${API_BASE}/tasks/history?${params}`);
-      setTasks(data.tasks || []);
+      const nextTasks = data.tasks || [];
+      const resultChecks = await Promise.all(nextTasks
+        .filter((task) => task.success_count <= 0 && canEnterPrecheck(task, true))
+        .map(async (task) => {
+          try {
+            const outputs = await ppRequest<TaskOutputsResponse>(ctx, `${API_BASE}/tasks/${task.task_id}/outputs`);
+            return !outputs.auto_repull || outputs.auto_repull.status !== "running"
+              ? canEnterPrecheck({ ...task, status: outputs.task.status }, hasTaskResultImages(outputs.items)) ? task.task_id : null
+              : null;
+          } catch {
+            return null;
+          }
+        }));
+      setResultImageTasks(new Set(resultChecks.filter((id): id is number => id !== null)));
+      setTasks(nextTasks);
       setTotal(data.total || 0);
     } catch (cause) {
       setTasks([]);
@@ -278,14 +303,14 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
                   <span>
                     {task.downloadable.dxm
                       ? "输出已生成"
-                      : canEnterPrecheck(task)
-                        ? "待预检导出"
+                      : canEnterPrecheck(task, resultImageTasks.has(task.task_id))
+                        ? task.success_count > 0 ? "待预检导出" : "已有图片·待补齐/待确认"
                         : "暂未生成输出"}
                   </span>
                 </div>
                 <div className="processing-history-actions">
                   <button type="button" onClick={() => onOpenTask(task.task_id)}>继续查看</button>
-                  {canEnterPrecheck(task) && <button type="button" className="primary" onClick={() => onOpenPrecheck(task.task_id)}>进入预检</button>}
+                  {canEnterPrecheck(task, resultImageTasks.has(task.task_id)) && <button type="button" className="primary" onClick={() => onOpenPrecheck(task.task_id)} title={task.success_count > 0 ? "预检并核对成功商品" : "查看已保留的结果图片；待补齐/待确认商品仍须通过导出校验"}>{task.success_count > 0 ? "进入预检" : "查看已有结果"}</button>}
                 </div>
               </li>
             ))}

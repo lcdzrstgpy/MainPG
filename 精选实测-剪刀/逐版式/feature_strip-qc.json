@@ -1,0 +1,7 @@
+{
+  "passed": false,
+  "issues": [
+    "Top of the scissors main product is clipped by the image frame, key product structure is cut off"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Top of the scissors main product is clipped by the image frame, key product structure is cut off\"]}"
+}

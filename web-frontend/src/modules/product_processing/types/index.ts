@@ -300,6 +300,8 @@ export type PreviewImageAsset = {
   media_status: MediaAssetStatus | "";
   text_review_status: PreviewTextReviewStatus;
   text_review_reason: string;
+  qc_user_accepted?: boolean;
+  qc_user_accepted_at?: string;
 };
 
 export type PreviewImageManifest = {

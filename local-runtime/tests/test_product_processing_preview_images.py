@@ -266,6 +266,66 @@ def test_source_detail_library_images_are_not_projected_as_detail_images(tmp_pat
     assert media_assets.get_asset(str(source["id"]), "workspace-a") is not None
 
 
+def test_user_acceptance_persists_for_selected_qc_failed_library_asset(tmp_path: Path) -> None:
+    from wh_local.modules.product_processing.infrastructure.orm import ProductDraftRow
+
+    service, task, draft_id = _finished_service(tmp_path)
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft_id).media_contract_version = 2
+    rejected = service.preview_images.register_generated(
+        task_id=task["id"],
+        product_draft_id=draft_id,
+        workspace_id="workspace-a",
+        media=GeneratedMedia(
+            stage="marketing_rejected",
+            content=_jpeg("orange"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="ai-photo",
+            model="studio-fusion",
+            reference_count=1,
+            review_status="qc_failed",
+            review_reason="product part mismatch",
+            library_only=True,
+        ),
+    )
+    item = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    rejected_asset = next(
+        asset for asset in item["assets"]
+        if asset["text_review_status"] == "qc_failed"
+    )
+    manifest = {
+        **item["image_manifest"],
+        "main_asset_id": rejected_asset["id"],
+        "carousel_asset_ids": [rejected_asset["id"]],
+        "semantic_asset_ids": {"carousel.hero": rejected_asset["id"]},
+    }
+    saved = service.save_task_preview(
+        task["id"],
+        [{
+            "product_draft_id": draft_id,
+            "expected_preview_revision": item["preview_revision"],
+            "expected_result_version": item["result_version"],
+            "overrides": {
+                "title": item["title"],
+                "description": item["description"],
+                "core_fields": item["core_fields"],
+                "image_manifest_v2": manifest,
+                "qc_user_accepted_asset_ids": [rejected_asset["id"]],
+            },
+        }],
+        workspace_id="workspace-a",
+    )
+
+    assert saved["saved_count"] == 1
+    refreshed = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    accepted = next(asset for asset in refreshed["assets"] if asset["id"] == rejected_asset["id"])
+    assert accepted["qc_user_accepted"] is True
+    assert accepted["qc_user_accepted_at"]
+    assert accepted["text_review_status"] == "qc_failed"
+    assert accepted["text_review_reason"] == "product part mismatch"
+
+
 def test_finalize_publishes_only_retained_assets_and_replays_idempotently(tmp_path: Path) -> None:
     service, task, draft_id = _finished_service(tmp_path)
     retained = service.register_preview_upload(

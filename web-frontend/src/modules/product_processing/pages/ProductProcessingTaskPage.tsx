@@ -60,17 +60,38 @@ const SITES = [
   { code: 'EC', label: '厄瓜多尔站' },
 ] as const;
 
-// 失败类型列对客户统一展示为「已过滤」，不暴露内部排错分类（身份待复核/
-// 技术可重试等词只对运营排错有用，客户看到成功/失败/需重试即可）。
 const FAILURE_CLASS_LABELS: Record<string, string> = {
-  technical_retryable: '已过滤',
-  configuration_blocked: '已过滤',
-  identity_review_required: '已过滤',
-  logistics_review_required: '已过滤',
+  technical_retryable: '技术问题，可重试',
+  configuration_blocked: '配置阻断',
+  identity_review_required: '商品身份待确认',
+  logistics_review_required: '物流信息待确认',
+  material_review_required: '素材待确认',
+  material_blocked: '素材不足',
+  source_material_insufficient: '原始素材不足',
 };
 
-// 失败商品的统一客户提示：系统评判该链接生图做链接有风险，已自动过滤。
-const FAILURE_FILTER_HINT = '该条链接系统评判生图做链接有风险，已被过滤';
+const RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；按 35-45 积分/条计费，无论最终成功或失败均会扣费';
+
+function hasTaskResultImages(items: TaskOutputsResponse['items']): boolean {
+  return items.some(({ result }) =>
+    ['carousel_image_paths', 'detail_image_paths', 'provider_original_image_paths'].some((key) =>
+      Array.isArray(result?.[key]) && result[key].some((path: unknown) => typeof path === 'string' && path.trim().length > 0)
+    )
+  );
+}
+
+function marketingCompletion(result: Record<string, any>): string {
+  const marketing = result.media_integrity?.marketing;
+  const requested: string[] = Array.isArray(marketing?.requested) ? marketing.requested : [];
+  const completed = new Set(Array.isArray(marketing?.completed) ? marketing.completed : []);
+  if (!requested.length) return '';
+  const missing = requested.filter((template) => !completed.has(template));
+  return `精选版式 ${requested.length - missing.length}/${requested.length}${missing.length ? `；缺少模板：${missing.join('、')}` : ''}`;
+}
+
+function failureStatusLabel(status: string): string {
+  return status === 'attention_required' ? '待补齐/待确认' : '失败';
+}
 
 // AI 配置/额度类失败（401 key 无效、403 权限、402/429 额度或限流、key 未配置等），
 // 用户需要去「系统配置」检查 AI key 或账户余额，而不是修改商品数据。
@@ -478,6 +499,9 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const taskPaused = batch?.task.status === 'paused';
   const taskCancelled = batch?.task.status === 'cancelled';
   const taskActive = batchProcessing || taskPaused;
+  const precheckAvailable = !!batch && !taskActive
+    && ['completed', 'completed_with_review', 'partial_failure', 'failed', 'cancelled'].includes(batch.task.status)
+    && (batch.success_count > 0 || (!taskCancelled && hasTaskResultImages(batch.items)));
   const marketingWarnings = useMemo(() => {
     if (!batch || taskActive) return [];
     return batch.items.flatMap((item) => {
@@ -1084,7 +1108,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   // 手动重试 = 付费重试：无论最终成功或失败都按 35-45 积分/条计费，提交前需确认。
   const retryFailed = async (draftIds: number[]) => {
     if (!draftIds.length || !batch || batchProcessing || startInFlightRef.current) return;
-    if (!window.confirm(`重新处理 ${draftIds.length} 条失败链接将按单条 35-45 积分计费，无论最终成功或失败均会扣费，确认继续？`)) return;
+    if (!window.confirm(`重新制作 ${draftIds.length} 条失败/待确认链接：${RETRY_HINT}，确认继续？`)) return;
     startInFlightRef.current = true;
     setLoading(true);
     setMessage('');
@@ -1222,11 +1246,11 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                     精选版式（选 3–4 个）
                   </span>
                   {[
-                    ['infographic_hero', '信息图·卖点场景'],
-                    ['infographic_details', '使用场景图'],
-                    ['headline_hero', '大字卖点'],
+                    ['infographic_hero', '卖点焦点'],
+                    ['infographic_details', '真实使用'],
+                    ['headline_hero', '影棚主视觉'],
                     ['feature_cards', '细节标注'],
-                    ['material_macro', '材质微距 / 工艺特写'],
+                    ['material_macro', '材质工艺'],
                   ].map(([key, label]) => {
                     const picked = (options.marketingTemplates || []).includes(key);
                     return (
@@ -1756,14 +1780,16 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   ) : (
                     <button
                       className="primary"
-                      disabled={taskActive || batch.success_count <= 0}
+                      disabled={!precheckAvailable}
                       onClick={() => onOpenPrecheck?.(batch.task_id)}
                       title={taskActive
                         ? '处理完成后可进入预检'
-                        : batch.success_count <= 0
-                          ? '当前没有成功商品可预检导出'
-                          : '打开预检页：核对标题/图片/字段，修改后导出最终版表格'}
-                    >{taskCancelled ? '预检并导出成功商品' : '预检并导出最终版'}</button>
+                        : !precheckAvailable
+                          ? '当前没有成功商品或结果图片可查看'
+                          : batch.success_count <= 0
+                            ? '查看已保留的结果图片；待补齐/待确认商品仍须通过导出校验'
+                            : '打开预检页：核对标题/图片/字段，修改后导出最终版表格'}
+                    >{taskCancelled ? '预检并导出成功商品' : batch.success_count <= 0 ? '查看已有结果' : '预检并导出最终版'}</button>
                   )}
                   {batch.outputs.product_video_manifest && <button onClick={() => void downloadOutput('video_manifest', `product_video_manifest_task_${batch.task_id}.csv`)}>下载视频清单</button>}
                 </div>
@@ -1782,7 +1808,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
           {failureItems.length > 0 && !taskActive && (
             <section className="verify-section">
               <div className="verify-section-head">
-                <h2>失败商品 <span className="verify-failure-count">（{failureItems.length} 项）</span></h2>
+                <h2>失败/待确认商品 <span className="verify-failure-count">（{failureItems.length} 项）</span></h2>
                 <span className="verify-actions">
                   <button className="btn-mini" onClick={() => setShowFailures((v) => !v)} title={showFailures ? '收起失败明细' : '展开失败明细，可手动重新处理'}>{showFailures ? '收起明细' : '查看明细'}</button>
                   {showFailures && (
@@ -1792,7 +1818,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                       className="btn-mini primary"
                       disabled={loading || batchProcessing}
                       onClick={() => retryFailed(failureItems.map((item) => item.product_draft_id).filter((id): id is number => id != null))}
-                      title={batchProcessing ? '当前批次处理中，完成后可重试' : '重新提交全部失败链接处理'}
+                      title={batchProcessing ? '当前批次处理中，完成后可重试' : RETRY_HINT}
                     >{loading ? <><i className="app-spinner is-sm" aria-hidden="true" />重试全部失败（{failureItems.length}）</> : <><i className="iconfont icon-rocket" aria-hidden="true" />重试全部失败（{failureItems.length}）</>}</button>
                   )}
                     </>
@@ -1814,13 +1840,16 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                     const result = (item.result as any) || {};
                     const failureClass = result.failure_class || 'unknown';
                     const draftId = item.product_draft_id;
+                    const completion = marketingCompletion(result);
+                    const fallbackHint = item.status === 'attention_required' ? '请检查缺失素材或待确认信息' : '请检查失败原因后再决定是否重新制作';
                     return (
                       <tr key={item.id}>
                         <td>{item.skc || '-'}</td><td>{item.title || '-'}</td>
-                        <td>失败</td>
-                        <td>{FAILURE_CLASS_LABELS[failureClass] || '已过滤'}</td>
+                        <td>{failureStatusLabel(item.status)}</td>
+                        <td>{FAILURE_CLASS_LABELS[failureClass] || (failureClass === 'unknown' ? '原因待确认' : failureClass)}</td>
                         <td>
-                          {item.reason || FAILURE_FILTER_HINT}
+                          {item.reason || fallbackHint}
+                          {completion && <div>{completion}</div>}
                           {result.debug_hint ? (
                             // 客户只看可读原因；原始技术原因（生图回退/底层异常等）折叠在
                             // 「技术详情」里，供运营排障，不干扰客户阅读。
@@ -1830,7 +1859,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                             </details>
                           ) : null}
                         </td>
-                        <td>{String(result.operator_hint || '') || FAILURE_FILTER_HINT}</td>
+                        <td>{String(result.operator_hint || '') || fallbackHint}</td>
                         <td>{result.retryable ? '是' : '否'}</td>
                         <td>
                           {draftId != null ? (
@@ -1839,7 +1868,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                                 className="btn-mini primary"
                                 disabled={loading || batchProcessing}
                                 onClick={() => retryFailed([draftId])}
-                                title="以该草稿重新提交处理流水线"
+                                title={RETRY_HINT}
                               >{loading && <i className="app-spinner is-sm" aria-hidden="true" />}重新处理</button>
                             </span>
                           ) : ('-')}

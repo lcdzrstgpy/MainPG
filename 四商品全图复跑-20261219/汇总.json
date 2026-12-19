@@ -1,0 +1,1311 @@
+{
+  "updated": "2026-12-19 14:07:31",
+  "task": {
+    "id": 191,
+    "status": "failed"
+  },
+  "products": [
+    {
+      "diagnostic": "已完成3/4个版式，最终仍缺 infographic_hero（卖点焦点）。日志显示该版式收到 detail0，拼版要求至少3个已生成细节，因此直接跳过；后续补图仍未补齐。这不是所有图片都质检失败。",
+      "id": 461,
+      "name": "冬季护耳帽",
+      "status": "attention_required",
+      "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+      "generation_count": 15,
+      "starts": 15,
+      "qc": [
+        {
+          "time": "2026-12-19 13:56:47",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9.png",
+            "sha256": "3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:56:48",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe.png",
+            "sha256": "bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:56:49",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9.png",
+            "sha256": "3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "headline_hero",
+          "skeleton": "S2",
+          "notes": [
+            "marketing:budget-plan:essential16+spare4/cap20",
+            "marketing:sku-showcase:pool:3/3",
+            "marketing:sku-showcase:rejected:complete=2,different_color=1,person_free=1,same_design=2",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:56:49",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9.png",
+            "sha256": "3561bd1201571a36c2259aa6fe43783f5292622abf3d73c07e525d0508ed2ce9",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:56:50",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe.png",
+            "sha256": "bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:sku-showcase:rejected:complete=2,different_color=1,person_free=1,same_design=2",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:hero-render:2373301:pass",
+            "marketing:hero-prefetch:headline_hero:ok"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:56:50",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe.png",
+            "sha256": "bd0a536843485e77f1462d763d5247e7423e5944efe6e9ec09cf166a6559a8fe",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:56:52",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977.png",
+            "sha256": "2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:56:54",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977.png",
+            "sha256": "2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": false,
+          "template": "feature_cards",
+          "skeleton": "S3",
+          "notes": [
+            "marketing:hero-prefetch:headline_hero:ok",
+            "marketing:hero-render:2490735:pass",
+            "marketing:hero-prefetch:infographic_hero:ok",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for later text overlay"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:56:54",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977.png",
+            "sha256": "2d0ea9f7fa2364b7e01167617a84e6672f6323683ee910c3541240bffd95c977",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": false
+        },
+        {
+          "time": "2026-12-19 13:57:07",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11.png",
+            "sha256": "a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:09",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11.png",
+            "sha256": "a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": false,
+          "template": "infographic_details",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:hero-prefetch:infographic_hero:ok",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for later text overlay",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:visible East Asian female face present"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:09",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11.png",
+            "sha256": "a919f21bf0249caa3988e0d84497c1fc9323577c125c992acf0e405fc39a6d11",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": false
+        },
+        {
+          "time": "2026-12-19 13:57:27",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/ef5b84013ef03b2a30956268d7b3a59850dce00cce10ccad82ea143ed7721b07.png",
+            "sha256": "ef5b84013ef03b2a30956268d7b3a59850dce00cce10ccad82ea143ed7721b07",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "feature_cards",
+          "skeleton": "S3",
+          "notes": [
+            "marketing:qc:hero-failed:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for later text overlay",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:visible East Asian female face present",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc-retry:attempt:1:correction:yes:issues:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for late"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:42",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/4fb7d76ad4d4b1d684eb11055b5c495a58b6fbc969a64384a777ce746042c9fc.png",
+            "sha256": "4fb7d76ad4d4b1d684eb11055b5c495a58b6fbc969a64384a777ce746042c9fc",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_details",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:qc-retry:result:pass:bytes:2637351:correction:yes:budget:2",
+            "marketing:hero-render:2637351:pass",
+            "marketing:hero-prefetch:feature_cards:ok",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc-retry:attempt:1:correction:yes:issues:visible East Asian female face present"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:52",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "461/qc-exact/a0c802b59a850049d01e14cb6c18fb59e2008312697909cabba530a8e352a36a.jpg",
+            "sha256": "a0c802b59a850049d01e14cb6c18fb59e2008312697909cabba530a8e352a36a",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "infographic_details",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:hero-render:2395859:pass",
+            "marketing:hero-prefetch:infographic_details:ok",
+            "marketing:parallel:heroes4",
+            "marketing:infographic_details:blocks:hero1+detail0:label",
+            "marketing:infographic_details:skeleton:S1:html"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:59:44",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "461/qc-exact/b0a10716acc112f889a9cef4196c27d2a5ddb9476e339279a6412a3bebafad4c.jpg",
+            "sha256": "b0a10716acc112f889a9cef4196c27d2a5ddb9476e339279a6412a3bebafad4c",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "feature_cards",
+          "skeleton": "S3",
+          "notes": [
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:feature_cards:blocks:hero1+detail4:generated",
+            "marketing:feature_cards:skeleton:S3:callout-html"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:59:47",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "461/qc-exact/3b3076fadc1ecfc0a80b62c4ac4891497aee199e4e6efd463b4a55a79a8bd6f5.jpg",
+            "sha256": "3b3076fadc1ecfc0a80b62c4ac4891497aee199e4e6efd463b4a55a79a8bd6f5",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "headline_hero",
+          "skeleton": "S2",
+          "notes": [
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:feature_cards:blocks:hero1+detail4:generated",
+            "marketing:feature_cards:skeleton:S3:callout-html",
+            "marketing:headline_hero:blocks:hero1+detail0:label",
+            "marketing:headline_hero:skeleton:S2:studio:caption_right:lavender_arc:html"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:29",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561.png",
+            "sha256": "89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:00:31",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561.png",
+            "sha256": "89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:infographic_hero:empty",
+            "marketing:white-main:cutout-fidelity-rejected",
+            "marketing:white-main:local-cutout",
+            "marketing:sku-showcase:no-verified-alternate",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:31",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561.png",
+            "sha256": "89ae6ac60f6a77d9f46dd240505c099115f6f3305dc644e02357326733960561",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:03:08",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_gate",
+          "image": {
+            "image": "461/candidates/7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2.png",
+            "sha256": "7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:03:09",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "461/qc-exact/7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2.png",
+            "sha256": "7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "detail_images:attempt:1:carousel:no:review:pending",
+            "detail_images:attempt:2:correction:added:People framing: a visible recognizable East Asian female face appears, which fails the requirement.",
+            "detail_images:attempt:2:candidate:2:correction:yes:prompt-sha256:b0270579d3e7a943:budget:14",
+            "detail_images:attempt:2:qc:pass:issues:none:budget:14",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:03:09",
+          "task_id": 191,
+          "draft_id": 461,
+          "event": "candidate_verify",
+          "image": {
+            "image": "461/candidates/7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2.png",
+            "sha256": "7e581e51ba2770c386e1d992530a10d703f9217c1014bc03d53ea634820ba2f2",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        }
+      ],
+      "notes": [
+        "image_references:remote-fallback",
+        "subject_identity:cache-hit",
+        "subject_identity:managed-service",
+        "subject_identity:confidence:high",
+        "structured_text:receipt-hit",
+        "text:managed-service-combined",
+        "product_dimensions:combined",
+        "marketing:reference:background:anchor-fallback",
+        "marketing:reference:identity-locked:1/9",
+        "marketing:reference:sha256:2a189a15d15a",
+        "marketing:category:apparel_accessories:visual-profile",
+        "marketing:background:cache-hit",
+        "marketing:layout:S3:reference-plan",
+        "marketing:layout-prompt-fragment:available",
+        "marketing:hero-candidates:2x0+1x4",
+        "marketing:budget-plan:essential16+spare4/cap20",
+        "marketing:sku-showcase:pool:3/3",
+        "marketing:sku-showcase:rejected:complete=2,different_color=1,person_free=1,same_design=2",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2373301:pass",
+        "marketing:hero-prefetch:headline_hero:ok",
+        "marketing:hero-render:2490735:pass",
+        "marketing:hero-prefetch:infographic_hero:ok",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:qc:hero-failed:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for later text overlay",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:qc:hero-failed:visible East Asian female face present",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:qc-retry:attempt:1:correction:yes:issues:Product is smaller than expected, with large empty background area around it|The product and its background fill the frame without reserved plain space for late",
+        "marketing:qc-retry:result:pass:bytes:2637351:correction:yes:budget:2",
+        "marketing:hero-render:2637351:pass",
+        "marketing:hero-prefetch:feature_cards:ok",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:qc-retry:attempt:1:correction:yes:issues:visible East Asian female face present",
+        "marketing:qc-retry:result:pass:bytes:2395859:correction:yes:budget:2",
+        "marketing:hero-render:2395859:pass",
+        "marketing:hero-prefetch:infographic_details:ok",
+        "marketing:parallel:heroes4",
+        "marketing:infographic_details:blocks:hero1+detail0:label",
+        "marketing:infographic_details:skeleton:S1:html",
+        "marketing:callout:refined:4/8",
+        "marketing:callout:usable:4/4",
+        "marketing:callout:dropped-coarse:4",
+        "marketing:detail-specs:4/4",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:feature_cards:blocks:hero1+detail4:generated",
+        "marketing:feature_cards:skeleton:S3:callout-html",
+        "marketing:headline_hero:blocks:hero1+detail0:label",
+        "marketing:headline_hero:skeleton:S2:studio:caption_right:lavender_arc:html",
+        "marketing:infographic_hero:blocks:hero1+detail0:label",
+        "marketing:infographic_hero:skeleton:S1:skipped:incomplete-generated-details:0/3:generated0",
+        "marketing:infographic_hero:empty",
+        "marketing:white-main:cutout-fidelity-rejected",
+        "marketing:white-main:local-cutout",
+        "marketing:sku-showcase:no-verified-alternate",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2573062:pass",
+        "detail_images:person-usage:reference:has-person",
+        "detail_images:person-usage:ethnicity:white",
+        "image_reference:general/i7-s2",
+        "detail_images:person-usage:reference:sha256:2a189a15d15a",
+        "detail_images:person-usage:attempt:1:candidate:1:correction:no:prompt-sha256:dc354fd5f248423e:budget:12",
+        "detail_images:person-usage:attempt:1:qc:pass:issues:none:budget:12",
+        "detail_images:reference:sha256:2a189a15d15a",
+        "detail_images:attempt:1:candidate:1:correction:no:prompt-sha256:e4b7228f5a8a1a72:budget:13",
+        "detail_images:qc-failed:People framing: a visible recognizable East Asian female face appears, which fails the requirement.",
+        "detail_images:attempt:1:qc:fail:issues:People framing: a visible recognizable East Asian female face appears, which fails the requirement.:budget:13",
+        "detail_images:attempt:1:carousel:no:review:pending",
+        "detail_images:attempt:2:correction:added:People framing: a visible recognizable East Asian female face appears, which fails the requirement.",
+        "detail_images:attempt:2:candidate:2:correction:yes:prompt-sha256:b0270579d3e7a943:budget:14",
+        "detail_images:attempt:2:qc:pass:issues:none:budget:14",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2656193:pass",
+        "marketing:topup:carousel-incomplete:infographic_hero",
+        "marketing:topup:stop:target:15/14",
+        "detail_images:ai",
+        "marketing:budget:15/20≈0.22",
+        "marketing:result:3/4",
+        "marketing:incomplete:infographic_hero"
+      ],
+      "ended": true
+    },
+    {
+      "diagnostic": "参考图锁定未通过，未发起生图。要求归一化坐标 0～1，但模型返回剪刀框选坐标 [212,234,556,872]。",
+      "id": 472,
+      "name": "国风小剪刀",
+      "status": "attention_required",
+      "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+      "generation_count": 0,
+      "starts": 0,
+      "qc": [],
+      "notes": [
+        "image_references:remote-fallback",
+        "subject_identity:cache-hit",
+        "subject_identity:managed-service",
+        "subject_identity:confidence:high",
+        "structured_text:receipt-hit",
+        "text:managed-service-combined",
+        "product_dimensions:combined",
+        "marketing:skipped:no_reference",
+        "marketing:result:0/4"
+      ],
+      "ended": true
+    },
+    {
+      "diagnostic": "已完成3/4个版式，最终仍缺 infographic_hero（卖点焦点）。日志显示该版式收到 detail0，拼版要求至少3个已生成细节，因此直接跳过；后续补图仍未补齐。这不是所有图片都质检失败。",
+      "id": 490,
+      "name": "抓夹卷马尾假发",
+      "status": "attention_required",
+      "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+      "generation_count": 19,
+      "starts": 19,
+      "qc": [
+        {
+          "time": "2026-12-19 13:57:44",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e.png",
+            "sha256": "e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:45",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b.png",
+            "sha256": "50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:46",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e.png",
+            "sha256": "e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "headline_hero",
+          "skeleton": "S3",
+          "notes": [
+            "marketing:budget-plan:essential17+spare3/cap20",
+            "marketing:sku-showcase:pool:30/31",
+            "marketing:sku-showcase:rejected:complete=4,different_color=4,mask-edge=1,person_free=3,same_design=1",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:46",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e.png",
+            "sha256": "e014224d47aa6d945a2001a9a0a724c7e9d220634a2f037dc236347f719b584e",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:47",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b.png",
+            "sha256": "50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_details",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:sku-showcase:rejected:complete=4,different_color=4,mask-edge=1,person_free=3,same_design=1",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:hero-render:2204888:pass",
+            "marketing:hero-prefetch:headline_hero:ok"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:47",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b.png",
+            "sha256": "50d4bce8f64dee4d6061978d25f5788ffa95b0cecc76dbfb7e835f09ac50ce3b",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:50",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68.png",
+            "sha256": "7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:51",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68.png",
+            "sha256": "7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:hero-render:2204888:pass",
+            "marketing:hero-prefetch:headline_hero:ok",
+            "marketing:hero-render:2315077:pass",
+            "marketing:hero-prefetch:infographic_details:ok",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:51",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68.png",
+            "sha256": "7e7927ffcb0cbd3c848f2a27ff22ff037c893d3774578046d2872cc366aa0f68",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:53",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1.png",
+            "sha256": "e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:57:54",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1.png",
+            "sha256": "e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:hero-prefetch:infographic_details:ok",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:hero-render:1899914:pass",
+            "marketing:hero-prefetch:feature_cards:ok",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 13:57:54",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1.png",
+            "sha256": "e6624079f74d4d49d1f16da6988ebbbdd9c03da186b1c9c1ca68f18428edc6c1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 13:59:35",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "490/qc-exact/4ac1e1632ec1d7d56d9f29bae7db04a88fea5a575346f88ddeac0807ccd988c7.jpg",
+            "sha256": "4ac1e1632ec1d7d56d9f29bae7db04a88fea5a575346f88ddeac0807ccd988c7",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            false,
+            [
+              "Product structure mismatch: reference claw-clip ponytail has only one claw clip base at the top, while the reviewed hero product has an extra unaccounted tie ba",
+              "Detail card 1 (\"TOP TIE\") has no corresponding real product part on the reference ponytail, showing an extra non-existent top tie component."
+            ]
+          ],
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:feature_cards:blocks:hero1+detail4:generated",
+            "marketing:feature_cards:skeleton:S4:callout-html",
+            "marketing:feature_cards:qc-failed:Product structure mismatch: reference claw-clip ponytail has only one claw clip base at the top, while the reviewed hero product has an extra unaccounted tie ba|Detail card 1 (\"TOP"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:04",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91.png",
+            "sha256": "8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:00:06",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91.png",
+            "sha256": "8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:feature_cards:blocks:hero1+detail4:generated",
+            "marketing:feature_cards:skeleton:S4:callout-html",
+            "marketing:feature_cards:qc-failed:Product structure mismatch: reference claw-clip ponytail has only one claw clip base at the top, while the reviewed hero product has an extra unaccounted tie ba|Detail card 1 (\"TOP",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:06",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91.png",
+            "sha256": "8774e95d4fd18f4785dac82c906115211815c0bb024db40e5dd7470aa8201b91",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:00:09",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "490/qc-exact/4e02348ce00bc49d1aa2d536c240cc2674ecc9db06d1833d505ebd0bb90d7979.jpg",
+            "sha256": "4e02348ce00bc49d1aa2d536c240cc2674ecc9db06d1833d505ebd0bb90d7979",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "headline_hero",
+          "skeleton": "S3",
+          "notes": [
+            "marketing:feature_cards:qc-repair:unavailable",
+            "marketing:feature_cards:hard-reject:composed-qc",
+            "marketing:feature_cards:empty",
+            "marketing:headline_hero:blocks:hero1+detail0:label",
+            "marketing:headline_hero:skeleton:S3:studio:headline_above:charcoal_spotlight:html"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:12",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "490/qc-exact/e9357c565e2e5ed88b765e5ef65b0acba8236b4f110cefd08465eb222f5dcbe4.jpg",
+            "sha256": "e9357c565e2e5ed88b765e5ef65b0acba8236b4f110cefd08465eb222f5dcbe4",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "infographic_details",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:infographic_hero:blocks:hero1+detail0:label",
+            "marketing:infographic_hero:skeleton:S1:skipped:incomplete-generated-details:0/3:generated0",
+            "marketing:infographic_hero:empty",
+            "marketing:infographic_details:blocks:hero1+detail0:label",
+            "marketing:infographic_details:skeleton:S1:html"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:57",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6.png",
+            "sha256": "da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:00:59",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6.png",
+            "sha256": "da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": false,
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:callout:no-parts-in-response",
+            "marketing:detail-specs:0/4",
+            "marketing:callout:skipped:no-precise-coords",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:The hair color in the image under review has added bright highlights and appears lighter than the actual product, there is a substantive color difference from t"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:00:59",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6.png",
+            "sha256": "da7bf5cc802d11f1d61c62ad2e37d4419cb2b8920fcca29dadc95abb0982f8a6",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": false
+        },
+        {
+          "time": "2026-12-19 14:01:34",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1.png",
+            "sha256": "0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:01:36",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1.png",
+            "sha256": "0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:qc:hero-failed:The hair color in the image under review has added bright highlights and appears lighter than the actual product, there is a substantive color difference from t",
+            "marketing:hard-reject:hero-qc",
+            "marketing:feature_cards:topup:vision-correction",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:01:36",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1.png",
+            "sha256": "0ec441e12f67620c1f3da90f1af4b67adb59c895c384f98917890808482467e1",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:02:33",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_qc_composed",
+          "output": {
+            "image": "490/qc-exact/643cd256738b85c2edb86f7fb37aebee9af72c61fd71ff2b58e46307afbe5670.jpg",
+            "sha256": "643cd256738b85c2edb86f7fb37aebee9af72c61fd71ff2b58e46307afbe5670",
+            "size": [
+              1600,
+              1600
+            ]
+          },
+          "result": [
+            true,
+            []
+          ],
+          "template": "feature_cards",
+          "skeleton": "S4",
+          "notes": [
+            "marketing:detail-specs:3/4",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:dechinese:style-detail:rejected",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:03:14",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f.png",
+            "sha256": "860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:03:16",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f.png",
+            "sha256": "860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "marketing:dechinese:style-detail:rejected",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:model:gpt-image-2.6-sunburst",
+            "marketing:topup:feature_cards:repaired",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:03:16",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f.png",
+            "sha256": "860ec2ee536f7d17ea1cc131980dc04711073628d97db6eef1793a0a079cd22f",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:04:58",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_gate",
+          "image": {
+            "image": "490/candidates/e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a.png",
+            "sha256": "e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        },
+        {
+          "time": "2026-12-19 14:05:00",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "_marketing_verify_candidate",
+          "output": {
+            "image": "490/qc-exact/e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a.png",
+            "sha256": "e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "result": true,
+          "template": "infographic_hero",
+          "skeleton": "S1",
+          "notes": [
+            "detail_images:person-usage:attempt:1:qc:pass:issues:none:budget:17",
+            "detail_images:reference:sha256:fc5bea5dab04",
+            "detail_images:attempt:1:candidate:1:correction:no:prompt-sha256:6fb55f1f4c594879:budget:18",
+            "detail_images:attempt:1:qc:pass:issues:none:budget:18",
+            "marketing:model:gpt-image-2.6-sunburst"
+          ]
+        },
+        {
+          "time": "2026-12-19 14:05:00",
+          "task_id": 191,
+          "draft_id": 490,
+          "event": "candidate_verify",
+          "image": {
+            "image": "490/candidates/e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a.png",
+            "sha256": "e16dd14b7d4b84824353033fea58cc8087564c2fda2795f70199bc05f5a1381a",
+            "size": [
+              1254,
+              1254
+            ]
+          },
+          "passed": true
+        }
+      ],
+      "notes": [
+        "image_references:remote-fallback",
+        "subject_identity:cache-hit",
+        "subject_identity:managed-service",
+        "subject_identity:confidence:high",
+        "structured_text:receipt-hit",
+        "text:managed-service-combined",
+        "product_dimensions:combined",
+        "marketing:reference:background:white",
+        "marketing:reference:identity-locked:1/9",
+        "marketing:reference:sha256:fc5bea5dab04",
+        "marketing:category:beauty_tools:visual-profile",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:background:generated",
+        "marketing:layout:S4:reference-plan",
+        "marketing:layout-prompt-fragment:available",
+        "marketing:hero-candidates:2x0+1x4",
+        "marketing:budget-plan:essential17+spare3/cap20",
+        "marketing:sku-showcase:pool:30/31",
+        "marketing:sku-showcase:rejected:complete=4,different_color=4,mask-edge=1,person_free=3,same_design=1",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2204888:pass",
+        "marketing:hero-prefetch:headline_hero:ok",
+        "marketing:hero-render:2315077:pass",
+        "marketing:hero-prefetch:infographic_details:ok",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:1899914:pass",
+        "marketing:hero-prefetch:feature_cards:ok",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2478416:pass",
+        "marketing:hero-prefetch:infographic_hero:ok",
+        "marketing:parallel:heroes4",
+        "marketing:callout:refined:3/5",
+        "marketing:callout:usable:4/4",
+        "marketing:callout:dropped-coarse:4",
+        "marketing:detail-specs:4/4",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:feature_cards:blocks:hero1+detail4:generated",
+        "marketing:feature_cards:skeleton:S4:callout-html",
+        "marketing:feature_cards:qc-failed:Product structure mismatch: reference claw-clip ponytail has only one claw clip base at the top, while the reviewed hero product has an extra unaccounted tie ba|Detail card 1 (\"TOP",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:1808118:pass",
+        "marketing:feature_cards:qc-repair:unavailable",
+        "marketing:feature_cards:hard-reject:composed-qc",
+        "marketing:feature_cards:empty",
+        "marketing:headline_hero:blocks:hero1+detail0:label",
+        "marketing:headline_hero:skeleton:S3:studio:headline_above:charcoal_spotlight:html",
+        "marketing:infographic_hero:blocks:hero1+detail0:label",
+        "marketing:infographic_hero:skeleton:S1:skipped:incomplete-generated-details:0/3:generated0",
+        "marketing:infographic_hero:empty",
+        "marketing:infographic_details:blocks:hero1+detail0:label",
+        "marketing:infographic_details:skeleton:S1:html",
+        "marketing:white-main:cutout-fidelity-rejected",
+        "marketing:white-main:cutout-fidelity-rejected",
+        "marketing:white-main:local-cutout",
+        "marketing:sku-showcase:no-verified-alternate",
+        "marketing:callout:no-parts-in-response",
+        "marketing:detail-specs:0/4",
+        "marketing:callout:skipped:no-precise-coords",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:qc:hero-failed:The hair color in the image under review has added bright highlights and appears lighter than the actual product, there is a substantive color difference from t",
+        "marketing:hard-reject:hero-qc",
+        "marketing:feature_cards:topup:vision-correction",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:1900432:pass",
+        "marketing:callout:refined:2/5",
+        "marketing:callout:usable:3/4",
+        "marketing:callout:dropped-coarse:2",
+        "marketing:detail-specs:3/4",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:dechinese:style-detail:rejected",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:topup:feature_cards:repaired",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2252898:pass",
+        "detail_images:person-usage:reference:has-person",
+        "detail_images:person-usage:ethnicity:black",
+        "image_reference:general/i8-s2",
+        "detail_images:person-usage:reference:sha256:fc5bea5dab04",
+        "detail_images:person-usage:attempt:1:candidate:1:correction:no:prompt-sha256:7f20006d108894f1:budget:17",
+        "detail_images:person-usage:attempt:1:qc:pass:issues:none:budget:17",
+        "detail_images:reference:sha256:fc5bea5dab04",
+        "detail_images:attempt:1:candidate:1:correction:no:prompt-sha256:6fb55f1f4c594879:budget:18",
+        "detail_images:attempt:1:qc:pass:issues:none:budget:18",
+        "marketing:model:gpt-image-2.6-sunburst",
+        "marketing:hero-render:2414086:pass",
+        "marketing:topup:carousel-incomplete:infographic_hero",
+        "marketing:topup:stop:target:19/14",
+        "detail_images:ai",
+        "marketing:budget:19/20≈0.28",
+        "marketing:result:3/4",
+        "marketing:incomplete:infographic_hero"
+      ],
+      "ended": true
+    },
+    {
+      "diagnostic": "参考图锁定未通过，未发起生图。要求归一化坐标 0～1，但模型返回 [0.116,0.253,0.308,916]，混入越界值 916。",
+      "id": 502,
+      "name": "多功能钢丝钳",
+      "status": "attention_required",
+      "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+      "generation_count": 0,
+      "starts": 0,
+      "qc": [],
+      "notes": [
+        "image_references:remote-fallback",
+        "subject_identity:cache-hit",
+        "subject_identity:managed-service",
+        "subject_identity:confidence:high",
+        "structured_text:receipt-hit",
+        "text:managed-service-combined",
+        "product_dimensions:combined",
+        "marketing:skipped:no_reference",
+        "marketing:result:0/4"
+      ],
+      "ended": true
+    }
+  ],
+  "event_count": 353
+}

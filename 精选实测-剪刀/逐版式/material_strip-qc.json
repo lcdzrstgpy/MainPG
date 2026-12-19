@@ -1,0 +1,7 @@
+{
+  "passed": false,
+  "issues": [
+    "The upper finger handle loop of the scissors is clipped by the top edge of the photo frame"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"The upper finger handle loop of the scissors is clipped by the top edge of the photo frame\"]}"
+}

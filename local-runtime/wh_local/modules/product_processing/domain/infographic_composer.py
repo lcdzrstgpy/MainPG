@@ -57,7 +57,6 @@ _ICON_PATHS: dict[str, str] = {
 }
 
 _CASE_ICONS = ("wrench", "home", "bike", "tree")
-_HERO_LAYOUTS = ("vertical", "copy-left", "title-top")
 
 
 def icon_svg(name: str, color: str, size: int, stroke_width: float = 1.8) -> str:
@@ -334,7 +333,9 @@ def _benefits_html(
 ) -> str:
     from .premium_composer import icon_name_for_label  # noqa: PLC0415
 
-    labels = _benefit_labels(copy, details)
+    benefits = list(getattr(copy, "benefits", None) or [])
+    labels = [str(description or title).strip() for title, description in benefits[:3]]
+    labels = [label for label in labels if label] or _benefit_labels(copy, details)
     rows = []
     for index, label in enumerate(labels):
         # 图标跟卖点语义走（齿轮=耐用、羽毛=轻便…），不再按序号轮换。
@@ -475,30 +476,20 @@ def _hero_document(
     visual_design: dict[str, Any] | None = None,
 ) -> str:
     from .html_composer import _promo_palette, _visual_design_values, font_pair  # noqa: PLC0415
-    from .marketing_gen import resolve_style_template, style_is_bright  # noqa: PLC0415
+    from .marketing_gen import infographic_hero_layout, resolve_style_template  # noqa: PLC0415
 
     palette = _promo_palette(category_id, hero)
     head_font, body_font = font_pair(category_id)
-    # 共通模板优先：工具也能选亮色，包袋也能选暗色；auto 才按品类回落。
-    style = resolve_style_template(style_template, category_id)
-    bright = style_is_bright(style)
-    page = "#ffffff" if style == "white" else ("#f4efe6" if bright else "#f7f5f1")
-    stage_bg = "linear-gradient(155deg,#ffffff 0%,#f8f7f4 62%,#f0eee9 100%)"
-    ink = "#1f2328"
-    sub_ink = "rgba(31,35,40,.78)"
-    highlight_ink = "var(--acc2)"
-    grain = "rgba(31,35,40,.025)"
-    h1_shadow = "0 6px 22px rgba(255,255,255,.30)"
-    case_bg = "#ffffff"
-    cap_bg = "rgba(255,255,255,.95)"
-    case_shadow = "0 14px 32px rgba(60,48,32,.16)"
-    chip_bg = "rgba(255,255,255,.72)"
-    chip_border = "rgba(31,35,40,.14)"
+    if "Arial Black" in head_font:
+        head_font = '"Arial Narrow","Segoe UI",Arial,sans-serif'
     design_palette = {
         **palette,
-        "page": page, "text": ink, "muted": sub_ink,
-        "accent_light": palette["light"], "card_fill": chip_bg,
-        "card_border": chip_border, "line": chip_border, "mark_text": "#ffffff",
+        "page": "#ffffff" if resolve_style_template(style_template, category_id) == "white" else "#f7f5f0",
+        "text": "#1f2328", "muted": "rgba(31,35,40,.78)",
+        "accent_light": palette["light"],
+        "card_fill": "rgba(255,255,255,.78)",
+        "card_border": "rgba(31,35,40,.14)", "line": "rgba(31,35,40,.14)",
+        "mark_text": "#ffffff",
     }
     palette, (head_font, body_font), icon_style, _ = _visual_design_values(
         visual_design, palette_defaults=design_palette, fonts=(head_font, body_font)
@@ -506,198 +497,140 @@ def _hero_document(
     accent = palette["accent"]
     accent_dark = palette["dark"]
     accent_light = palette["accent_light"]
+    style = resolve_style_template(style_template, category_id)
+    layout = infographic_hero_layout(variant_seed, style_template, category_id)
+    hero = _tighten_hero(hero, keep=0.05)
     page = palette["page"]
     ink = palette["text"]
     sub_ink = palette["muted"]
     chip_bg = palette["card_fill"]
     chip_border = palette["card_border"]
     case_border = chip_border if chip_border != design_palette["card_border"] else "var(--acc)"
-    if visual_design:
-        stage_bg = page
-        case_bg = chip_bg
-        cap_bg = chip_bg
-    from .html_composer import studio_product_cutout  # noqa: PLC0415
-
-    hero_bg = "#f2f0eb"
-    try:
-        foreground = studio_product_cutout(hero)
-    except (OSError, ValueError, RuntimeError):
-        foreground = None
-    hero_photo = foreground or hero
-    photo_url = _data_url(hero_photo)
-    if foreground:
-        photo_url = photo_url.replace("image/jpeg", "image/png", 1)
+    case_fill = chip_bg if chip_bg != design_palette["card_fill"] else "#fff"
+    case_caption_fill = chip_bg if case_fill != "#fff" else "rgba(255,255,255,.95)"
+    photo_url = _data_url(hero)
     cards = _cards(details, hero, copy)
-    benefits = _benefits_html(copy, [(content, title) for content, title, _caption in cards], icon_style=icon_style)
+    benefits = _benefits_html(
+        copy,
+        [(content, title) for content, title, _caption in cards],
+        icon_style=icon_style,
+    )
+    cards_html = _cards_html(cards, size, icon_style=icon_style)
     module_html, _module_name = _hero_module_html(copy, variant_seed)
     headline = _headline_html(getattr(copy, "headline", ""))
     if headline and "<span>" not in headline:
         headline = f"<span>{headline}</span>"
+    if layout == "stack":
+        headline = headline.replace("<br>", " ")
     subline = _escape(getattr(copy, "subline", ""))
     subline_html = (
         f'<p class="sub" data-max-height="{size * 0.07:.0f}" '
         f'data-min-height="{size * 0.013:.0f}">{subline}</p>'
-        if subline
-        else ""
+        if subline else ""
     )
     card_count = len(cards)
-    layout = _HERO_LAYOUTS[int(variant_seed or 0) % len(_HERO_LAYOUTS)]
-    title_at_top = layout == "title-top"
     case_class = "cases is-band is-single" if card_count == 1 else "cases is-band"
-    cases_html = (
-        f'<div class="{case_class}">{_cards_html(cards, size, icon_style=icon_style)}</div>' if cards else ""
-    )
+    cases_html = f'<div class="{case_class}">{cards_html}</div>' if cards else ""
     title_html = (
         '<div class="kicker">Premium Details</div>'
-        f'<h1 data-max-height="{size * 0.18:.0f}" data-min-height="{size * 0.026:.0f}">{headline}</h1>'
+        f'<h1 data-max-height="{size * (0.06 if layout == "stack" else 0.18):.0f}" '
+        f'data-min-height="{size * 0.026:.0f}">{headline}</h1>'
         f"{subline_html}"
     )
     highlights_html = (
         '<div class="ribbon"><b>Product Highlights</b></div>'
-        f"{module_html}<div class=\"benefits\">{benefits}</div>{cases_html}"
+        f'{module_html if layout != "stack" else ""}<div class="benefits">{benefits}</div>'
     )
-    hero_html = f'<div class="hero-pane{' has-cutout' if foreground else ''}"><img src="{photo_url}" alt=""></div>'
-    if layout == "title-top":
-        composition_html = (
-            f'<div class="title-top"><div class="title-group">{title_html}</div></div>{hero_html}'
-            f'<div class="bottom-highlights">{highlights_html}</div>'
-        )
-    elif layout == "copy-left":
-        composition_html = (
-            f'<div class="left-copy{' has-cases' if cards else ''}">'
-            f'<div class="title-group">{title_html}</div>{highlights_html}</div>'
-            f'<div class="right-hero">{hero_html}</div>'
-        )
-    else:
-        composition_html = (
-            f'{hero_html}<div class="left{' has-cases' if cards else ''}">'
-            f'{title_html}{highlights_html}</div>'
-        )
-    layout_css = ""
-    if layout == "title-top":
-        layout_css = f"""
-.title-top{{position:absolute;left:5%;right:5%;top:3%;height:17%;z-index:2}}
-.title-top .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
-.title-top h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
-.title-top h1 span{{color:{highlight_ink}}}
-.title-top .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
-.stage.layout-title-top .hero-pane{{left:4%;right:4%;top:21%;height:39%}}
-.bottom-highlights{{position:absolute;left:5%;right:5%;top:62%;bottom:3%;display:flex;flex-direction:column;z-index:2;min-height:0}}
-.bottom-highlights .ribbon{{flex:0 0 {size * .028}px;margin-top:{size * .006}px}}
-.bottom-highlights .benefits{{flex:0 0 auto}}
-.bottom-highlights .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * .010}px;grid-template-columns:repeat({max(1,card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:{size * .012}px}}
-.bottom-highlights .cases.is-single .case{{width:min(100%,{size * .34}px);justify-self:center}}
-"""
-    elif layout == "copy-left":
-        layout_css = f"""
-.left-copy{{position:absolute;left:4%;top:4%;bottom:4%;width:39%;display:flex;flex-direction:column;z-index:2;min-height:0}}
-.left-copy .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
-.left-copy h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
-.left-copy h1 span{{color:{highlight_ink}}}
-.left-copy .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
-.left-copy .ribbon{{flex:0 0 {size * .028}px;margin-top:{size * .010}px}}
-.left-copy .benefits{{display:flex;flex-direction:column;gap:{size * .008}px;margin-top:{size * .010}px}}
-.left-copy .benefit{{align-items:center}}
-.left-copy .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * .012}px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:{size * .008}px}}
-.left-copy .case{{min-height:0}}
-.right-hero{{position:absolute;left:45%;right:4%;top:4%;bottom:4%;z-index:1}}
-.right-hero .hero-pane{{position:absolute;inset:0;width:100%;height:100%;padding:1%;border-radius:{size * .018}px;overflow:hidden;background:{hero_bg};box-shadow:0 18px 42px rgba(60,48,32,.14)}}
-"""
+    header_html = f'<header class="title-copy">{title_html}{module_html if layout == "stack" else ""}</header>'
+    copy_html = (
+        f'{header_html}<div class="left-copy">{highlights_html}</div>'
+        if layout == "stack"
+        else f'<div class="left-copy">{header_html}{highlights_html}</div>'
+    )
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
-.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;
-  font-family:{head_font};color:{ink};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};--mark-text:{palette['mark_text']};--line:{palette['line']};background:{stage_bg}}}
-.glow{{position:absolute;inset:0;background:
-  radial-gradient(70% 50% at 84% 8%,var(--acc-light),transparent 62%);opacity:{'.07' if bright else '.18'}}}
-.grain{{position:absolute;inset:0;pointer-events:none;z-index:1;background:
-  repeating-linear-gradient(115deg,{grain} 0 2px,transparent 2px 30px)}}
-.hero-pane{{position:absolute;left:4%;right:4%;top:3%;height:{49 if cards else 55}%;
-  border-radius:{size * 0.018}px;padding:1%;overflow:hidden;
-  background:{hero_bg};box-shadow:0 18px 42px rgba(60,48,32,.14)}}
-.hero-pane::before{{content:"";position:absolute;inset:0;
-  background:radial-gradient(ellipse at 50% 38%,#ffffff 0%,#f7f5f0 65%,#eeece6 100%)}}
-.hero-pane img{{position:relative;display:block;width:100%;height:100%;object-fit:contain}}
-.hero-pane.has-cutout img{{filter:drop-shadow(0 {size * .018}px {size * .018}px rgba(28,30,34,.20))}}
-.left{{position:absolute;left:5%;right:5%;top:{53 if cards else 58}%;bottom:3%;display:flex;flex-direction:column;z-index:2}}
-.left.has-cases > :not(.mod){{flex-shrink:0}}
-.kicker{{font-family:{body_font};font-size:{size * 0.011}px;letter-spacing:{size * 0.0025}px;
-  color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * 0.004}px}}
-h1{{font-size:{size * 0.030}px;line-height:.98;letter-spacing:0;text-transform:uppercase;
-  font-style:italic;overflow-wrap:anywhere}}
-h1 span{{color:{highlight_ink}}}
-.sub{{margin-top:{size * 0.004}px;font-family:{body_font};font-size:{size * 0.0105}px;
-  line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
-.ribbon{{margin-top:{size * 0.008}px;width:100%;height:{size * 0.028}px;
+.stage{{position:relative;width:{size}px;height:{size}px;overflow:hidden;color:{ink};
+  font-family:{head_font};--acc:{accent};--acc2:{accent_dark};--acc-light:{accent_light};
+  --card-fill:{chip_bg};--card-border:{chip_border};--line:{palette['line']};--mark-text:{palette['mark_text']};
+  background:linear-gradient(155deg,{palette['page']}, {page} 74%,{palette.get('page_tone', '#f1ede5')} 100%)}}
+.stage:before{{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;
+  background:repeating-linear-gradient(115deg,rgba(115,105,88,.045) 0 {size * .001:.1f}px,
+    transparent {size * .001:.1f}px {size * .021:.1f}px)}}
+.hero-backdrop{{position:absolute;inset:0 0 28% 0;width:100%;height:72%;object-fit:cover;
+  filter:blur({size * .035}px);opacity:.10}}
+.copy-wash{{position:absolute;inset:0 0 28% 0;background:
+  linear-gradient(90deg,{page} 0%,{page} 30%,transparent 70%)}}
+.hero-pane{{position:absolute;left:39%;right:2%;top:2%;height:70%;overflow:hidden;z-index:2;
+  display:flex;align-items:center;justify-content:center}}
+.hero-pane img{{max-width:100%;max-height:100%;width:auto;height:auto;display:block;object-fit:contain;
+  mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent),
+    linear-gradient(180deg,transparent,#000 4%,#000 96%,transparent);mask-composite:intersect}}
+.left-copy{{position:absolute;left:4%;top:6%;width:39%;height:64%;z-index:3;display:flex;flex-direction:column}}
+.layout-studio .hero-backdrop,.layout-stack .hero-backdrop{{display:none}}
+.layout-studio .hero-pane{{left:43%;right:2%;top:2%;height:70%;align-items:flex-end}}
+.layout-stack .title-copy{{position:absolute;left:4%;right:4%;top:3%;height:11%;z-index:3}}
+.layout-stack .title-copy h1{{font-size:{size * .029}px;max-width:74%;line-height:1.02}}
+.layout-stack .title-copy h1 br{{display:none}}
+.layout-stack .title-copy .sub{{margin-top:{size * .005}px;max-width:74%}}
+.layout-stack .title-copy .mod{{position:absolute;right:0;top:0;max-width:24%;flex-wrap:wrap;justify-content:flex-end}}
+.layout-stack .hero-pane{{left:4%;right:4%;top:14%;height:47%}}
+.layout-stack .left-copy{{left:4%;top:62%;width:92%;height:10%}}
+.layout-stack .bottom-highlights{{top:74%}}
+.layout-stack .ribbon{{margin-top:0;width:100%;height:{size * .027}px}}
+.layout-stack .benefits{{flex-direction:row;gap:{size * .018}px;margin-top:{size * .014}px}}
+.layout-stack .benefit{{flex:1;align-items:flex-start}}
+.layout-stack .bic{{width:{size * .030}px;height:{size * .030}px;flex-basis:{size * .030}px;border-radius:{size * .007}px}}
+.layout-stack .benefit b{{font-size:{size * .012}px;line-height:1.2}}
+.layout-stack .kicker{{margin-bottom:{size * .004}px}}
+.kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;
+  color:var(--acc);font-weight:800;text-transform:uppercase;margin-bottom:{size * .008}px}}
+h1{{font-size:{size * .045}px;font-weight:700;line-height:.98;letter-spacing:-.025em;text-transform:uppercase;
+  font-style:italic;overflow-wrap:anywhere;text-shadow:0 2px 16px rgba(255,255,255,.82)}}
+h1 span{{color:var(--acc)}}
+.sub{{margin-top:{size * .013}px;font-family:{body_font};font-size:{size * .016}px;
+  line-height:1.3;color:{sub_ink};max-width:98%;overflow-wrap:anywhere}}
+.ribbon{{margin-top:{size * .021}px;width:86%;height:{size * .036}px;flex:0 0 auto;
   background:linear-gradient(90deg,var(--acc),var(--acc2));display:flex;align-items:center;
-  padding-left:{size * 0.014}px;border-radius:{size * 0.004}px}}
-.ribbon b{{font-family:{body_font};font-size:{size * 0.012}px;
-  letter-spacing:1.5px;text-transform:uppercase;color:var(--mark-text)}}
-/* 内容模块：按商品种子自动换（规格标签 / 场景标签），模板骨架不变。 */
-.mod{{position:absolute;right:0;top:0;display:flex;align-items:center;gap:{size * 0.006}px;
-  max-width:60%;overflow:hidden}}
-.mod-cap{{font-family:{body_font};font-size:{size * 0.009}px;font-weight:800;
-  letter-spacing:1px;text-transform:uppercase;color:var(--acc)}}
-.mod-chip{{font-family:{body_font};font-size:{size * 0.0085}px;font-weight:700;
-  letter-spacing:0;text-transform:uppercase;color:{ink};white-space:nowrap;overflow:hidden;
-  padding:{size * 0.004}px {size * 0.008}px;border-radius:99px;
+  padding-left:{size * .014}px;border-radius:{size * .001}px;transform:skewX(-7deg);
+  box-shadow:0 {size * .010}px {size * .014}px rgba(50,35,18,.27)}}
+.ribbon b{{font-family:{body_font};font-size:{size * .013}px;letter-spacing:1.5px;text-transform:uppercase;color:#fff;transform:skewX(7deg)}}
+.mod{{position:relative;display:flex;align-items:center;gap:{size * .006}px;max-width:100%;overflow:hidden;margin-top:{size * .009}px}}
+.mod-cap{{font-family:{body_font};font-size:{size * .009}px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--acc)}}
+.mod-chip{{font-family:{body_font};font-size:{size * .009}px;font-weight:700;text-transform:uppercase;color:{ink};
+  white-space:nowrap;overflow:hidden;padding:{size * .005}px {size * .009}px;border-radius:99px;
   border:1px solid {chip_border};background:{chip_bg}}}
-.benefits{{margin-top:{size * 0.009}px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:{size * 0.012}px;min-height:0}}
-.benefit{{display:flex;align-items:flex-start;gap:{size * 0.007}px;min-width:0}}
-.bic{{width:{size * 0.025}px;height:{size * 0.025}px;flex:0 0 {size * 0.025}px;
-  border-radius:50%;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(160deg,var(--acc),var(--acc2))}}
-.bic svg{{width:68%;height:68%}}
-.bic{{color:var(--mark-text)}}
+.benefits{{margin-top:{size * .022}px;display:flex;flex-direction:column;gap:{size * .018}px}}
+.benefit{{display:flex;align-items:center;gap:{size * .012}px;min-width:0}}
+.bic{{width:{size * .040}px;height:{size * .040}px;flex:0 0 {size * .040}px;border-radius:{size * .010}px;
+  display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,var(--acc-light),var(--acc) 40%,var(--acc2));
+  box-shadow:inset 0 1px 2px rgba(255,255,255,.55),0 {size * .006}px {size * .012}px rgba(40,30,20,.28)}}
+.bic svg{{width:60%;height:60%}}
 .bic.icon-solid svg,.bic.icon-filled svg{{fill:currentColor;stroke:currentColor}}
-.bic.icon-solid{{border-radius:4px}}
 .bic.icon-filled{{border-radius:50%}}
-.benefit b{{font-size:{size * 0.0105}px;line-height:1.15;text-transform:uppercase;
-  letter-spacing:0;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;
-  overflow:hidden;overflow-wrap:anywhere}}
-.left.has-cases > .cases{{flex:1 1 0;min-height:0;display:grid;margin-top:{size * 0.014}px;
-  grid-template-columns:repeat({max(1, card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);
-  gap:{size * 0.012}px}}
-.cases.is-single .case{{width:min(100%,{size * 0.34}px);justify-self:center}}
+.benefit b{{font-size:{size * .017}px;font-weight:700;line-height:1.18;text-transform:uppercase;overflow-wrap:anywhere}}
+.bottom-highlights{{position:absolute;left:4%;right:4%;top:73%;bottom:3%;z-index:2;display:flex;min-height:0}}
+.cases{{width:100%;height:100%;display:grid;grid-template-columns:repeat({max(1,card_count)},minmax(0,1fr));
+  grid-template-rows:minmax(0,1fr);gap:{size * .012}px}}
 .case{{position:relative;min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;
-  border:1.5px solid {case_border};border-radius:{size * 0.008}px;
-  overflow:hidden;background:{case_bg};box-shadow:{case_shadow}}}
-.case img{{width:100%;height:100%;object-fit:contain;display:block}}
-.case-badge{{position:absolute;left:{size * 0.006}px;top:{size * 0.006}px;
-  width:{size * 0.022}px;height:{size * 0.022}px;border-radius:50%;
-  background:var(--acc2);color:var(--mark-text);display:flex;align-items:center;justify-content:center}}
+  border:1.5px solid {case_border};border-radius:{size * .008}px;overflow:hidden;background:{case_fill};
+  box-shadow:0 14px 32px rgba(60,48,32,.16)}}
+.case img{{width:100%;height:100%;object-fit:cover;display:block}}
+.case-badge{{position:absolute;left:{size * .008}px;top:{size * .008}px;width:{size * .028}px;height:{size * .028}px;
+  border-radius:50%;background:var(--acc);color:var(--mark-text);display:flex;align-items:center;justify-content:center}}
 .case-badge.icon-solid{{border-radius:4px}}
 .case-badge.icon-filled{{border-radius:2px}}
 .case-badge svg{{width:65%;height:65%}}
-.case-cap{{padding:{size * 0.006}px {size * 0.007}px;
-  background:{cap_bg};color:{ink}}}
-.case-cap b,.case-cap span{{display:block;font-size:{size * 0.009}px;line-height:1.08;
-  text-transform:uppercase;letter-spacing:0;overflow-wrap:anywhere}}
-{layout_css}
-.stage.layout-title-top .hero-pane{{top:21%;height:39%}}
-.title-top .title-group{{position:absolute;left:0;right:0;top:3%;height:16%}}
-.title-top .kicker{{font-family:{body_font};font-size:{size * .011}px;letter-spacing:{size * .0025}px;color:{highlight_ink};font-weight:800;text-transform:uppercase;margin-bottom:{size * .004}px}}
-.title-top h1{{font-size:{size * .030}px;line-height:.98;text-transform:uppercase;font-style:italic;overflow-wrap:anywhere}}
-.title-top h1 span{{color:{highlight_ink}}}
-.title-top .sub{{margin-top:{size * .004}px;font-family:{body_font};font-size:{size * .0105}px;line-height:1.2;color:{sub_ink};max-width:96%;overflow-wrap:anywhere}}
-.bottom-highlights .mod{{position:relative;right:auto;top:auto;max-width:100%;margin-top:{size * .004}px}}
-.bottom-highlights .benefits{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:{size * .009}px}}
-.bottom-highlights .cases{{display:grid;grid-template-columns:repeat({max(1,card_count)},minmax(0,1fr));grid-template-rows:minmax(0,1fr);margin-top:{size * .010}px}}
-.bottom-highlights .cases.is-single .case{{width:min(100%,{size * .34}px);justify-self:center}}
-.stage.layout-copy-left .left-copy.has-cases > :not(.mod):not(.cases){{flex-shrink:0}}
-.stage.layout-copy-left .left-copy .cases{{flex:1 1 0;min-height:0}}
-.stage.layout-copy-left .right-hero .hero-pane{{left:0;right:0;top:0;width:100%;height:100%}}
-.stage.layout-copy-left .benefits{{display:flex;flex-direction:column;gap:{size * .008}px}}
-.stage.layout-copy-left .benefit{{align-items:center}}
-.stage.layout-copy-left .cases{{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:{size * .008}px}}
-.stage.layout-copy-left .mod{{position:relative;right:auto;top:auto;max-width:100%;margin-top:{size * .008}px}}
+.case-cap{{padding:{size * .004}px {size * .007}px;background:{case_caption_fill};color:{ink}}}
+.case-cap b,.case-cap span{{display:block;font-family:{body_font};font-size:{size * .012}px;line-height:1.08;
+  font-weight:700;text-transform:uppercase;overflow-wrap:anywhere}}
 </style></head><body><div class="stage layout-{layout}">
-<div class="glow"></div>
-<div class="grain"></div>
-{composition_html}
+<img class="hero-backdrop" src="{photo_url}" alt=""><div class="copy-wash"></div>
+{copy_html if layout == 'stack' else ''}
+<div class="hero-pane"><img src="{photo_url}" alt=""></div>
+{copy_html if layout != 'stack' else ''}
+<div class="bottom-highlights">{cases_html}</div>
 </div></body></html>"""
-
 
 def _scene_caption(copy: Any) -> str:
     """使用场景图底部短词：只从真实文案派生（场景词优先，退卖点短词），没有就不出字。"""

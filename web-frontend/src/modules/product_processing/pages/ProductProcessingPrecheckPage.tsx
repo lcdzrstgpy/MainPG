@@ -42,6 +42,8 @@ import { variantLabel } from '../utils/skuFilter';
 import {
   addAssets,
   assetThumbUrl,
+  collectQcAcceptedAssetIds,
+  toggleQcAcceptance,
   restoreRemovedAsset,
   type PrecheckImageTarget,
   type RemovedAssetUndo,
@@ -123,6 +125,7 @@ type ItemEdits = {
   description?: string;
   imageManifest?: PreviewImageManifest;
   addedAssets?: PreviewImageAsset[];
+  qcAcceptedAssetIds?: string[];
   core_fields?: PreviewCoreFields;
   shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
   /** SKU 规格图导出策略：source=规格原图 / main=全部用商品主图替代。 */
@@ -1055,6 +1058,12 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     return mergeAssets(item.assets, edit.addedAssets);
   };
 
+  const effectiveQcAcceptedAssetIds = (item: PreviewItem): string[] => collectQcAcceptedAssetIds(
+    effectiveAssets(item),
+    effectiveManifest(item),
+    editFor(item).qcAcceptedAssetIds,
+  );
+
   const effectiveCoreFields = (item: PreviewItem): PreviewCoreFields => ({
     ...item.core_fields,
     ...(editFor(item).core_fields ?? {}),
@@ -1166,6 +1175,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         description: edit.description ?? item.description,
         core_fields: effectiveCoreFields(item),
         image_manifest_v2: effectiveManifest(item),
+        qc_user_accepted_asset_ids: effectiveQcAcceptedAssetIds(item),
         shipping_package_records: effectiveShippingPackageOverrides(item),
         variant_image_mode: effectiveVariantImageMode(item),
         excluded_variant_keys: effectiveExcludedVariants(item),
@@ -1185,6 +1195,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         description: item.description,
         core_fields: { ...item.core_fields },
         image_manifest_v2: cloneManifest(item.image_manifest),
+        qc_user_accepted_asset_ids: collectQcAcceptedAssetIds(item.assets, item.image_manifest),
         shipping_package_records: effectiveShippingPackageOverrides(item),
         variant_image_mode: item.overrides.variant_image_mode ?? 'auto',
         excluded_variant_keys: item.overrides.excluded_variant_keys ?? [],
@@ -2736,6 +2747,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                 <PrecheckImageManager
                   assets={assets}
                   manifest={manifest}
+                  qcAcceptedAssetIds={effectiveQcAcceptedAssetIds(item)}
+                  onToggleQcAcceptance={(assetId) => setEdit(draftId, {
+                    qcAcceptedAssetIds: toggleQcAcceptance(assets, manifest, effectiveQcAcceptedAssetIds(item), assetId),
+                  })}
                   disabled={mutationsLocked || item.product_draft_id == null}
                   onAddFiles={(target, files) => {
                     if (item.product_draft_id != null) void uploadAssets(item.product_draft_id, target, files);
