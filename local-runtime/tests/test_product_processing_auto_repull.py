@@ -51,6 +51,7 @@ def _make_service(repository: FakeRepository) -> service_module.ProductProcessin
 def _task_with_failures() -> dict:
     return {
         "id": 1,
+        "status": "partial_failure",
         "settings": {},
         "items": [
             {"id": 11, "item_id": 11, "product_draft_id": 100, "status": "failed",

@@ -5,6 +5,7 @@ import {
   addAssets,
   assetFullUrl,
   assetThumbUrl,
+  capturePrecheckEditBaseline,
   collectQcAcceptedAssetIds,
   toggleQcAcceptance,
   moveAsset,
@@ -14,6 +15,25 @@ import {
   restoreRemovedAsset,
   selectMainAsset,
 } from "./precheckImageModel.ts";
+
+test("edit baselines keep their first revision and result version across refreshes", () => {
+  const original = { preview_revision: 4, result_version: "result-4" };
+  const baseline = capturePrecheckEditBaseline(original, undefined);
+  assert.deepEqual(baseline, { basePreviewRevision: 4, baseResultVersion: "result-4" });
+  assert.deepEqual(
+    capturePrecheckEditBaseline({ preview_revision: 5, result_version: "result-5" }, baseline),
+    baseline,
+  );
+  assert.deepEqual(original, { preview_revision: 4, result_version: "result-4" });
+});
+
+test("zero revisions and empty result versions are valid captured baselines", () => {
+  const baseline = capturePrecheckEditBaseline({ preview_revision: 0, result_version: "" }, {});
+  assert.deepEqual(
+    capturePrecheckEditBaseline({ preview_revision: 1, result_version: "next" }, baseline),
+    { basePreviewRevision: 0, baseResultVersion: "" },
+  );
+});
 
 const base = {
   main_asset_id: "a",

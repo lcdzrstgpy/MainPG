@@ -1263,6 +1263,72 @@ def test_doubao_identity_receipt_avoids_repeat_recognition_on_task_retry(monkeyp
     assert second["result"]["provider_status_classes"]["doubao_vision"] == "receipt_hit"
 
 
+@pytest.mark.parametrize("review_values", [[], ["  定制纹样  ", "", " "]])
+def test_text_receipt_retains_combined_metadata_and_review_on_reuse(monkeypatch, review_values) -> None:
+    service = _process_service(monkeypatch)
+    service.repository = _ReceiptRepository()
+    text_calls = 0
+    translations = {"蓝色": "Blue", "红色": "Red", "定制纹样": "定制纹样"}
+    generated = {
+        "title": "  Insulated Stainless Steel Travel Mug, 500 ml Portable Drink Cup  ",
+        "description": VALID_DESCRIPTION,
+        "variant_translations": translations,
+        "variant_translation_review_values": review_values,
+        "variant_translation_sources": {"ai": "1", "builtin": "1", "original": len(review_values) > 0, "other": 3},
+        "vision_subject": "wrong generated subject",
+        "vision_preliminary_title": "Travel Mug",
+        "product_dimensions": {},
+    }
+
+    def generate_text(*_args, **_kwargs):
+        nonlocal text_calls
+        text_calls += 1
+        service._attempt_state().doubao_text = 1
+        return generated
+
+    monkeypatch.setattr(service, "_generate_doubao_text", generate_text)
+    monkeypatch.setattr(service, "_generate_grid_images", lambda *_, **__: GridImageOutput(
+        carousel_urls=tuple(f"https://example.com/grid-{index}.jpg" for index in range(4)),
+        attempt_count=1, provider_status_class="success",
+    ))
+    draft = {**_draft(), "raw_payload": {
+        **_raw(), "source_variant_records": [
+            {"attributes": [{"name": "Color", "value": value}]}
+            for value in translations
+        ],
+    }}
+    item = {"id": 1, "item_id": 101}
+    first = service._process_one(item, draft, _settings(), False, task_id=12)
+    receipt = service.repository.receipts["doubao_text"]["output"]
+    second = service._process_one(item, draft, _settings(), False, task_id=12)
+
+    assert first["status"] == second["status"] == "completed"
+    assert text_calls == 1
+    expected_review = ["定制纹样"] if review_values else []
+    expected_sources = {"ai": 1, "builtin": 1, "original": int(bool(review_values))}
+    for result in (first["result"], second["result"]):
+        assert result["variant_value_translations"] == translations
+        assert result["variant_translation_review_values"] == expected_review
+        assert result["variant_translation_sources"] == expected_sources
+        assert ("variant_values:review-required:1" in result["ai_notes"]) == bool(review_values)
+        assert "variant_values:managed-service" in result["ai_notes"]
+        assert "variant_values:builtin:1" in result["ai_notes"]
+    assert receipt["variant_translation_review_values"] == expected_review
+    assert receipt["variant_translation_sources"] == expected_sources
+    assert receipt["vision_preliminary_title"] == generated["vision_preliminary_title"]
+    assert receipt["title"] == first["result"]["optimized_title"] == generated["title"].strip()
+    assert receipt["vision_subject"] == "travel mug"
+    assert service.repository.receipts["doubao_text"]["output"] == receipt
+    assert first["result"]["provider_attempts"]["doubao_text"] == 1
+    assert first["result"]["provider_status_classes"]["doubao_text"] == "success"
+    assert "text" not in first["result"]["billing_skipped_kinds"]
+    assert second["result"]["provider_attempts"]["doubao_text"] == 0
+    assert second["result"]["provider_status_classes"]["doubao_text"] == "receipt_hit"
+    assert second["result"]["text_generation"]["status"] == "receipt_hit"
+    assert "structured_text:receipt-hit" in second["result"]["ai_notes"]
+    assert second["result"]["billing_skipped_kinds"] == ["text", "vision"]
+
+
 def test_new_task_reuses_exact_vision_and_text_without_billing_text_again(
     monkeypatch,
 ) -> None:
@@ -1609,6 +1675,24 @@ def _marketing_process(monkeypatch):
     )
     monkeypatch.setattr(service, "_generate_grid_images", reject_network)
     return service, completion, marketing_paths
+
+
+@pytest.mark.parametrize("reason", ["用户已暂停任务", "用户已取消任务"])
+def test_process_marketing_propagates_task_control(monkeypatch, _marketing_process, reason) -> None:
+    service, completion, _paths = _marketing_process
+    stopped = service_module._TaskControlStopped(reason)
+
+    def stop_generation(*_args, **_kwargs):
+        raise stopped
+
+    monkeypatch.setattr(service, "_generate_marketing_images", stop_generation)
+    with pytest.raises(service_module._TaskControlStopped) as caught:
+        service._process_one(
+            {"id": 1}, _draft(),
+            {**_settings(), "marketing_images": True, "marketing_templates": completion["requested"]},
+            False, task_id=12,
+        )
+    assert caught.value is stopped
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])

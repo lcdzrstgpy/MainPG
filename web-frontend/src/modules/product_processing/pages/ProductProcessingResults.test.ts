@@ -99,6 +99,34 @@ test("素材库实际渲染独立精选合成图分组与卡片", () => {
   assert.match(html, /加入轮播/);
 });
 
+test('发布失败卡片显示共用图的全部商品并可一键剔除', () => {
+  const { PrecheckFinalizeProgress } = loadComponent('../components/PrecheckFinalizeProgress.tsx', {
+    '../data/precheckImageModel': { assetThumbUrl: (asset: any) => asset?.preview_url ?? '' },
+  });
+  let excluded = 0;
+  const tree = PrecheckFinalizeProgress({
+    run: { id: 'failed-run', status: 'publish_failed', total_count: 1, published_count: 0, failed_count: 1,
+      errors: [{ content_hash: 'same', code: 'preview_publish_failed', message: '上传失败', affected_assets: [
+        { asset_id: 'a', product_draft_id: 11 }, { asset_id: 'b', product_draft_id: 22 },
+      ] }] },
+    assets: [{ id: 'a', preview_url: '/a.jpg' }, { id: 'b', preview_url: '/b.jpg' }], retrying: false,
+    onExcludeFailed: () => { excluded += 1; },
+  });
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /商品 #11/);
+  assert.match(html, /商品 #22/);
+  assert.match(html, /src="\/a.jpg"/);
+  assert.match(html, /src="\/b.jpg"/);
+  button(tree, '一键剔除失败商品（2 个）').props.onClick();
+  assert.equal(excluded, 1);
+  const generic = renderToStaticMarkup(PrecheckFinalizeProgress({
+    run: { id: 'generic', status: 'publish_failed', total_count: 0, published_count: 0, failed_count: 1,
+      errors: [{ code: 'timeout', message: '导出超时' }] }, assets: [], retrying: false,
+  }));
+  assert.match(generic, /导出任务/);
+  assert.doesNotMatch(generic, /商品 #undefined/);
+});
+
 test("零成功终态有结果图可查看，partial 标记或原图本身不算产图", () => {
   for (const status of ["completed", "completed_with_review", "partial_failure", "failed"]) {
     for (const key of ["carousel_image_paths", "detail_image_paths", "provider_original_image_paths"]) {
@@ -109,9 +137,55 @@ test("零成功终态有结果图可查看，partial 标记或原图本身不算
       assert.deepEqual(opened, [7]);
     }
   }
-  for (const result of [{}, { partial_result: true }, { image_url: "/source.jpg" }, { carousel_image_paths: ["", "  "] }]) {
+  for (const result of [
+    {}, { partial_result: true }, { image_url: "/source.jpg" },
+    { carousel_image_paths: ["", "  "] }, { detail_image_paths: [null, false, 123, {}, ["/nested.jpg"]] },
+    { provider_original_image_paths: "/not-an-array.jpg" },
+    { media_integrity: { marketing: { requested: ["a"], completed: ["a"] } } },
+  ]) {
     assert.equal(button(taskPage(batch("completed", result)).tree, "查看已有结果").props.disabled, true);
   }
+});
+
+test("真实 light 结果形状以严格布尔标记开放零成功终态入口并展示营销摘要", () => {
+  const result = {
+    has_result_images: true,
+    media_integrity: { marketing: {
+      requested: ["infographic_hero", "headline_hero"], completed: ["infographic_hero"], warnings: ["材质近景已降级"],
+    } },
+  };
+  for (const status of ["completed", "completed_with_review", "partial_failure", "failed"]) {
+    const response = batch(status, result);
+    assert.equal(response.success_count, 0);
+    assert.ok(!Object.hasOwn(response.items[0].result, "carousel_image_paths"));
+    const { tree, opened } = taskPage(response);
+    const entry = button(tree, "查看已有结果");
+    assert.equal(entry.props.disabled, false, status);
+    entry.props.onClick();
+    assert.deepEqual(opened, [7]);
+    assert.ok(text(tree).includes("精选版式 1/2；缺少模板：headline_hero"));
+    assert.ok(text(tree).includes("材质近景已降级"));
+  }
+  for (const marker of [false, undefined, null, "true", 1, [], {}]) {
+    const { tree } = taskPage(batch("failed", { has_result_images: marker, partial_result: true }));
+    assert.equal(button(tree, "查看已有结果").props.disabled, true, String(marker));
+  }
+  const compatible = taskPage(batch("failed", { has_result_images: false, detail_image_paths: ["/full.jpg"] }));
+  assert.equal(button(compatible.tree, "查看已有结果").props.disabled, false);
+  const page = readFileSync(new URL("./ProductProcessingTaskPage.tsx", import.meta.url), "utf8");
+  assert.ok(!/\/outputs[`'\"]/.test(page), "任务页不得追加完整 outputs 请求");
+});
+
+test("light 标记不会开放处理中、暂停或零成功取消态入口", () => {
+  const result = { has_result_images: true };
+  for (const status of ["queued", "running"]) {
+    assert.equal(button(taskPage(batch(status, result)).tree, "查看已有结果").props.disabled, true);
+  }
+  assert.equal(button(taskPage(batch("paused", result)).tree, "预检并导出成功商品（0）").props.disabled, true);
+  assert.equal(button(taskPage(batch("cancelled", result)).tree, "预检并导出成功商品").props.disabled, true);
+  assert.equal(button(taskPage(batch("cancelled", result, 1)).tree, "预检并导出成功商品").props.disabled, false);
+  const runningRetry = { ...batch("completed", result), auto_repull: { status: "running", total: 1 } };
+  assert.equal(button(taskPage(runningRetry).tree, "查看已有结果").props.disabled, true);
 });
 
 test("处理中、暂停和取消态不会因 partial 图片越过成功项规则", () => {

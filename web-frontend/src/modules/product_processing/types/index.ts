@@ -430,9 +430,20 @@ export type PreviewFinalizeRun = {
   total_count: number;
   published_count: number;
   failed_count: number;
-  errors: Array<{
-    asset_id: string;
+  saved_items?: Array<{
     product_draft_id: number;
+    preview_revision: number;
+    result_version: string;
+    overrides: PreviewOverrides & {
+      qc_user_acceptances?: Array<{ media_asset_id: string; confirmed_at: string }>;
+    };
+    manifest: PreviewImageManifest;
+  }>;
+  errors: Array<{
+    content_hash?: string;
+    asset_id?: string;
+    product_draft_id?: number;
+    affected_assets?: Array<{ asset_id: string; product_draft_id: number }>;
     code: string;
     message: string;
   }>;

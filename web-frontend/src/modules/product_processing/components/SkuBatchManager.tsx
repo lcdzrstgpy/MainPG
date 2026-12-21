@@ -14,7 +14,7 @@ import {
 type Props = {
   /** 勾选的目标草稿（draft 状态） */
   drafts: DraftSummary[];
-  /** 每个草稿已存在的删除集合（未保存 edits + 已保存的历史删除） */
+  /** 每个草稿的完整目标删除集合（有编辑态时以编辑态为准） */
   baseDeletes: (draftId: number) => string[];
   /** 保存一个草稿的完整删除集合（后端为全量替换语义） */
   onSaveDeletes: (draftId: number, deletes: string[]) => Promise<void>;
@@ -25,44 +25,46 @@ type Props = {
 
 function draftVariants(draft: DraftSummary): DraftVariant[] {
   const raw = draft.raw_payload || {};
-  return Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
+  return Array.isArray(raw.source_variant_records_all)
+    ? raw.source_variant_records_all
+    : Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
 }
 
-function deleteToken(variant: DraftVariant): string {
-  const label = variantLabel(variant);
-  return label || variantKey(variant, label);
+function deleteToken(variant: DraftVariant, index = 0): string {
+  return variantKey(variant) || String(index);
 }
 
-function variantDeleted(variant: DraftVariant, deletes: Set<string>): boolean {
+function variantDeleted(variant: DraftVariant, deletes: Set<string>, index = 0): boolean {
   const label = variantLabel(variant);
-  return deletes.has(label) || deletes.has(variantKey(variant, label));
+  return deletes.has(label) || deletes.has(deleteToken(variant, index));
 }
 
 function orderVariantsForDelete(variants: DraftVariant[], deletes: Set<string>): DraftVariant[] {
-  return [...variants].sort((a, b) => Number(variantDeleted(a, deletes)) - Number(variantDeleted(b, deletes)));
+  return [...variants].sort((a, b) => Number(variantDeleted(a, deletes, variants.indexOf(a))) - Number(variantDeleted(b, deletes, variants.indexOf(b))));
 }
 
 /** 计算一个草稿应用动作后的新删除集合；返回 null 表示该商品跳过（无命中可保留）。 */
 function nextDeletes(
-  draftId: number,
   variants: DraftVariant[],
   hitLabels: Set<string>,
   base: Set<string>,
   mode: 'delete' | 'keep'
 ): string[] | null {
+  const active = variants.filter((variant) => !variantDeleted(variant, base, variants.indexOf(variant)));
+  if (active.length === 0) return null;
+  if (mode === 'keep' && !active.some((variant) => hitLabels.has(deleteToken(variant, variants.indexOf(variant))))) return null;
   const next = new Set(base);
-  if (mode === 'delete') {
-    for (const label of hitLabels) next.add(label);
-    // 至少保留 1 个 SKU：若命中会删光该商品，撤销最后一个命中
-    if (variants.length - hitLabels.size < 1 && hitLabels.size > 0) {
-      next.delete([...hitLabels].pop()!);
+  const added: string[] = [];
+  for (const variant of active) {
+    const token = deleteToken(variant, variants.indexOf(variant));
+    if (mode === 'delete' ? hitLabels.has(token) : !hitLabels.has(token)) {
+      next.add(token);
+      added.push(token);
     }
-  } else {
-    if (hitLabels.size === 0) return null;
-    for (const variant of variants) {
-      const label = variantLabel(variant);
-      if (!hitLabels.has(label)) next.add(label);
-    }
+  }
+  // 只撤回本次新增删除，不恢复历史删除；最终实际剩余数至少为 1。
+  while (variants.every((variant) => variantDeleted(variant, next, variants.indexOf(variant))) && added.length > 0) {
+    next.delete(added.pop()!);
   }
   return Array.from(next);
 }
@@ -75,17 +77,18 @@ function nextRangeDeletes(
 ): string[] | null {
   const ordered = orderVariantsForDelete(variants, base);
   const targets = ordered.filter((_variant, index) => index + 1 >= start && index + 1 <= end);
-  if (targets.length === 0) return null;
+  if (targets.length === 0 || variants.every((variant) => variantDeleted(variant, base, variants.indexOf(variant)))) return null;
 
   const next = new Set(base);
   const added: string[] = [];
   for (const variant of targets) {
-    const token = deleteToken(variant);
+    if (variantDeleted(variant, base, variants.indexOf(variant))) continue;
+    const token = deleteToken(variant, variants.indexOf(variant));
     if (!next.has(token)) added.push(token);
     next.add(token);
   }
 
-  while (variants.filter((variant) => !variantDeleted(variant, next)).length < 1 && added.length > 0) {
+  while (variants.filter((variant) => !variantDeleted(variant, next, variants.indexOf(variant))).length < 1 && added.length > 0) {
     next.delete(added.pop()!);
   }
   return Array.from(next);
@@ -104,7 +107,7 @@ export function SkuBatchManager({ drafts, baseDeletes, onSaveDeletes, onBatchSav
       drafts.map((draft) => {
         const variants = draftVariants(draft);
         const hitLabels = new Set(
-          variants.filter((v) => matchSku(v, filter)).map((v) => variantLabel(v))
+          variants.filter((v) => matchSku(v, filter)).map((v) => deleteToken(v, variants.indexOf(v)))
         );
         return { draft, variants, hitLabels };
       }),
@@ -137,7 +140,7 @@ export function SkuBatchManager({ drafts, baseDeletes, onSaveDeletes, onBatchSav
     let failed = '';
     try {
       for (const row of rows) {
-        const next = nextDeletes(row.draft.id, row.variants, row.hitLabels, new Set(baseDeletes(row.draft.id)), mode);
+        const next = nextDeletes(row.variants, row.hitLabels, new Set(baseDeletes(row.draft.id)), mode);
         if (next === null) { skipped += 1; continue; }
         try {
           await onSaveDeletes(row.draft.id, next);
@@ -263,10 +266,10 @@ export function SkuBatchManager({ drafts, baseDeletes, onSaveDeletes, onBatchSav
           <div className="sku-batch-preview">
             {rows.map((row) => {
               const base = new Set(baseDeletes(row.draft.id));
-              const afterDelete = nextDeletes(row.draft.id, row.variants, row.hitLabels, base, 'delete');
-              const afterKeep = nextDeletes(row.draft.id, row.variants, row.hitLabels, base, 'keep');
-              const remainingOnDelete = afterDelete ? row.variants.length - (afterDelete.length - base.size) : row.variants.length;
-              const remainingOnKeep = afterKeep ? row.hitLabels.size : 0;
+              const afterDelete = nextDeletes(row.variants, row.hitLabels, base, 'delete');
+              const afterKeep = nextDeletes(row.variants, row.hitLabels, base, 'keep');
+              const remainingOnDelete = row.variants.filter((variant) => !variantDeleted(variant, new Set(afterDelete ?? base), row.variants.indexOf(variant))).length;
+              const remainingOnKeep = afterKeep ? row.variants.filter((variant) => !variantDeleted(variant, new Set(afterKeep), row.variants.indexOf(variant))).length : 0;
               const title = row.draft.title || row.draft.product_name || row.draft.source_ref || '未命名商品';
               const titleStr = (row.variants.find((v) => v.attributes && Object.keys(v.attributes).length)?.display_name) || '';
               return (
@@ -284,7 +287,7 @@ export function SkuBatchManager({ drafts, baseDeletes, onSaveDeletes, onBatchSav
                   </header>
                   {row.hitLabels.size > 0 && (
                     <div className="sku-batch-chips">
-                      {[...row.hitLabels].map((label) => <span key={label} title={label}>{label}</span>)}
+                      {row.variants.filter((variant) => row.hitLabels.has(deleteToken(variant, row.variants.indexOf(variant)))).map((variant) => <span key={deleteToken(variant, row.variants.indexOf(variant))} title={variantLabel(variant)}>{variantLabel(variant) || deleteToken(variant, row.variants.indexOf(variant))}</span>)}
                     </div>
                   )}
                   {active && (

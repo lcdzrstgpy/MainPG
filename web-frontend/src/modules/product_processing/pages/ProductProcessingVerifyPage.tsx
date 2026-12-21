@@ -65,15 +65,62 @@ function formatBatchTime(value: string): string {
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 
+function managementVariants(draft: DraftSummary): DraftVariant[] {
+  const raw = draft.raw_payload || {};
+  return Array.isArray(raw.source_variant_records_all)
+    ? raw.source_variant_records_all
+    : Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
+}
+
+function initialDraftEdit(draft: DraftSummary): DraftEdit {
+  const raw = draft.raw_payload || {};
+  return {
+    title: draft.title || raw.source_title || '',
+    imageUrl: draft.image_url || raw.main_image_url || '',
+    skuEdits: { ...(raw.sku_name_edits || {}) },
+    skuDeletes: [...(raw.sku_name_deletes || [])],
+  };
+}
+
 function draftDirty(draft: DraftSummary, edits: Record<number, DraftEdit>): boolean {
   const edit = edits[draft.id];
   if (!edit) return false;
+  const saved = initialDraftEdit(draft);
+  const savedDeletes = new Set(saved.skuDeletes);
+  const deletes = new Set(edit.skuDeletes);
+  const keys = Object.keys(edit.skuEdits);
   return (
-    edit.title !== (draft.title || '') ||
-    edit.imageUrl !== (draft.image_url || '') ||
-    Object.keys(edit.skuEdits).length > 0 ||
-    edit.skuDeletes.length > 0
+    edit.title !== saved.title ||
+    edit.imageUrl !== saved.imageUrl ||
+    keys.length !== Object.keys(saved.skuEdits).length ||
+    keys.some((key) => edit.skuEdits[key] !== saved.skuEdits[key]) ||
+    deletes.size !== savedDeletes.size ||
+    [...deletes].some((key) => !savedDeletes.has(key))
   );
+}
+
+function mergeSavedDraft(draft: DraftSummary, saved: DraftSummary): DraftSummary {
+  return { ...draft, ...saved, raw_payload: { ...draft.raw_payload, ...saved.raw_payload } };
+}
+
+function effectiveVariants(draft: DraftSummary, deletes: string[]): DraftVariant[] {
+  const raw = draft.raw_payload || {};
+  const variants: DraftVariant[] = Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
+  const deleted = new Set(deletes);
+  const savedDeletes = new Set<string>(raw.sku_name_deletes || []);
+  const managementIndices = managementVariants(draft)
+    .map((variant, index) => ({ variant, index }))
+    .filter(({ variant, index }) => {
+      const label = Object.values(variant.attributes || {}).join('/');
+      return !savedDeletes.has(String(variant.sku_id || variant.source_sku_id || label || index)) && !savedDeletes.has(label);
+    })
+    .map(({ index }) => index);
+  return variants.filter((variant, index) => {
+    const label = Object.values(variant.attributes || {}).join('/');
+    const managementIndex = Array.isArray(raw.source_variant_records_all) ? managementIndices[index] ?? index : index;
+    const key = String(variant.sku_id || variant.source_sku_id || label || managementIndex);
+    return !deleted.has(key) && !deleted.has(label);
+  });
 }
 
 export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollection, isActive = true }: Props) {
@@ -169,7 +216,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     const keyword = searchTerm.trim().toLowerCase();
     return selectableDrafts.filter((d) => {
       const raw = d.raw_payload || {};
-      const variantCount = Array.isArray(raw.source_variant_records) ? raw.source_variant_records.length : 0;
+      const variantCount = effectiveVariants(d, edits[d.id]?.skuDeletes ?? raw.sku_name_deletes ?? []).length;
       // SKU 数量筛选：少于 N 个变种
       if (skuCountFilter > 1 && variantCount >= skuCountFilter) return false;
       if (!keyword) return true;
@@ -178,7 +225,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(keyword));
     });
-  }, [selectableDrafts, searchTerm, skuCountFilter]);
+  }, [selectableDrafts, searchTerm, skuCountFilter, edits]);
   const totalDrafts = filteredDrafts.length;
   const totalPages = Math.max(1, Math.ceil(totalDrafts / pageSize));
   const pageStart = (page - 1) * pageSize;
@@ -375,98 +422,50 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
   };
 
   const beginEdit = (draft: DraftSummary) => {
-    const raw = draft.raw_payload || {};
     setExpandedId((current) => (current === draft.id ? null : draft.id));
     setEdits((prev) => {
       if (prev[draft.id]) return prev;
-      return { ...prev, [draft.id]: { title: draft.title || raw.source_title || '', imageUrl: draft.image_url || raw.main_image_url || '', skuEdits: {}, skuDeletes: [] } };
+      return { ...prev, [draft.id]: initialDraftEdit(draft) };
     });
   };
 
   const saveOneDraft = async (draft: DraftSummary): Promise<DraftSummary | null> => {
     const edit = edits[draft.id];
     if (!edit || !draftDirty(draft, edits)) return null;
-    const raw = draft.raw_payload || {};
-    const variants: DraftVariant[] = raw.source_variant_records || [];
-    const skuEdits: Record<string, string> = {};
-    const skuDeletes: string[] = [];
-    if (variants.length) {
-      const editMap = edit.skuEdits;
-      const deleteSet = new Set(edit.skuDeletes);
-      for (const variant of variants) {
-        const attributes = variant.attributes || {};
-        const label = Object.values(attributes).join('/');
-        const skuId = String(variant.sku_id || variant.source_sku_id || label);
-        if (deleteSet.has(skuId) || deleteSet.has(label)) { skuDeletes.push(label); }
-        else if (editMap[skuId] !== undefined && editMap[skuId] !== (variant.display_name || label)) { skuEdits[label] = editMap[skuId]; }
-      }
-    }
-    const saved = await ppRequest<{ draft: DraftSummary }>(ctx, `${API_BASE}/drafts/${draft.id}`, { method: 'PATCH', body: { title: edit.title, image_url: edit.imageUrl, sku_name_edits: skuEdits, sku_name_deletes: skuDeletes } });
-    // 返回更新后的草稿（标题/主图以服务端为准）
-    return { ...draft, title: saved.draft.title ?? draft.title, image_url: saved.draft.image_url ?? edit.imageUrl };
+    const variants = managementVariants(draft);
+    const deleted = new Set(edit.skuDeletes);
+    if (variants.length > 0 && variants.every((variant, index) => {
+      const label = Object.values(variant.attributes || {}).join('/');
+      return deleted.has(String(variant.sku_id || variant.source_sku_id || label || index)) || deleted.has(label);
+    })) throw new Error('每个商品至少保留 1 个 SKU，不能全部删除');
+    const saved = await ppRequest<{ draft: DraftSummary }>(ctx, `${API_BASE}/drafts/${draft.id}`, { method: 'PATCH', body: { title: edit.title, image_url: edit.imageUrl, sku_name_edits: edit.skuEdits, sku_name_deletes: edit.skuDeletes } });
+    return mergeSavedDraft(draft, saved.draft);
   };
 
   // 保存成功后原位合并更新草稿，保持列表相对顺序不变
   const applySavedDraft = (updated: DraftSummary) => {
-    setDrafts((prev) => prev.map((d) => (d.id === updated.id ? { ...d, title: updated.title, image_url: updated.image_url } : d)));
+    setDrafts((prev) => prev.map((d) => (d.id === updated.id ? mergeSavedDraft(d, updated) : d)));
     setEdits((prev) => { const next = { ...prev }; delete next[updated.id]; return next; });
   };
 
-  // 批量管理 SKU 的基准删除集合：已保存（raw_payload.sku_name_deletes）+ 未保存编辑态（edits.skuDeletes）
+  // 编辑态存放完整目标集合，空集合代表恢复全部，不能再并入历史删除。
   const baseDeletes = (draftId: number): string[] => {
     const draft = drafts.find((d) => d.id === draftId);
-    const raw = draft?.raw_payload || {};
-    const saved = Array.isArray(raw.sku_name_deletes) ? raw.sku_name_deletes : [];
-    const edit = edits[draftId];
-    const unsaved = edit?.skuDeletes ?? [];
-    return Array.from(new Set([...saved, ...unsaved]));
+    return edits[draftId]?.skuDeletes ?? draft?.raw_payload?.sku_name_deletes ?? [];
   };
 
-  // 批量管理 SKU：保存一个草稿的完整删除集合（后端为全量替换语义）。
-  // 只发送 sku 相关字段，草稿的其他未保存编辑（标题等）保留在原编辑态；
-  // 保存成功后本地同步 raw_payload（移除已删除变种 + 记录已保存删除集合），
-  // 并从编辑态移除已落库的删除集合，避免之后「保存已选」以旧删除集合二次 PATCH。
+  // SKU 字段全量保存；服务端返回的 active/all 和标记为新基准，标题/主图编辑保留。
   const saveSkuDeletes = async (draftId: number, deletes: string[]) => {
-    const draft = drafts.find((d) => d.id === draftId);
+    const edit = edits[draftId];
     const body: Record<string, unknown> = { sku_name_deletes: deletes };
-    if (draft) {
-      const edit = edits[draftId];
-      if (edit && Object.keys(edit.skuEdits).length > 0) {
-        // 草稿有未保存的 SKU 改名：一并提交，防止后端把 sku_name_edits 簿记清空
-        const raw = draft.raw_payload || {};
-        const variants: DraftVariant[] = raw.source_variant_records || [];
-        const skuEdits: Record<string, string> = {};
-        for (const variant of variants) {
-          const attributes = variant.attributes || {};
-          const label = Object.values(attributes).join('/');
-          const skuId = String(variant.sku_id || variant.source_sku_id || label);
-          const value = edit.skuEdits[skuId] ?? edit.skuEdits[label];
-          if (value !== undefined && value !== (variant.display_name || label)) skuEdits[label] = value;
-        }
-        if (Object.keys(skuEdits).length > 0) body.sku_name_edits = skuEdits;
-      }
-    }
-    await ppRequest(ctx, `${API_BASE}/drafts/${draftId}`, { method: 'PATCH', body });
-    // 本地同步：移除已删除变种 + 记录已保存删除集合，保证刷新前的抽屉/编辑态一致
-    const del = new Set(deletes);
-    setDrafts((prev) => prev.map((d) => {
-      if (d.id !== draftId) return d;
-      const raw = d.raw_payload || {};
-      const variants = Array.isArray(raw.source_variant_records)
-        ? raw.source_variant_records.filter((v: DraftVariant) => {
-            const attrs = v.attributes || {};
-            const label = Object.values(attrs).join('/');
-            const vid = String(v.sku_id || v.source_sku_id || label);
-            return !del.has(label) && !del.has(vid);
-          })
-        : raw.source_variant_records;
-      return { ...d, raw_payload: { ...raw, source_variant_records: variants, sku_name_deletes: [...del] } };
-    }));
-    // 删除集合已落库并同步进 raw_payload，无需继续保留在未保存编辑态
+    if (edit) body.sku_name_edits = edit.skuEdits;
+    const saved = await ppRequest<{ draft: DraftSummary }>(ctx, `${API_BASE}/drafts/${draftId}`, { method: 'PATCH', body });
+    setDrafts((prev) => prev.map((draft) => draft.id === draftId ? mergeSavedDraft(draft, saved.draft) : draft));
     setEdits((prev) => {
       const cur = prev[draftId];
-      if (!cur || cur.skuDeletes.length === 0) return prev;
-      return { ...prev, [draftId]: { ...cur, skuDeletes: [] } };
+      if (!cur) return prev;
+      const baseline = initialDraftEdit(saved.draft);
+      return { ...prev, [draftId]: { ...cur, skuEdits: baseline.skuEdits, skuDeletes: baseline.skuDeletes } };
     });
   };
 
@@ -486,7 +485,8 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
       } else {
         notify('该行没有需要保存的修改');
       }
-    } catch (err) { fail(err); } finally { setLoading(false); }
+      return true;
+    } catch (err) { fail(err); return false; } finally { setLoading(false); }
   };
 
   // 批量删除勾选草稿；单条删除时传入目标 id（targetIds），删除后同步从勾选集中移除
@@ -554,6 +554,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     if (!selectedIds.size) { setError('请先勾选需要处理的草稿'); return; }
     if (!confirmHiddenSelection(preflightOnly ? '预检' : '开始处理')) return;
     const ids = Array.from(selectedIds);
+    let processingDrafts = drafts;
     const dirtyTargets = drafts.filter((draft) => selectedIds.has(draft.id) && draftDirty(draft, edits));
     if (dirtyTargets.length) {
       setLoading(true);
@@ -566,6 +567,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
           if (saved) updated.push(saved);
         }
         if (updated.length) {
+          processingDrafts = drafts.map((draft) => updated.find((item) => item.id === draft.id) || draft);
           setDrafts((prev) => prev.map((draft) => updated.find((item) => item.id === draft.id) || draft));
           setEdits((prev) => {
             const next = { ...prev };
@@ -586,17 +588,8 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     };
     // 本批次 SKU 总数：扣除已删除（已保存 + 未保存）的变种，单规格商品按 1 个 SKU 计。
     const skuCount = ids.reduce((sum, id) => {
-      const draft = drafts.find((item) => item.id === id);
-      const raw = draft?.raw_payload || {};
-      const list: DraftVariant[] = Array.isArray(raw.source_variant_records)
-        ? raw.source_variant_records
-        : [];
-      const deleted = new Set(baseDeletes(id));
-      const remaining = list.filter((variant) => {
-        const label = Object.values(variant.attributes || {}).join('/');
-        const vid = String(variant.sku_id || variant.source_sku_id || label);
-        return !deleted.has(label) && !deleted.has(vid);
-      });
+      const draft = processingDrafts.find((item) => item.id === id);
+      const remaining = draft ? effectiveVariants(draft, draft.raw_payload?.sku_name_deletes ?? []) : [];
       return sum + Math.max(1, remaining.length);
     }, 0);
     // 精品标记已从草稿池移除，不再向后端提交 premium_draft_ids。
@@ -846,7 +839,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
           )}
           {pageDrafts.map((draft) => {
             const raw = draft.raw_payload || {};
-            const variants: DraftVariant[] = raw.source_variant_records || [];
+            const variants = effectiveVariants(draft, edits[draft.id]?.skuDeletes ?? raw.sku_name_deletes ?? []);
             const edit = edits[draft.id];
             const isExpanded = expandedId === draft.id;
             const imgUrl = draft.image_url || raw.main_image_url || '';
@@ -921,7 +914,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
                         ) : (<span>单规格</span>)}
                       </span>
                       <div className="pool-inline-acts">
-                        {variants.length > 1 && (
+                        {managementVariants(draft).length > 0 && (
                           <button className="btn-mini" onClick={() => { if (!edits[draft.id]) beginEdit(draft); setSkuDrawerDraftId(draft.id); }}><i className="iconfont icon-eye" aria-hidden="true" />管理 SKU</button>
                         )}
                       </div>
@@ -1014,18 +1007,18 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
         const target = drafts.find((d) => d.id === skuDrawerDraftId);
         if (!target) return null;
         const raw = target.raw_payload || {};
-        const variants: DraftVariant[] = raw.source_variant_records || [];
-        const edit = edits[target.id] ?? { title: target.title || '', imageUrl: target.image_url || '', skuEdits: {}, skuDeletes: [] };
+        const variants = managementVariants(target);
+        const edit = edits[target.id] ?? initialDraftEdit(target);
         const isDeleted = (variant: DraftVariant, skuId: string, label: string) =>
           edit.skuDeletes.includes(skuId) || edit.skuDeletes.includes(label);
         // 未删除保持原序在前，已删除自动置队尾，便于连续批量删除
         const orderedVariants = [...variants].sort((a, b) => {
           const attrsA = a.attributes || {};
           const labelA = Object.values(attrsA).join('/');
-          const skuIdA = String(a.sku_id || a.source_sku_id || labelA);
+          const skuIdA = String(a.sku_id || a.source_sku_id || labelA || variants.indexOf(a));
           const attrsB = b.attributes || {};
           const labelB = Object.values(attrsB).join('/');
-          const skuIdB = String(b.sku_id || b.source_sku_id || labelB);
+          const skuIdB = String(b.sku_id || b.source_sku_id || labelB || variants.indexOf(b));
           return (isDeleted(a, skuIdA, labelA) ? 1 : 0) - (isDeleted(b, skuIdB, labelB) ? 1 : 0);
         });
         const deletedCount = variants.filter((v, idx) => {
@@ -1042,21 +1035,24 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
             setSkuRangeTip(`请输入有效范围（1-${totalOrdered}）`);
             return;
           }
+          const nextDeletes = new Set(edit.skuDeletes);
+          orderedVariants.slice(start - 1, end).forEach((variant) => {
+            const label = Object.values(variant.attributes || {}).join('/');
+            nextDeletes.add(String(variant.sku_id || variant.source_sku_id || label || variants.indexOf(variant)));
+          });
+          if (variants.every((variant) => {
+            const label = Object.values(variant.attributes || {}).join('/');
+            return nextDeletes.has(String(variant.sku_id || variant.source_sku_id || label || variants.indexOf(variant))) || nextDeletes.has(label);
+          })) {
+            setSkuRangeTip('每个商品至少保留 1 个 SKU，不能全部删除');
+            return;
+          }
           setSkuRangeStart('');
           setSkuRangeEnd('');
           setSkuRangeTip('');
           setEdits((prev) => {
-            const cur = prev[target.id] ?? { title: target.title || '', imageUrl: target.image_url || '', skuEdits: {}, skuDeletes: [] };
-            const s = new Set(cur.skuDeletes);
-            orderedVariants.forEach((variant, idx) => {
-              if (idx + 1 >= start && idx + 1 <= end) {
-                const attrs = variant.attributes || {};
-                const label = Object.values(attrs).join('/');
-                const key = String(variant.sku_id || variant.source_sku_id || label || idx);
-                s.add(key);
-              }
-            });
-            return { ...prev, [target.id]: { ...cur, skuDeletes: Array.from(s) } };
+            const cur = prev[target.id] ?? initialDraftEdit(target);
+            return { ...prev, [target.id]: { ...cur, skuDeletes: Array.from(nextDeletes) } };
           });
         };
         const closeDrawer = () => {
@@ -1103,20 +1099,24 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
                     : '';
                   const presentation = variantPresentation(variant, legacyTemuCurrency, target.image_url || raw.image_url || raw.main_image_url || raw.source_image_urls?.[0]);
                   const label = presentation.label;
-                  const skuId = String(variant.sku_id || variant.source_sku_id || label || idx);
+                  const skuId = String(variant.sku_id || variant.source_sku_id || label || variants.indexOf(variant));
                   const deleted = isDeleted(variant, skuId, label);
                   const value = edit.skuEdits[skuId] ?? edit.skuEdits[label] ?? variant.display_name ?? label;
                   const toggleDelete = () => setEdits((p) => {
-                    const cur = p[target.id] ?? { title: target.title || '', imageUrl: target.image_url || '', skuEdits: {}, skuDeletes: [] };
+                    const cur = p[target.id] ?? initialDraftEdit(target);
                     const s = new Set(cur.skuDeletes);
-                    if (s.has(skuId)) s.delete(skuId);
-                    else if (s.has(label)) s.delete(label);
-                    else s.add(String(variant.sku_id || variant.source_sku_id || label || idx));
+                    if (s.has(skuId) || s.has(label)) {
+                      s.delete(skuId);
+                      s.delete(label);
+                    } else {
+                      if (variants.length - deletedCount <= 1) return p;
+                      s.add(skuId);
+                    }
                     return { ...p, [target.id]: { ...cur, skuDeletes: Array.from(s) } };
                   });
                   const changeValue = (next: string) => setEdits((p) => {
-                    const cur = p[target.id] ?? { title: target.title || '', imageUrl: target.image_url || '', skuEdits: {}, skuDeletes: [] };
-                    const key = variant.sku_id || variant.source_sku_id || label || idx;
+                    const cur = p[target.id] ?? initialDraftEdit(target);
+                    const key = skuId;
                     return { ...p, [target.id]: { ...cur, skuEdits: { ...cur.skuEdits, [key]: next } } };
                   });
                   return (
@@ -1127,7 +1127,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
                           <small>{variant.source_sku_id ?? '无货号'}</small>
                           {deleted && <em>已删除 · 已移至队尾</em>}
                         </div>
-                        <button onClick={toggleDelete}>{deleted ? '恢复' : '删除'}</button>
+                        <button onClick={toggleDelete} disabled={!deleted && variants.length - deletedCount <= 1} title={!deleted && variants.length - deletedCount <= 1 ? '每个商品至少保留 1 个 SKU' : undefined}>{deleted ? '恢复' : '删除'}</button>
                       </header>
                       {!deleted ? (
                         <div className="verify-variant-layout">
@@ -1166,7 +1166,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
 
               <footer className="verify-drawer-foot">
                 <span>已删除 {deletedCount} / {variants.length} 个 SKU</span>
-                <button className="primary" onClick={() => { void saveRow(target); closeDrawer(); }} disabled={loading}>保存</button>
+                <button className="primary" onClick={async () => { if (await saveRow(target)) closeDrawer(); }} disabled={loading || (variants.length > 0 && deletedCount >= variants.length)} title={variants.length > 0 && deletedCount >= variants.length ? '每个商品至少保留 1 个 SKU，请先恢复一个' : undefined}>保存</button>
               </footer>
             </aside>
           </div>, document.body);

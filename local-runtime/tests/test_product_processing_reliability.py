@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -316,12 +318,164 @@ def test_retry_resets_only_selected_failed_items_and_preserves_success(tmp_path:
             task["id"], item["id"], status=status, result={"marker": status}, workspace_id="local"
         )
 
-    service.repository.reset_failed_items(task["id"], "local", draft_ids=[drafts[1]["id"]])
+    service.repository.set_task_status(task["id"], "partial_failure")
+    assert service.repository.reset_failed_items(task["id"], "local", draft_ids=[drafts[1]["id"]]) is True
     refreshed = service.repository.get_task(task["id"], "local")
 
     assert [item["status"] for item in refreshed["items"]] == ["completed", "pending", "attention_required"]
     assert refreshed["success_count"] == 1
     assert refreshed["failed_count"] == 1
+
+
+def _failed_retry_task(service: ProductProcessingService, *, workspace_id: str = "local") -> tuple[dict, list[dict]]:
+    drafts = [
+        service.create_draft(
+            {"source_type": "manual", "title": f"retry-{index}"}, workspace_id=workspace_id
+        )[0]
+        for index in range(2)
+    ]
+    task = service.repository.create_task(
+        title="retry claim",
+        preflight_only=False,
+        settings={},
+        drafts=drafts,
+        idempotency_key=None,
+        workspace_id=workspace_id,
+        claim_drafts=True,
+    )
+    assert service.repository.claim_task_execution(task["id"], workspace_id) is True
+    failed = service.repository.fail_task_execution(task["id"], "retry failure", workspace_id)
+    assert failed["status"] == "failed"
+    return failed, drafts
+
+
+@pytest.mark.parametrize("terminal_status", ["completed", "failed", "partial_failure", "cancelled"])
+def test_retry_claim_blocks_new_task_submission(tmp_path: Path, terminal_status: str) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service, workspace_id="workspace")
+    service.repository.set_task_status(task["id"], terminal_status, "workspace")
+
+    assert service.repository.reset_failed_items(task["id"], "workspace") is True
+    with pytest.raises(ValueError, match="正在处理"):
+        service.repository.create_task(
+            title="duplicate",
+            preflight_only=False,
+            settings={},
+            drafts=drafts,
+            idempotency_key=None,
+            workspace_id="workspace",
+            claim_drafts=True,
+        )
+
+    refreshed = service.repository.get_task(task["id"], "workspace")
+    assert refreshed["status"] == "queued"
+    assert refreshed["failed_count"] == 0
+    assert all(item["status"] == "pending" and item["result"] == {} for item in refreshed["items"])
+    assert all(
+        draft["status"] == "processing"
+        for draft in service.repository.get_drafts([draft["id"] for draft in drafts], workspace_id="workspace")
+    )
+    with service.repository.database.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(ProcessingTaskRow)) == 1
+
+
+def test_retry_rolls_back_all_claims_when_new_task_owns_one_draft(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service)
+    new_task = service.repository.create_task(
+        title="new owner",
+        preflight_only=False,
+        settings={},
+        drafts=[drafts[1]],
+        idempotency_key=None,
+        claim_drafts=True,
+    )
+    before_drafts = service.repository.get_drafts([draft["id"] for draft in drafts])
+
+    with pytest.raises(ValueError, match="正在处理"):
+        service.repository.reset_failed_items(task["id"])
+
+    assert service.repository.get_task(task["id"]) == task
+    assert service.repository.get_task(new_task["id"]) == new_task
+    assert service.repository.get_drafts([draft["id"] for draft in drafts]) == before_drafts
+    assert service.repository.get_draft(drafts[0]["id"])["status"] == "draft"
+
+
+@pytest.mark.parametrize("unavailable", ["deleted", "missing", "other_workspace"])
+def test_retry_rejects_unavailable_draft_without_partial_changes(tmp_path: Path, unavailable: str) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service)
+    with service.repository.database.sessions.begin() as session:
+        draft = session.get(ProductDraftRow, drafts[1]["id"])
+        if unavailable == "missing":
+            session.delete(draft)
+        elif unavailable == "deleted":
+            draft.status = "deleted"
+        else:
+            draft.workspace_id = "other"
+    before = service.repository.get_task(task["id"])
+    before_drafts = service.repository.get_drafts([draft["id"] for draft in drafts])
+
+    with pytest.raises(ValueError, match="草稿"):
+        service.repository.reset_failed_items(task["id"])
+
+    assert service.repository.get_task(task["id"]) == before
+    assert service.repository.get_drafts([draft["id"] for draft in drafts]) == before_drafts
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "paused"])
+def test_retry_rejects_nonterminal_task(tmp_path: Path, status: str) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service)
+    before = service.repository.set_task_status(task["id"], status)
+
+    assert service.repository.reset_failed_items(task["id"]) is False
+    assert service.repository.get_task(task["id"]) == before
+    assert all(service.repository.get_draft(draft["id"])["status"] == "draft" for draft in drafts)
+
+
+def test_retry_without_target_keeps_terminal_task_and_drafts_unchanged(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service)
+
+    assert service.repository.reset_failed_items(task["id"], draft_ids=[999999]) is False
+    assert service.repository.reset_failed_items(task["id"], "other") is False
+    assert service.repository.reset_failed_items(999999) is False
+    assert service.repository.get_task(task["id"]) == task
+    assert all(service.repository.get_draft(draft["id"])["status"] == "draft" for draft in drafts)
+
+
+def test_retry_cannot_reset_other_failed_items_while_first_retry_queued(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    task, drafts = _failed_retry_task(service)
+    assert service.repository.reset_failed_items(task["id"], draft_ids=[drafts[0]["id"]]) is True
+    first = service.repository.get_task(task["id"])
+
+    assert service.repository.reset_failed_items(task["id"], draft_ids=[drafts[1]["id"]]) is False
+    assert service.repository.get_task(task["id"]) == first
+    assert service.repository.get_draft(drafts[1]["id"])["status"] == "draft"
+
+
+def test_concurrent_retries_only_claim_task_once(tmp_path: Path) -> None:
+    database = create_database(f"sqlite:///{(tmp_path / 'retry.sqlite3').as_posix()}")
+    service = ProductProcessingService(ProductProcessingRepository(database), ProductProcessingAssets(tmp_path / "assets"))
+    task, drafts = _failed_retry_task(service)
+    barrier = Barrier(2)
+
+    def retry(draft_id: int) -> bool:
+        barrier.wait(timeout=10)
+        return service.repository.reset_failed_items(task["id"], draft_ids=[draft_id])
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(retry, [draft["id"] for draft in drafts]))
+        assert sorted(results) == [False, True]
+        refreshed = service.repository.get_task(task["id"])
+        assert refreshed["status"] == "queued"
+        assert sorted(item["status"] for item in refreshed["items"]) == ["failed", "pending"]
+        assert sorted(service.repository.get_draft(draft["id"])["status"] for draft in drafts) == ["draft", "processing"]
+    finally:
+        database.dispose()
 
 
 def test_executor_failure_restores_unfinished_draft_for_retry(tmp_path: Path) -> None:
@@ -802,7 +956,11 @@ def test_light_task_outputs_skip_large_result_payload(tmp_path: Path) -> None:
                 "result": {
                     "optimized_title": "ok", "description": "x" * 20000,
                     "media_integrity": {
-                        "marketing": {"warnings": ["材质微距已降级为真实材质近景"]},
+                        "marketing": {
+                            "requested": ["infographic_hero", "headline_hero"],
+                            "completed": ["infographic_hero"],
+                            "warnings": ["材质微距已降级为真实材质近景"],
+                        },
                         "unrelated_large_payload": "z" * 20000,
                     },
                 },
@@ -830,11 +988,17 @@ def test_light_task_outputs_skip_large_result_payload(tmp_path: Path) -> None:
     light = service.task_outputs(task["id"], light=True, workspace_id="local")
 
     assert light["items"][0]["result"] == {
-        "media_integrity": {"marketing": {"warnings": ["材质微距已降级为真实材质近景"]}},
+        "has_result_images": False,
+        "media_integrity": {"marketing": {
+            "requested": ["infographic_hero", "headline_hero"],
+            "completed": ["infographic_hero"],
+            "warnings": ["材质微距已降级为真实材质近景"],
+        }},
     }
     assert full["items"][1]["result"]["description"] == "y" * 20000
     assert "description" not in light["items"][1]["result"]
     assert light["items"][1]["result"] == {
+        "has_result_images": False,
         "failure_class": "technical_retryable",
         "retryable": True,
         "operator_hint": "请更换链接",
@@ -848,6 +1012,74 @@ def test_light_task_outputs_skip_large_result_payload(tmp_path: Path) -> None:
         == full["manifest"]["item_counts"]["technical_retryable"]
         == 1
     )
+
+
+@pytest.mark.parametrize("image_key", [
+    "carousel_image_paths", "detail_image_paths", "provider_original_image_paths",
+])
+def test_light_task_outputs_detect_only_nonblank_image_array_strings(image_key: str) -> None:
+    repository = ProductProcessingRepository(create_database("sqlite:///:memory:"))
+    cases = [
+        ({}, False),
+        ({"partial_result": True, "has_result_images": True, "image_url": "/source.jpg"}, False),
+        ({image_key: []}, False),
+        ({image_key: [""]}, False),
+        ({image_key: [" \t\n\r\v\f\u00a0\u3000\ufeff"]}, False),
+        ({image_key: [None, False, True, 0, 123, {}, {"path": "/not-a-string.jpg"}, ["/nested.jpg"]]}, False),
+        ({image_key: None}, False),
+        ({image_key: "/not-an-array.jpg"}, False),
+        ({image_key: {"path": "/not-an-array.jpg"}}, False),
+        ({image_key: ["/offline.jpg"]}, True),
+        ({image_key: [None, "", "  ", "/offline.jpg"]}, True),
+        ({image_key: ["/offline.jpg"] * 1000, "description": "x" * 20000}, True),
+    ]
+    try:
+        with repository.database.sessions.begin() as session:
+            task = ProcessingTaskRow(title="light image checks", status="failed", total_count=len(cases))
+            task.items = [
+                ProcessingTaskItemRow(title=str(index), status="attention_required", result_json=dumps(result))
+                for index, (result, _) in enumerate(cases)
+            ]
+            session.add(task)
+
+        items = repository.get_task_items_light(task.id)
+
+        assert len(items) == len(cases)
+        for item, (_, expected) in zip(items, cases, strict=True):
+            assert item["result"] == {"has_result_images": expected}, item["title"]
+            assert item["result"]["has_result_images"] is expected
+            assert len(dumps(item["result"])) < 40
+    finally:
+        repository.database.dispose()
+
+
+def test_light_task_outputs_zero_success_keeps_image_marker_and_marketing_summary(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    service = _service(tmp_path)
+    marketing = {"requested": ["a", "b"], "completed": ["a"], "warnings": []}
+    with service.repository.database.sessions.begin() as session:
+        task = ProcessingTaskRow(title="zero success", status="failed", total_count=1, success_count=0)
+        task.items.append(ProcessingTaskItemRow(
+            title="partial", status="attention_required", result_json=dumps({
+                "carousel_image_paths": ["/partial.jpg"],
+                "partial_result": True,
+                "description": "x" * 20000,
+                "media_integrity": {"marketing": marketing},
+            }),
+        ))
+        session.add(task)
+
+    def unexpected_full_task(*_args, **_kwargs):
+        raise AssertionError("light query must not load the full task")
+
+    monkeypatch.setattr(service.repository, "get_task", unexpected_full_task)
+    light = service.task_outputs(task.id, light=True)
+
+    assert light["success_count"] == 0
+    assert light["items"][0]["result"] == {
+        "has_result_images": True, "media_integrity": {"marketing": marketing},
+    }
 
 
 def test_retry_clears_terminal_result_but_keeps_stage_receipt(tmp_path: Path) -> None:
@@ -878,6 +1110,7 @@ def test_retry_clears_terminal_result_but_keeps_stage_receipt(tmp_path: Path) ->
         workspace_id="local",
     )
 
+    service.repository.set_task_status(task["id"], "failed")
     assert service.repository.reset_failed_items(task["id"], "local") is True
 
     refreshed = service.repository.get_task(task["id"], "local")

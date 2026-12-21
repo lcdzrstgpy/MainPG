@@ -1737,6 +1737,26 @@ class ProductProcessingRepository:
         读出来再序列化回前端，是处理中页面卡顿的主要来源。
         """
         result_json = ProcessingTaskItemRow.result_json
+        json_document = func.coalesce(func.nullif(result_json, ""), "{}")
+        whitespace = (
+            " \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+            "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+        )
+        image_checks = []
+        for key in ("carousel_image_paths", "detail_image_paths", "provider_original_image_paths"):
+            path = f"$.{key}"
+            images = func.json_each(json_document, path).table_valued("value", "type")
+            image_checks.append(
+                select(1)
+                .select_from(images)
+                .where(
+                    func.json_type(json_document, path) == "array",
+                    images.c.type == "text",
+                    func.length(func.trim(images.c.value, whitespace)) > 0,
+                )
+                .correlate(ProcessingTaskItemRow)
+                .exists()
+            )
         with self.database.sessions() as session:
             rows = session.execute(
                 select(
@@ -1755,6 +1775,9 @@ class ProductProcessingRepository:
                     _json_scalar(result_json, "$.retryable").label("retryable"),
                     _json_scalar(result_json, "$.operator_hint").label("operator_hint"),
                     _json_scalar(result_json, "$.debug_hint").label("debug_hint"),
+                    or_(*image_checks).label("has_result_images"),
+                    _json_scalar(result_json, "$.media_integrity.marketing.requested").label("marketing_requested"),
+                    _json_scalar(result_json, "$.media_integrity.marketing.completed").label("marketing_completed"),
                     _json_scalar(result_json, "$.media_integrity.marketing.warnings").label("marketing_warnings"),
                 )
                 .where(ProcessingTaskItemRow.task_id == int(task_id))
@@ -1782,10 +1805,23 @@ class ProductProcessingRepository:
                         ),
                         ("operator_hint", row.operator_hint),
                         ("debug_hint", row.debug_hint),
+                        ("has_result_images", bool(row.has_result_images)),
                         (
                             "media_integrity",
-                            {"marketing": {"warnings": loads(row.marketing_warnings, [])}}
-                            if row.marketing_warnings else None,
+                            {
+                                "marketing": {
+                                    key: loads(value, [])
+                                    for key, value in (
+                                        ("requested", row.marketing_requested),
+                                        ("completed", row.marketing_completed),
+                                        ("warnings", row.marketing_warnings),
+                                    )
+                                    if value is not None
+                                }
+                            }
+                            if any(value is not None for value in (
+                                row.marketing_requested, row.marketing_completed, row.marketing_warnings
+                            )) else None,
                         ),
                     )
                     if value not in (None, "")
@@ -2454,9 +2490,21 @@ class ProductProcessingRepository:
         workspace_id: str = "local",
     ) -> dict[str, Any]:
         with self.database.sessions.begin() as session:
+            # 先写闸门序列化 SQLite 事务，避免读取后取消、收尾又覆盖取消态。
+            changed = session.execute(
+                update(ProcessingTaskRow)
+                .where(
+                    ProcessingTaskRow.id == task_id,
+                    ProcessingTaskRow.workspace_id == workspace_id,
+                    ProcessingTaskRow.status != "cancelled",
+                )
+                .values(status=ProcessingTaskRow.status, updated_at=ProcessingTaskRow.updated_at)
+            )
             task = session.get(ProcessingTaskRow, task_id)
             if task is None or task.workspace_id != workspace_id:
                 raise LookupError("product processing task not found")
+            if changed.rowcount != 1:
+                return self._task(self._load_task(session, task.id))
             items = {
                 row.id: row
                 for row in session.scalars(
@@ -2670,29 +2718,67 @@ class ProductProcessingRepository:
         *,
         draft_ids: list[int] | None = None,
     ) -> bool:
+        terminal_statuses = ("completed", "failed", "partial_failure", "cancelled")
         with self.database.sessions.begin() as session:
-            task = session.get(ProcessingTaskRow, task_id)
-            if task is None or task.workspace_id != workspace_id:
+            # 必须在读取前取得写锁；同任务重试和新任务草稿占用在一个事务中竞争。
+            locked = session.execute(
+                update(ProcessingTaskRow)
+                .where(
+                    ProcessingTaskRow.id == task_id,
+                    ProcessingTaskRow.workspace_id == workspace_id,
+                    ProcessingTaskRow.status.in_(terminal_statuses),
+                )
+                .values(status=ProcessingTaskRow.status, updated_at=ProcessingTaskRow.updated_at)
+            )
+            if locked.rowcount != 1:
                 return False
             item_query = select(ProcessingTaskItemRow).where(
-                    ProcessingTaskItemRow.task_id == task_id,
-                    ProcessingTaskItemRow.status.in_(["failed", "attention_required"]),
-                )
+                ProcessingTaskItemRow.task_id == task_id,
+                ProcessingTaskItemRow.status.in_(["failed", "attention_required"]),
+            )
             if draft_ids:
                 item_query = item_query.where(ProcessingTaskItemRow.product_draft_id.in_(draft_ids))
-            for item in session.scalars(item_query):
+            items = session.scalars(item_query).all()
+            if not items:
+                return False
+            if any(item.product_draft_id is None for item in items):
+                raise ValueError("重试商品的草稿已不存在，请刷新后重试")
+            target_draft_ids = list(dict.fromkeys(item.product_draft_id for item in items))
+            now = utc_now()
+            claimed = session.execute(
+                update(ProductDraftRow)
+                .where(
+                    ProductDraftRow.id.in_(target_draft_ids),
+                    ProductDraftRow.workspace_id == workspace_id,
+                    ProductDraftRow.status == "draft",
+                )
+                .values(status="processing", updated_at=now)
+            )
+            if claimed.rowcount != len(target_draft_ids):
+                raise ValueError("重试商品的草稿正在处理、已删除或不可用，请刷新后重试")
+            queued = session.execute(
+                update(ProcessingTaskRow)
+                .where(
+                    ProcessingTaskRow.id == task_id,
+                    ProcessingTaskRow.workspace_id == workspace_id,
+                    ProcessingTaskRow.status.in_(terminal_statuses),
+                )
+                .values(status="queued", updated_at=now)
+            )
+            if queued.rowcount != 1:
+                raise ValueError("任务状态已变化，请刷新后重试")
+            for item in items:
                 item.status = "pending"
                 item.reason = ""
                 item.result_json = "{}"
-                item.updated_at = utc_now()
+                item.updated_at = now
             statuses = session.scalars(
                 select(ProcessingTaskItemRow.status).where(ProcessingTaskItemRow.task_id == task_id)
             ).all()
+            task = session.get(ProcessingTaskRow, task_id)
             task.success_count = sum(value == "completed" for value in statuses)
             task.skipped_count = sum(value == "skipped" for value in statuses)
             task.failed_count = sum(value not in {"pending", "running", "completed", "skipped"} for value in statuses)
-            task.status = "queued"
-            task.updated_at = utc_now()
             return True
 
     def load_stage_receipt(

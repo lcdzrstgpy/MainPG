@@ -112,6 +112,21 @@ def remember_freeze(
         _save_open_freezes(data)
 
 
+def snapshot_settlement(freeze_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    with _FREEZE_STORE_LOCK:
+        data = _load_open_freezes(strict=True)
+        record = data.get(str(freeze_id))
+        if record is None:
+            raise LookupError("batch freeze record not found")
+        saved = record.get("settlement_payload")
+        if not isinstance(saved, dict):
+            # 首次落盘即固定本轮结果；网络重试和后续任务重跑只能重放该快照。
+            record["settlement_payload"] = payload
+            _save_open_freezes(data)
+            saved = payload
+        return json.loads(json.dumps(saved))
+
+
 def forget_freeze(freeze_id: str) -> None:
     with _FREEZE_STORE_LOCK:
         data = _load_open_freezes(strict=True)
@@ -172,10 +187,10 @@ def mark_freeze_settle_failure(freeze_id: str, error: str) -> None:
         _save_open_freezes(data)
 
 
-def open_freezes_for_account(account_id: str) -> list[dict[str, Any]]:
+def open_freezes_for_account(account_id: str, *, strict: bool = False) -> list[dict[str, Any]]:
     return [
         {**record, "freeze_id": freeze_id}
-        for freeze_id, record in _load_open_freezes().items()
+        for freeze_id, record in _load_open_freezes(strict=strict).items()
         if str(record.get("account_id") or "") == str(account_id) and not record.get("settled")
     ]
 

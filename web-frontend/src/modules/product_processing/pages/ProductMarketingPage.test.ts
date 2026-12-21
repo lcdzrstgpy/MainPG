@@ -208,7 +208,11 @@ test("单件精选支持管理 SKU（改名/删除/恢复/批量删除，保存�
   assert.match(drawer, /method: 'PATCH'/);
   assert.match(drawer, /删除该范围/);
   assert.match(drawer, /不会进入本次精选处理/);
-  assert.match(drawer, /source_variant_records/);
+  assert.match(drawer, /Array\.isArray\(raw\.source_variant_records_all\)/);
+  assert.match(drawer, /source_variant_records_all\?: DraftVariant\[\]/);
+  assert.match(drawer, /每个商品至少保留 1 个 SKU/);
+  // 卡片/开工计数仍使用 active，不能将管理恢复基准用于处理计数。
+  assert.doesNotMatch(page, /source_variant_records_all/);
 });
 
 test("单件精选卡片提供可点击的原链接", () => {

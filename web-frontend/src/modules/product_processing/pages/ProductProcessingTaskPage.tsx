@@ -74,7 +74,8 @@ const RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；
 
 function hasTaskResultImages(items: TaskOutputsResponse['items']): boolean {
   return items.some(({ result }) =>
-    ['carousel_image_paths', 'detail_image_paths', 'provider_original_image_paths'].some((key) =>
+    result?.has_result_images === true
+    || ['carousel_image_paths', 'detail_image_paths', 'provider_original_image_paths'].some((key) =>
       Array.isArray(result?.[key]) && result[key].some((path: unknown) => typeof path === 'string' && path.trim().length > 0)
     )
   );

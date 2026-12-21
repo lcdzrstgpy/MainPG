@@ -15,6 +15,7 @@ import unicodedata
 import time
 import zlib
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
@@ -50,6 +51,7 @@ from .batch_billing import (
     open_freeze_record as _open_batch_freeze_record,
     open_freezes_for_account as _open_freezes_for_account,
     remember_freeze as _remember_batch_freeze,
+    snapshot_settlement as _snapshot_batch_settlement,
 )
 from .doubao_vision import (
     MODEL_ID as DOUBAO_VISION_MODEL_ID,
@@ -6054,17 +6056,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 f"{'yes' if correction else 'no'}:issues:"
                                 f"{'|'.join(list(qc_attempt_issues[-4:] or list(qc_issues or [])[-4:]))[:160]}"
                             )
-                        retry_passed = bool(
-                            retry_bytes
-                            and callable(verify)
-                            and _verify(retry_bytes)
+                        retry_passed = bool(retry_bytes) and (
+                            _verify(retry_bytes)
+                            if callable(verify) else candidates[retry_bytes]["status"] != "qc_failed"
                         )
                         retry_issues = list(qc_issues or [])[retry_issues_start:][-4:]
                         if retry_passed:
                             content = retry_bytes
                             passed = True
-                        if retry_bytes and not callable(verify):
-                            passed = False
                         if ai_notes is not None:
                             ai_notes.append(
                                 "marketing:qc-retry:result:"
@@ -11415,7 +11414,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             fields["precision_annotation"] = annotation
         if "main_image_url" in payload and "image_url" not in fields:
             fields["image_url"] = self._text(payload["main_image_url"])
-        self._apply_sku_changes(raw, payload.get("sku_name_edits"), payload.get("sku_name_deletes"))
+        if {"source_variant_records_all", "source_variant_records", "source_variant_deleted_records"} & payload.keys():
+            raise ProductProcessingValidationError("请通过 SKU 改名和删除操作修改规格")
+        if "sku_name_edits" in payload or "sku_name_deletes" in payload:
+            edits = payload.get("sku_name_edits", raw.get("sku_name_edits", {}))
+            deletes = payload.get("sku_name_deletes", raw.get("sku_name_deletes", []))
+            if not isinstance(edits, dict) or not isinstance(deletes, list):
+                raise ProductProcessingValidationError("SKU 改名须为对象，删除集合须为数组，不能为 null")
+            self._apply_sku_changes(raw, edits, deletes)
         for key, value in payload.items():
             if key not in {"status", "precision_annotation", "sku_name_edits", "sku_name_deletes"}:
                 raw[key] = value
@@ -12302,6 +12308,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 raise ProductProcessingNotFound(f"product drafts not found: {missing}")
             if any(draft["status"] == "processing" for draft in drafts):
                 raise ProductProcessingConflict("所选商品中有正在处理的草稿，请勿重复提交")
+            for draft in drafts:
+                raw = draft.get("raw_payload") or {}
+                if not raw.get("source_variant_records") and (
+                    raw.get("source_variant_records_all") or raw.get("sku_name_deletes")
+                ):
+                    raise ProductProcessingValidationError(
+                        f"{draft.get('title') or '商品'}：没有保留的 SKU，请先恢复规格或重新采集"
+                    )
             if payload.get("skip_duplicates"):
                 drafts = [draft for draft in drafts if draft["status"] != "processed"]
             if not drafts:
@@ -13165,10 +13179,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 or int(item.get("product_draft_id") or 0) in requested_draft_ids
             )
         ]
-        self.repository.reset_failed_items(task_id, workspace_id, draft_ids=draft_ids)
-        # 手动重试 = 付费重试：无论最终成功或失败，本次重试的链接都按 35-45 积分
-        # 全价计费（不按子项退款）。结算读取该标记后清除。
-        self.repository.merge_task_settings(task_id, workspace_id, _retry_mode="paid")
+        self._reset_failed_task_items(task_id, workspace_id, draft_ids=draft_ids, retry_mode="paid")
         # 显式重试时清除视觉识别缓存，强制重新识别可售主体，
         # 避免此前「多主体/遮挡」低置信度结论被缓存后重试永远命中同一结果。
         if retry_item_ids:
@@ -13247,12 +13258,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             for value in task["settings"].get("identity_override_draft_ids", [])
             if str(value).isdigit()
         ]
+        self._reset_failed_task_items(task_id, workspace_id, draft_ids=target_draft_ids)
         self.repository.merge_task_settings(
             task_id,
             workspace_id,
             identity_override_draft_ids=sorted(set(overrides) | set(target_draft_ids)),
         )
-        self.repository.reset_failed_items(task_id, workspace_id, draft_ids=target_draft_ids)
         task = self._require_task(task_id, workspace_id)
         if token:
             with self._submission_lock:
@@ -15936,6 +15947,46 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     )
         return result
 
+    def _snapshot_task_batch_results(self, task: dict[str, Any], workspace_id: str) -> None:
+        billing = task["settings"].get("_billing") or {}
+        account_id = self._text(billing.get("account_id"))
+        for record in _open_freezes_for_account(account_id, strict=True):
+            if (
+                int(record.get("task_id") or 0) != int(task["id"])
+                or str(record.get("workspace_id") or "local") != workspace_id
+                or isinstance(record.get("settlement_payload"), dict)
+            ):
+                continue
+            retry_mode = str(record.get("retry_mode", task["settings"].get("_retry_mode")) or "")
+            _snapshot_batch_settlement(
+                str(record["freeze_id"]),
+                {"items": _derive_batch_item_results(
+                    _freeze_scope_items(task["items"], record),
+                    task["settings"],
+                    paid_retry=retry_mode == "paid",
+                    retry_premium=retry_mode == "",
+                    cancelled=task.get("status") == "cancelled",
+                )},
+            )
+
+    def _reset_failed_task_items(
+        self, task_id: int, workspace_id: str, *, draft_ids: list[int] | None = None,
+        retry_mode: str = "",
+    ) -> None:
+        with self._submission_lock:
+            task = self._require_task(task_id, workspace_id)
+            if task["status"] in {"queued", "running", "paused"}:
+                raise ProductProcessingConflict("任务尚未结束，不能启动失败项重试")
+            # 重试会覆盖任务项结果，必须先持久化旧冻结的本轮结算明细。
+            self._snapshot_task_batch_results(task, workspace_id)
+            try:
+                changed = self.repository.reset_failed_items(task_id, workspace_id, draft_ids=draft_ids)
+            except ValueError as exc:
+                raise ProductProcessingConflict(str(exc)) from exc
+            if not changed:
+                raise ProductProcessingConflict("当前没有可重试的失败商品，或任务状态已变化")
+            self.repository.merge_task_settings(task_id, workspace_id, _retry_mode=retry_mode)
+
     def _settle_open_batch(
         self,
         task_id: int,
@@ -15959,21 +16010,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # cancelled=True：任务已被取消，未完成链接按 50%（intercept）结算。
             retry_mode = str(record.get("retry_mode", task["settings"].get("_retry_mode")) or "")
             task_cancelled = str(task.get("status") or "") == "cancelled"
-            _billing_call_with_retry(
-                client.settle_batch_points,
-                token,
-                freeze_id,
-                {"items": _derive_batch_item_results(
-                    _freeze_scope_items(task["items"], record),
-                    task["settings"],
-                    paid_retry=retry_mode == "paid",
-                    retry_premium=retry_mode == "",
-                    cancelled=task_cancelled,
-                )},
-            )
+            payload = record.get("settlement_payload")
+            if not isinstance(payload, dict):
+                payload = _snapshot_batch_settlement(
+                    freeze_id,
+                    {"items": _derive_batch_item_results(
+                        _freeze_scope_items(task["items"], record),
+                        task["settings"],
+                        paid_retry=retry_mode == "paid",
+                        retry_premium=retry_mode == "",
+                        cancelled=task_cancelled,
+                    )},
+                )
+            _billing_call_with_retry(client.settle_batch_points, token, freeze_id, payload)
             _forget_batch_freeze(freeze_id)
-            if retry_mode:
-                self.repository.merge_task_settings(task_id, workspace_id, _retry_mode="")
         except CustomerAuthRejected as exc:
             # 4xx 是终态拒绝：批次已被服务端 TTL 释放（409「batch freeze is no
             # longer active」，服务端明确要求客户端停止重试）或明细契约不符
@@ -16020,29 +16070,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 else:
                     task = None
                 task_status = str((task or {}).get("status") or "")
-                if task_status in {"queued", "running", "paused"}:
-                    # 任务仍在执行/暂停中：按当前状态折算会把未完成链接误判为
-                    # 失败全退，提前释放积分（用户后续成功仍无法再次结算，服务端
-                    # 幂等会拒绝）。等任务到达终态再对账。
-                    continue
-                task_items = (task or {}).get("items") or []
-                settings = (task or {}).get("settings") or {}
-                task_items = _freeze_scope_items(task_items, record)
-                # 与 _settle_open_batch 一致：paid=手动付费重试全价、free=系统自动
-                # 重试轮不加溢价、空=首次正常处理保留溢价，避免对账结算改价。
-                retry_mode = str(record.get("retry_mode", settings.get("_retry_mode")) or "")
-                _billing_call_with_retry(
-                    client.settle_batch_points,
-                    token,
-                    freeze_id,
-                    {"items": _derive_batch_item_results(
-                        task_items,
-                        settings,
-                        paid_retry=retry_mode == "paid",
-                        retry_premium=retry_mode == "",
-                        cancelled=task_status == "cancelled",
-                    )},
-                )
+                payload = record.get("settlement_payload")
+                if not isinstance(payload, dict):
+                    if task_status in {"queued", "running", "paused"}:
+                        continue
+                    task_items = _freeze_scope_items((task or {}).get("items") or [], record)
+                    settings = (task or {}).get("settings") or {}
+                    retry_mode = str(record.get("retry_mode", settings.get("_retry_mode")) or "")
+                    payload = _snapshot_batch_settlement(
+                        freeze_id,
+                        {"items": _derive_batch_item_results(
+                            task_items,
+                            settings,
+                            paid_retry=retry_mode == "paid",
+                            retry_premium=retry_mode == "",
+                            cancelled=task_status == "cancelled",
+                        )},
+                    )
+                _billing_call_with_retry(client.settle_batch_points, token, freeze_id, payload)
                 _forget_batch_freeze(freeze_id)
                 settled_count += 1
             except CustomerAuthRejected as exc:
@@ -16545,7 +16590,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 自动在后台重跑一轮（体验对齐每日采集 SKU 补齐）；前台展示进度提示。
         # 必须早于 _cleanup_terminal_billing_state：补跑线程需要先捕获本任务的
         # 远程 token 用于计费结算，而清理步骤会把该 token 从内存中移除。
-        if not preflight_only:
+        if not preflight_only and completed_task["status"] != "cancelled":
             self._maybe_launch_auto_repull(task_id, workspace_id, failures)
             # 把终态失败明细写入本地 outbox（后台分发器再上传服务器）；
             # 补跑轮仍在进行时不入队，等最后终态。
@@ -16906,8 +16951,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     except Exception:
                         pass
                     return
-                self.repository.reset_failed_items(task_id, workspace_id, draft_ids=draft_ids)
-                self.repository.merge_task_settings(task_id, workspace_id, _retry_mode="free")
+                self._reset_failed_task_items(task_id, workspace_id, draft_ids=draft_ids, retry_mode="free")
                 try:
                     business_logger("ai_processing").info(
                         "自动补跑开始 | task_id=%s | workspace=%s | 补跑条数=%d",
@@ -17643,6 +17687,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 },
             }
         raw = draft["raw_payload"]
+        if not raw.get("source_variant_records") and (
+            raw.get("source_variant_records_all") or raw.get("sku_name_deletes")
+        ):
+            return {
+                **item,
+                "status": "attention_required",
+                "reason": "没有保留的 SKU",
+                "result": {
+                    "error_type": "sku_variants_deleted_all",
+                    "failure_class": "configuration_blocked",
+                    "operator_hint": "请先恢复规格或重新采集后重试",
+                    "retryable": False,
+                    "source_variant_records": [],
+                    "source_variants_deleted_all": True,
+                    "stage_timings_ms": timing_snapshot(),
+                },
+            }
         # 一键随机模板：开启后本批次每条链接按 (task, draft) 稳定随机分配生图/描述模板；
         # 关闭时沿用设置里选定的模板。后续所有取模板处一律用这两个局部变量。
         effective_image_template = str(settings.get("image_template") or "A")
@@ -18431,9 +18492,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "doubao_text",
                 input_hash=structured_receipt_input,
                 output_data={
+                    **(combined or {}),
                     "title": optimized_title,
                     "description": description,
                     "variant_translations": combined_variant_translations,
+                    "variant_translation_review_values": variant_translation_review_values,
+                    "variant_translation_sources": variant_translation_sources,
                     "vision_subject": vision_subject,
                     "vision_identity": vision_identity,
                     "product_dimensions": product_dimensions,
@@ -18794,6 +18858,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         "vision_identity": vision_identity,
                     },
                 )
+            except _TaskControlStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")
                 marketing_paths = []
@@ -19112,6 +19178,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "source_detail_image_urls": source_detail_image_urls,
             "source_attributes": raw.get("source_attributes") or [],
             "source_variant_records": raw.get("source_variant_records") or [],
+            "source_variant_deleted_records": raw.get("source_variant_deleted_records") or [],
+            "source_variants_deleted_all": bool(
+                not raw.get("source_variant_records")
+                and (raw.get("source_variant_records_all") or raw.get("sku_name_deletes"))
+            ),
             # Retain the separate 1688 package table for precheck/export. Do not
             # fold it into product_dimensions: it describes shipping cartons,
             # not the drawable product body.
@@ -23138,6 +23209,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     for record in (raw.get("source_variant_records") or [])
                     if isinstance(record, dict)
                 ],
+                **({
+                    "source_variant_records_all": [
+                        {**record, "attributes": normalize_variant_attributes(record.get("attributes"))}
+                        for record in raw["source_variant_records_all"] if isinstance(record, dict)
+                    ],
+                } if isinstance(raw.get("source_variant_records_all"), list) else {}),
+                "sku_name_edits": raw.get("sku_name_edits") or {},
+                "sku_name_deletes": raw.get("sku_name_deletes") or [],
                 "raw_variant_combinations_count": len(raw.get("raw_variant_combinations") or []),
             },
             "raw_payload_summary": True,
@@ -23147,31 +23226,45 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     def _apply_sku_changes(raw: dict[str, Any], edits: Any, deletes: Any) -> None:
         edits = edits if isinstance(edits, dict) else {}
         delete_values = {str(item).strip() for item in deletes or [] if str(item).strip()}
-        variants = raw.get("source_variant_records")
+        variants = raw.get("source_variant_records_all")
+        if not isinstance(variants, list):
+            variants = raw.get("source_variant_records")
         if not isinstance(variants, list):
             return
+        baseline = deepcopy([variant for variant in variants if isinstance(variant, dict)])
+        if not baseline and raw.get("sku_name_deletes"):
+            raise ProductProcessingValidationError("历史 SKU 记录已缺失，请重新采集，不能自动恢复规格")
         kept = []
-        for variant in variants:
-            if not isinstance(variant, dict):
-                continue
-            raw_attributes = (
-                variant.get("attributes") if isinstance(variant.get("attributes"), dict) else {}
-            )
+        removed = []
+        canonical_deletes: set[str] = set()
+        canonical_edits: dict[str, str] = {}
+        for index, source in enumerate(baseline):
+            variant = deepcopy(source)
+            raw_attributes = source.get("attributes") if isinstance(source.get("attributes"), dict) else {}
             raw_label = "/".join(str(value) for value in raw_attributes.values())
             attributes = normalize_variant_attributes(raw_attributes)
+            source["attributes"] = deepcopy(attributes)
             variant["attributes"] = attributes
             label = "/".join(str(value) for value in attributes.values())
             variant_id = str(variant.get("sku_id") or variant.get("source_sku_id") or "")
-            # 兼容拆分前的旧 key（"蓝色 S"）与拆分后的新 key（"蓝色/S"）。
-            if label in delete_values or raw_label in delete_values or variant_id in delete_values:
+            key = variant_id or label or str(index)
+            for edit_key in (variant_id, label, raw_label, key):
+                if edit_key in edits:
+                    canonical_edits[key] = str(edits[edit_key]).strip()
+                    variant["display_name"] = canonical_edits[key]
+                    break
+            if delete_values.intersection({key, label, raw_label}):
+                canonical_deletes.add(key)
+                removed.append(variant)
                 continue
-            edited = edits.get(variant_id) or edits.get(label) or edits.get(raw_label)
-            if edited is not None:
-                variant["display_name"] = str(edited).strip()
             kept.append(variant)
+        if baseline and not kept:
+            raise ProductProcessingValidationError("至少保留一个 SKU；如不需要该商品，请删除商品而非全部规格")
+        raw["source_variant_records_all"] = baseline
         raw["source_variant_records"] = kept
-        raw["sku_name_edits"] = edits
-        raw["sku_name_deletes"] = sorted(delete_values)
+        raw["source_variant_deleted_records"] = removed
+        raw["sku_name_edits"] = canonical_edits
+        raw["sku_name_deletes"] = sorted(canonical_deletes)
 
     @staticmethod
     def _normalized_title(value: str) -> str:

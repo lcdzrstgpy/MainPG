@@ -473,6 +473,7 @@ def _hero_document(
     size: int,
     style_template: str = "auto",
     variant_seed: int = 0,
+    contain: bool = False,
     visual_design: dict[str, Any] | None = None,
 ) -> str:
     from .html_composer import _promo_palette, _visual_design_values, font_pair  # noqa: PLC0415
@@ -499,7 +500,13 @@ def _hero_document(
     accent_light = palette["accent_light"]
     style = resolve_style_template(style_template, category_id)
     layout = infographic_hero_layout(variant_seed, style_template, category_id)
-    hero = _tighten_hero(hero, keep=0.05)
+    # 单品始终保留完整原图；contain 修复模式同时关闭边缘淡出。
+    hero_mask = (
+        "mask-image:none"
+        if contain
+        else "mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent),"
+        "linear-gradient(180deg,transparent,#000 4%,#000 96%,transparent);mask-composite:intersect"
+    )
     page = palette["page"]
     ink = palette["text"]
     sub_ink = palette["muted"]
@@ -564,8 +571,7 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .hero-pane{{position:absolute;left:39%;right:2%;top:2%;height:70%;overflow:hidden;z-index:2;
   display:flex;align-items:center;justify-content:center}}
 .hero-pane img{{max-width:100%;max-height:100%;width:auto;height:auto;display:block;object-fit:contain;
-  mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent),
-    linear-gradient(180deg,transparent,#000 4%,#000 96%,transparent);mask-composite:intersect}}
+  {hero_mask}}}
 .left-copy{{position:absolute;left:4%;top:6%;width:39%;height:64%;z-index:3;display:flex;flex-direction:column}}
 .layout-studio .hero-backdrop,.layout-stack .hero-backdrop{{display:none}}
 .layout-studio .hero-pane{{left:43%;right:2%;top:2%;height:70%;align-items:flex-end}}
@@ -938,6 +944,7 @@ def build_infographic_html(
             size=int(size),
             style_template=style_template,
             variant_seed=variant_seed,
+            contain=contain,
             visual_design=visual_design,
         )
     if key == "infographic_details":

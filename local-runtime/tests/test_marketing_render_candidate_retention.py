@@ -36,11 +36,12 @@ def render_harness(monkeypatch):
     monkeypatch.setattr(marketing_gen, "judge_order", lambda candidates, **_: list(range(len(candidates))))
 
     def run(photos, *, failures=(), gate_failures=(), count=1, save_fails=(),
-            gate_raises=(), expected_error=None, verify_raises=()):
+            gate_raises=(), expected_error=None, verify_raises=(), target="hero",
+            budget_total=20):
         notes, saved, render_calls, verify_calls, gate_calls, attempts = [], [], [], [], [], []
         lock = threading.Lock()
         pending = iter(photos)
-        budget = ImageBudget(20)
+        budget = ImageBudget(budget_total)
         monkeypatch.setattr(image_budget, "budget_for", lambda *_: budget)
 
         def render(_processor, prompt, refs, _notes, state, *, tier):
@@ -79,8 +80,23 @@ def render_harness(monkeypatch):
         monkeypatch.setattr(service, "_marketing_candidate_is_clean", verify)
         monkeypatch.setattr(service, "_marketing_hero_margins_ok", gate)
         monkeypatch.setattr(service, "_persist_media_for_preview", persist)
-        # 隔离后续排版/白底/数据库，只通过真实外层方法拿到并调用真实 render。
-        def render_blocks(*, render, refs, **_kwargs):
+        # 通过真实白底/逐件白底入口构造 render，仅隔离排版和图像 I/O。
+        if target != "hero":
+            from wh_local.modules.product_processing.domain import detail_specs
+
+            monkeypatch.setattr(service, "_marketing_white_main_from_bytes", lambda *_, **__: b"")
+            monkeypatch.setattr(service, "_marketing_reference_score", lambda *_: 0.0)
+            monkeypatch.setattr(service, "_marketing_vision_data_url", lambda *_: "offline-crop")
+            monkeypatch.setattr(service, "_marketing_lock_references", lambda *_, **__: ["offline-ref"])
+            monkeypatch.setattr(detail_specs, "crop_reference_bytes", lambda *_, **__: b"crop")
+            monkeypatch.setattr(detail_specs, "png_data_url", lambda *_: "offline-crop")
+            monkeypatch.setattr(marketing_pipeline, "compose", lambda **_: b"")
+
+        def render_blocks(*, render, refs, plan, **_kwargs):
+            if target != "hero" and plan.template != "white_main":
+                return {}
+            if target == "extra-white" and refs == ["offline-ref"]:
+                return {}
             if expected_error:
                 with pytest.raises(expected_error):
                     render("offline prompt", refs, count)
@@ -95,19 +111,58 @@ def render_harness(monkeypatch):
             service._generate_marketing_images(
                 11, 22, title="Plain product", category="Home", reference_urls=["offline-ref"],
                 workspace_id="offline", templates=["side_rail"], ai_notes=notes,
+                distinct_items=[
+                    {"name": "main", "bbox": [0.0, 0.0, 0.5, 1.0], "primary": True},
+                    {"name": "extra", "bbox": [0.5, 0.0, 1.0, 1.0]},
+                ] if target == "extra-white" else None,
+                item_source_url="offline-ref" if target == "extra-white" else "",
             )
-        assert {part.content for part in saved} == set(photos) - set(save_fails)
+        assert {part.content for part in saved} == set(filter(None, photos)) - set(save_fails)
         assert all(part.library_only for part in saved)
         assert all(part.stage in {"marketing_candidate", "marketing_rejected"} for part in saved)
         if result[0] and result[0] not in save_fails:
             selected = next(part for part in saved if part.content == result[0])
             assert selected.stage == "marketing_candidate"
-            assert selected.review_status == "clear" and selected.review_reason == ""
+            assert selected.review_status == ("clear" if target == "hero" else "")
+            assert selected.review_reason == ""
         return SimpleNamespace(result=result[0], saved={part.content: part for part in saved},
                                notes=notes, render_calls=render_calls, verify_calls=verify_calls,
                                gate_calls=gate_calls, budget=budget, attempts=attempts)
 
     return run
+
+
+@pytest.mark.parametrize("target", ["white", "extra-white"])
+def test_white_without_verify_accepts_retry_after_empty_initial(render_harness, target):
+    out = render_harness([b"", b"good"], target=target)
+    assert out.result == b"good"
+    assert not out.verify_calls
+    assert out.gate_calls == [b"good"]
+    assert set(out.saved) == {b"good"}
+    assert out.saved[b"good"].review_status == ""
+    assert out.budget.used == len(out.render_calls) == 2
+    assert any(note.startswith("marketing:qc-retry:result:pass:") for note in out.notes)
+
+
+@pytest.mark.parametrize("target", ["white", "extra-white"])
+def test_white_without_verify_rejects_retry_failing_gate(render_harness, target):
+    out = render_harness([b"", b"bad"], target=target, gate_failures={b"bad"})
+    assert out.result == b""
+    assert not out.verify_calls
+    assert out.gate_calls == [b"bad"]
+    assert out.saved[b"bad"].review_status == "qc_failed"
+    assert out.saved[b"bad"].review_reason.startswith("local-gate:")
+    assert out.budget.used == len(out.render_calls) == 2
+    assert "marketing:qc-retry:rejected-local-gate" in out.notes
+
+
+@pytest.mark.parametrize("target", ["white", "extra-white"])
+def test_white_without_verify_does_not_retry_without_budget(render_harness, target):
+    out = render_harness([b""], target=target, budget_total=5)
+    assert out.result == b""
+    assert not out.saved and not out.verify_calls and not out.gate_calls
+    assert out.budget.used == len(out.render_calls) == 1
+    assert any(note.startswith("marketing:qc-retry:skipped:budget-exhausted:") for note in out.notes)
 
 
 def test_verify_failure_then_retry_success_preserves_rejected(render_harness):

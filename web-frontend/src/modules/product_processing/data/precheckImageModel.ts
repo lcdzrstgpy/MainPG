@@ -1,4 +1,19 @@
-import type { PreviewImageAsset, PreviewImageManifest } from "../types/index.ts";
+import type { PreviewImageAsset, PreviewImageManifest, PreviewItem } from "../types/index.ts";
+
+export type PrecheckEditBaseline = {
+  basePreviewRevision?: PreviewItem["preview_revision"];
+  baseResultVersion?: PreviewItem["result_version"];
+};
+
+export function capturePrecheckEditBaseline(
+  item: Pick<PreviewItem, "preview_revision" | "result_version">,
+  edit: PrecheckEditBaseline | undefined,
+): Required<PrecheckEditBaseline> {
+  return {
+    basePreviewRevision: edit?.basePreviewRevision ?? item.preview_revision,
+    baseResultVersion: edit?.baseResultVersion ?? item.result_version,
+  };
+}
 
 /** 本机素材服务的内容地址；只有它能按 w 参数返回缩放后的缩略图。 */
 const MEDIA_CONTENT_PATH = "/api/product-processing/media-assets/";

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
+import re
+from base64 import b64decode, b64encode
 from io import BytesIO
 
 import pytest
@@ -115,6 +116,70 @@ def test_infographic_hero_html_has_benefits_icons_and_cards() -> None:
     assert 'class="sub"' in html and _copy().subline in html
     assert '<br><span>Steel Pliers</span>' in html
     assert "<script" not in html.lower()
+
+
+@pytest.mark.parametrize("contain", [False, True], ids=["normal", "contain"])
+@pytest.mark.parametrize("seed", [0, 1, 2], ids=["scene", "studio", "stack"])
+def test_infographic_hero_preserves_full_light_product_image(monkeypatch, contain, seed) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    image = Image.new("RGB", (800, 800), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((200, 100, 600, 700), fill=(230, 230, 230))
+    draw.rectangle((370, 370, 430, 430), fill="black")
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    hero = buffer.getvalue()
+    monkeypatch.setattr(
+        infographic_composer, "_tighten_hero",
+        lambda *_args, **_kwargs: pytest.fail("单品信息图不得启发式裁剪原图"),
+    )
+
+    html = build_infographic_html(
+        "infographic_hero", hero=hero, copy=_copy(), category_id="hand_tools",
+        contain=contain, variant_seed=seed,
+    )
+
+    match = re.search(r'<div class="hero-pane"><img src="data:image/[^;]+;base64,([^"]+)"', html)
+    assert match is not None
+    content = b64decode(match.group(1))
+    assert content == hero
+    with Image.open(BytesIO(content)) as embedded:
+        assert embedded.size == (800, 800)
+        for point in ((200, 100), (600, 100), (200, 700), (600, 700)):
+            assert embedded.getpixel(point) == (230, 230, 230)
+        for point in ((0, 0), (799, 0), (0, 799), (799, 799)):
+            assert embedded.getpixel(point) == (255, 255, 255)
+        assert embedded.getpixel((400, 400)) == (0, 0, 0)
+        assert embedded.tobytes() == image.tobytes()
+    hero_style = re.search(r"\.hero-pane img\{([^}]+)\}", html).group(1)
+    assert "object-fit:contain" in hero_style
+    if contain:
+        assert "mask-image:none" in hero_style
+        assert "mask-image:linear-gradient" not in html
+        assert "mask-composite:intersect" not in html
+    else:
+        assert "mask-image:linear-gradient" in hero_style
+        assert "mask-composite:intersect" in hero_style
+
+
+@pytest.mark.parametrize("contain", [False, True], ids=["normal-default", "contain"])
+def test_infographic_hero_build_forwards_contain(monkeypatch, contain) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    observed = []
+
+    def document(**options):
+        observed.append(options)
+        return "hero document"
+
+    monkeypatch.setattr(infographic_composer, "_hero_document", document)
+    options = {"contain": True} if contain else {}
+    hero = _photo()
+    assert build_infographic_html("infographic_hero", hero=hero, copy=_copy(), **options) == "hero document"
+    assert len(observed) == 1
+    assert observed[0]["contain"] is contain
+    assert observed[0]["hero"] == hero
 
 
 def test_layout_never_fabricates_bullets_or_drops_numbers() -> None:

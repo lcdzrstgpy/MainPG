@@ -49,8 +49,11 @@ export function PrecheckFinalizeProgress({
   const published = Math.min(Math.max(0, run.published_count), total || run.published_count);
   const progress = total > 0 ? Math.min(100, Math.round((published / total) * 100)) : 0;
   const active = run.status === "queued" || run.status === "publishing";
+  const failures = run.errors.flatMap((failure) => failure.affected_assets?.length
+    ? failure.affected_assets.map((asset) => ({ ...failure, ...asset }))
+    : [failure]);
   const failedProductCount = new Set(
-    run.errors.map((failure) => failure.product_draft_id).filter((id): id is number => id != null),
+    failures.map((failure) => failure.product_draft_id).filter((id): id is number => id != null),
   ).size;
 
   return (
@@ -89,14 +92,14 @@ export function PrecheckFinalizeProgress({
           <p>必需图片未全部发布，最终表格尚未生成。已成功素材不会重复上传。</p>
           {run.errors.length > 0 ? (
             <ul>
-              {run.errors.map((failure, index) => {
-                const asset = assetById.get(failure.asset_id);
+              {failures.map((failure, index) => {
+                const asset = failure.asset_id ? assetById.get(failure.asset_id) : undefined;
                 const previewUrl = assetThumbUrl(asset);
                 return (
                   <li key={`${failure.asset_id}-${failure.product_draft_id}-${index}`}>
                     {previewUrl ? <img src={previewUrl} alt="发布失败图片" loading="lazy" /> : <span className="precheck-failure-placeholder">无预览</span>}
                     <div>
-                      <strong>商品 #{failure.product_draft_id}</strong>
+                      <strong>{failure.product_draft_id != null ? `商品 #${failure.product_draft_id}` : '导出任务'}</strong>
                       <span>{sanitizedMessage(failure.message, failure.code)}</span>
                       <small>{failure.code || "publish_failed"} · {failure.asset_id}</small>
                     </div>

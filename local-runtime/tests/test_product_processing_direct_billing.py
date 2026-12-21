@@ -741,6 +741,121 @@ def test_settle_open_batch_failure_is_recorded_not_silent(tmp_path: Path, monkey
     assert "unavailable" in str(record.get("settle_error") or "")
 
 
+@pytest.mark.parametrize("saved_before_retry", [False, True])
+def test_old_freeze_replays_failed_round_after_paid_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved_before_retry: bool,
+) -> None:
+    service, task_id = _make_service(tmp_path)
+    _isolate_batch_freezes(monkeypatch, tmp_path)
+    task = service.repository.get_task(task_id)
+    item = task["items"][0]
+    draft = service.repository.get_draft(item["product_draft_id"])
+    service.repository.update_draft(draft["id"], {"status": "draft"}, draft["raw_payload"])
+    service.repository.merge_task_settings(task_id, marketing_images=True)
+    service.repository.finish_task(
+        task_id, [{"item_id": item["item_id"], "status": "failed", "result": {}}],
+        output_file="", error_report_file="", video_manifest_file="",
+    )
+    batch_billing_module.remember_freeze(
+        "old-round", account_id="acct-direct", workspace_id="local", task_id=task_id,
+        link_count=1, scope=["marketing_images"], item_ids=[item["item_id"]],
+    )
+    monkeypatch.setattr(
+        "wh_local.modules.product_processing.service._batch_billing_client", lambda: FailingSettleClient(),
+    )
+    if saved_before_retry:
+        service._settle_open_batch(task_id, "local", "token", "old-round")
+    service._reset_failed_task_items(task_id, "local", retry_mode="paid")
+    snapshot = batch_billing_module.open_freeze_record("old-round")["settlement_payload"]
+    assert snapshot["items"][0]["subitems"] == [{"feature": "marketing_images", "status": "no_return"}]
+    batch_billing_module.remember_freeze(
+        "paid-round", account_id="acct-direct", workspace_id="local", task_id=task_id,
+        link_count=1, scope=["marketing_images"], item_ids=[item["item_id"]], retry_mode="paid",
+    )
+    service.repository.finish_task(
+        task_id, [{"item_id": item["item_id"], "status": "completed", "result": {}}],
+        output_file="", error_report_file="", video_manifest_file="",
+    )
+    client = RecordingBatchClient()
+    monkeypatch.setattr("wh_local.modules.product_processing.service._batch_billing_client", lambda: client)
+    service._settle_open_batch(task_id, "local", "token", "paid-round")
+    assert service.reconcile_open_batches("token", account_id="acct-direct") == 1
+    payloads = {freeze_id: payload for _token, freeze_id, payload in client.settle_calls}
+    assert payloads["old-round"] == snapshot
+    assert payloads["paid-round"]["items"][0]["subitems"] == [
+        {"feature": "marketing_images", "status": "success"},
+    ]
+    assert payloads["paid-round"]["items"][0]["paid_retry"] is True
+    service.repository.database.dispose()
+
+
+def test_reconcile_replays_previous_round_while_retry_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, task_id = _make_service(tmp_path)
+    _isolate_batch_freezes(monkeypatch, tmp_path)
+    task = service.repository.get_task(task_id)
+    item_id = task["items"][0]["item_id"]
+    service.repository.merge_task_settings(task_id, marketing_images=True)
+    service.repository.finish_task(
+        task_id, [{"item_id": item_id, "status": "failed"}],
+        output_file="", error_report_file="", video_manifest_file="",
+    )
+    batch_billing_module.remember_freeze(
+        "old-round", account_id="acct-direct", workspace_id="local", task_id=task_id,
+        link_count=1, scope=["marketing_images"], item_ids=[item_id],
+    )
+    service._snapshot_task_batch_results(service.repository.get_task(task_id), "local")
+    service.repository.set_task_status(task_id, "running")
+    client = RecordingBatchClient()
+    monkeypatch.setattr("wh_local.modules.product_processing.service._batch_billing_client", lambda: client)
+    assert service.reconcile_open_batches("token", account_id="acct-direct") == 1
+    assert client.settle_calls[0][2]["items"][0]["subitems"] == [
+        {"feature": "marketing_images", "status": "no_return"},
+    ]
+    service.repository.database.dispose()
+
+
+def test_sidecar_settlement_snapshot_is_immutable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate_batch_freezes(monkeypatch, tmp_path)
+    batch_billing_module.remember_freeze(
+        "round", account_id="a", workspace_id="local", task_id=1, link_count=1, scope=[],
+    )
+    original = {"items": [{"subitems": [{"feature": "marketing_images", "status": "no_return"}]}]}
+    first = batch_billing_module.snapshot_settlement("round", original)
+    first["items"].clear()
+    second = batch_billing_module.snapshot_settlement("round", {"items": []})
+    assert second == original
+
+
+def test_retry_does_not_reset_results_when_settlement_snapshot_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, task_id = _make_service(tmp_path)
+    _isolate_batch_freezes(monkeypatch, tmp_path)
+    task = service.repository.get_task(task_id)
+    item = task["items"][0]
+    service.repository.finish_task(
+        task_id, [{"item_id": item["item_id"], "status": "failed", "result": {"old": "result"}}],
+        output_file="", error_report_file="", video_manifest_file="",
+    )
+    batch_billing_module.remember_freeze(
+        "round", account_id="acct-direct", workspace_id="local", task_id=task_id,
+        link_count=1, scope=[], item_ids=[item["item_id"]],
+    )
+
+    def fail_save(_data):
+        raise OSError("侧车不可写")
+
+    monkeypatch.setattr(batch_billing_module, "_save_open_freezes", fail_save)
+    with pytest.raises(OSError, match="侧车不可写"):
+        service._reset_failed_task_items(task_id, "local", retry_mode="paid")
+    unchanged = service.repository.get_task(task_id)
+    assert unchanged["status"] == "failed"
+    assert unchanged["items"][0]["result"] == {"old": "result"}
+    service.repository.database.dispose()
+
+
 class RejectingSettleClient(RecordingBatchClient):
     """结算接口抛服务端 4xx 终态拒绝（如批次已被 TTL 释放后的 409）。"""
 
