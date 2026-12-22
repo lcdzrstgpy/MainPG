@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
@@ -254,7 +254,9 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 function formatDraftPrice(draft: PoolDraft): string {
-  const currency = String(draft.raw_payload?.currency || '').trim().toUpperCase();
+  const currency = String(
+    draft.raw_payload?.currency || draft.raw_payload?.price_currency || '',
+  ).trim().toUpperCase();
   const rawPrice = String(draft.raw_payload?.price ?? '').trim();
   if (rawPrice) {
     if (!currency) return rawPrice;
@@ -312,7 +314,7 @@ function sortDrafts(drafts: PoolDraft[], sort: SortKey): PoolDraft[] {
   });
 }
 
-export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'single' }: Props) {
+export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = true, mode = 'single' }: Props) {
   const ctx: ApiContext = productProcessingApiContext();
   const [drafts, setDrafts] = useState<PoolDraft[]>([]);
   const [batches, setBatches] = useState<DraftCollectionBatch[]>([]);
@@ -333,20 +335,35 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   const [error, setError] = useState('');
   /** 当前打开「管理 SKU」抽屉的草稿；null = 关闭。 */
   const [skuDraftId, setSkuDraftId] = useState<number | null>(null);
+  // 草稿池请求序号：快速切换批次时只采纳最后一次响应，避免旧响应覆盖新列表。
+  const draftsRequestSeqRef = useRef(0);
+  const batchIdRef = useRef(batchId);
+  batchIdRef.current = batchId;
+  // 同一提交内容复用同一个幂等键：超时/响应丢失后重试不会重复建任务、重复冻结积分。
+  const submitKeysRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     saveSchemes(schemes);
   }, [schemes]);
 
+  useEffect(() => {
+    if (!isActive) setSkuDraftId(null);
+  }, [isActive]);
+
   const loadDrafts = async (nextBatchId: string = batchId) => {
+    const seq = ++draftsRequestSeqRef.current;
+    const requestedBatch = nextBatchId;
     setListLoading(true);
     try {
-      setDrafts(await fetchDraftPool(ctx, nextBatchId));
+      const rows = await fetchDraftPool(ctx, requestedBatch);
+      if (seq !== draftsRequestSeqRef.current) return;
+      setDrafts(rows);
       setError('');
     } catch (cause) {
+      if (seq !== draftsRequestSeqRef.current) return;
       setError(cause instanceof Error ? cause.message : '商品加载失败');
     } finally {
-      setListLoading(false);
+      if (seq === draftsRequestSeqRef.current) setListLoading(false);
     }
   };
 
@@ -356,7 +373,13 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         ctx,
         `${API_BASE}/draft-batches?limit=200`,
       );
-      setBatches(data.batches || []);
+      // 后端未分组批次返回 batch_id=""，归一成页面哨兵值，避免下拉出现重复空选项。
+      setBatches(
+        (data.batches || []).map((batch) => ({
+          ...batch,
+          batch_id: batch.batch_id || '__unassigned__',
+        })),
+      );
     } catch {
       // 批次只是筛选辅助：拿不到时仍可按全部草稿选品。
       setBatches([]);
@@ -381,7 +404,16 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   const handleSkuSaved = (updated: MarketingSkuDraft) => {
     const next = updated as PoolDraft;
     setDrafts((current) =>
-      current.map((draft) => (draft.id === next.id ? { ...draft, ...next } : draft)),
+      current.map((draft) =>
+        draft.id === next.id
+          ? {
+              ...draft,
+              ...next,
+              // 保留列表摘要里的派生字段（currency/product_link 等），避免价格/链接显示回退。
+              raw_payload: { ...(draft.raw_payload || {}), ...(next.raw_payload || {}) },
+            }
+          : draft,
+      ),
     );
     setNotice(`商品 #${next.id} 的 SKU 已更新`);
   };
@@ -493,6 +525,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const clearActiveScheme = () => {
+    if (submitting) return;
     setAssignments((current) => {
       const next: Record<number, SchemeKey> = {};
       for (const [id, key] of Object.entries(current)) {
@@ -504,6 +537,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const toggleTemplate = (key: TemplateKey) => {
+    if (submitting) return;
     // 清掉不属于当前模式的残留版式（热更/切模式后可能悄悄占着名额），
     // 超限时给出提示而不是静默不响应。
     const allowed = new Set<string>(templatesForMode(mode).map((item) => item.key));
@@ -523,6 +557,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const addScheme = () => {
+    if (submitting) return;
     if (schemes.length >= MAX_SCHEMES) {
       setNotice(`最多 ${MAX_SCHEMES} 个方案，先删一个再新增`);
       return;
@@ -533,6 +568,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
   };
 
   const removeScheme = () => {
+    if (submitting) return;
     if (schemes.length <= 1) return;
     if (counts[activeKey] > 0 && !window.confirm(`方案 ${activeKey} 有 ${counts[activeKey]} 个已选商品，删除后选择会一起清除，是否继续？`)) {
       return;
@@ -613,14 +649,28 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
         image_generation_count: 4,
         max_parallel_drafts: 8,
       };
+      const signature = JSON.stringify({
+        key: entry.scheme.key,
+        ids: entry.ids,
+        templates: entry.scheme.templates,
+        imageTier: entry.scheme.imageTier,
+        styleTemplate: entry.scheme.styleTemplate,
+        keyInfo: entry.scheme.keyInfo.trim(),
+        mode,
+      });
+      const idempotencyKey =
+        submitKeysRef.current.get(signature)
+        || globalThis.crypto?.randomUUID?.()
+        || `pm-${entry.scheme.key}-${Date.now()}`;
+      submitKeysRef.current.set(signature, idempotencyKey);
       try {
         const data = await ppRequest<SubmitResponse>(ctx, `${API_BASE}/drafts/process`, {
           body,
           headers: {
-            'Idempotency-Key':
-              globalThis.crypto?.randomUUID?.() || `pm-${entry.scheme.key}-${Date.now()}`,
+            'Idempotency-Key': idempotencyKey,
           },
         });
+        submitKeysRef.current.delete(signature);
         collected.push({ key: entry.scheme.key, count: entry.ids.length, taskId: data?.task_id });
         // 只清掉提交成功的方案选择；失败方案保留，方便修正后重试。
         setAssignments((current) => {
@@ -638,9 +688,14 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, mode = 'sin
       setResults([...collected]);
     }
     const succeeded = collected.filter((item) => item.taskId).length;
-    setNotice(`已提交 ${succeeded}/${collected.length} 个方案`);
+    if (succeeded === 0) {
+      setNotice('');
+      setError(collected[0]?.error ? `提交失败：${collected[0].error}` : '提交失败，请稍后重试');
+    } else {
+      setNotice(`已提交 ${succeeded}/${collected.length} 个方案`);
+    }
     setSubmitting(false);
-    await loadDrafts();
+    await loadDrafts(batchIdRef.current);
     void loadBatches();
     const onlyTaskId = collected.length === 1 ? collected[0].taskId : undefined;
     if (succeeded === 1 && onlyTaskId) {

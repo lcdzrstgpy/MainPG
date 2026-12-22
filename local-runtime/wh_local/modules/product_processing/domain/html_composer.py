@@ -120,8 +120,6 @@ def _visual_design_values(
     frame_style = str(design.get("frame_style") or "minimal").strip().lower()
     if frame_style not in {"minimal", "soft", "geometric", "editorial"}:
         frame_style = "minimal"
-    if isinstance(visual_design, dict) and "accent" in supplied_palette and "dark" not in supplied_palette:
-        palette["dark"] = palette["accent"]
     return palette, fonts, icon_style, frame_style
 
 
@@ -501,7 +499,7 @@ def build_feature_cards_html(
 
     items = feature_card_items(cards, callout_parts)
     lines = [line for raw in str(headline or "").splitlines() if (line := filter_copy(raw))]
-    subline, kicker = str(subline or "").strip(), str(kicker or "").strip()
+    subline, kicker = filter_copy(str(subline or "")).strip(), filter_copy(str(kicker or "")).strip()
     with Image.open(BytesIO(hero)) as opened:
         source = opened.convert("RGB")
     layout = feature_cards_layout(
@@ -609,7 +607,7 @@ _MATERIAL_TEMPLATE = """<!doctype html>
                 pointer-events:none;
                 background:linear-gradient(180deg, rgba(0,0,0,.24) 0%, rgba(0,0,0,0) 20%,
                 rgba(0,0,0,0) 72%, rgba(10,11,13,.72) 100%); }
-  .band { position:absolute; left:0; right:0; bottom:0; height:@@BAND_H@@%;
+  .band { position:absolute; left:0; right:0; bottom:0; min-height:@@BAND_H@@%;
           background:linear-gradient(180deg, #17191d 0%, #0a0b0d 100%);
           border-top:.38vw solid var(--accent);
           padding:2.4vw 4vw 2.6vw; display:flex; flex-direction:column; overflow:hidden; }
@@ -2196,9 +2194,12 @@ def build_skeleton_html(
         left_ratio, top_ratio, right_ratio, bottom_ratio = bbox
         center_x = (left_ratio + right_ratio) / 2
         center_y = (top_ratio + bottom_ratio) / 2
-        # S2 照片卡可见宽度 62.2%，S4 可见高度 72.1%
-        pos_x = 0.5 + (center_x - 0.5) / 0.622
-        pos_y = 0.5 + (center_y - 0.5) / 0.721
+        # S2 照片卡可见宽度 62.2%，S4 可见高度 72.1%。
+        # object-fit:cover 可见窗口为 [p*(1-f), p*(1-f)+f]，中心对齐 center 时：
+        # p = (center - f/2) / (1 - f)。
+        f_x, f_y = 0.622, 0.721
+        pos_x = (center_x - f_x / 2) / (1 - f_x)
+        pos_y = (center_y - f_y / 2) / (1 - f_y)
         s2_position = f"{max(0.0, min(1.0, pos_x)) * 100:.1f}% center"
         s4_position = f"center {max(0.0, min(1.0, pos_y)) * 100:.1f}%"
 

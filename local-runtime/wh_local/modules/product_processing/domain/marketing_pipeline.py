@@ -1102,8 +1102,11 @@ def _compose_infographic(
     try:
         if kind == "infographic_details":
             fallback = compose_marketing_image(hero, "use_cases", cleaned)
-        elif details:
-            fallback = compose_feature_cards(hero, details[:2], cleaned)
+        elif details and callout_parts:
+            pair_count = min(2, len(details), len(callout_parts))
+            fallback = compose_feature_cards(
+                hero, details[:pair_count], cleaned, list(callout_parts[:pair_count]),
+            )
         else:
             fallback = compose_marketing_image(hero, "headline_hero", cleaned)
     except Exception:  # noqa: BLE001

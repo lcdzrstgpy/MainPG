@@ -665,7 +665,11 @@ def template_judge_hint(template: str, skeleton: str = "") -> str:
     intent = _TEMPLATE_JUDGE_HINTS.get(key, "")
     from .layout_variants import judge_hint  # noqa: PLC0415
 
-    space = "" if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main"} else judge_hint(skeleton)
+    space = (
+        ""
+        if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main", "material_macro"}
+        else judge_hint(skeleton)
+    )
     return "; ".join(part for part in (intent, space) if part) or _DEFAULT_JUDGE_HINT
 
 _QC_TOLERANCE = (
@@ -813,7 +817,7 @@ def _qc_messages(
                     "3. framing — an intentional macro close-up of the product's real material or "
                     "workmanship; the whole product does not need to be visible and close-up framing "
                     "is expected. Reject only if the depicted material, colour, texture or part clearly "
-                    "contradicts the real reference product.",
+                    "contradicts the real reference product. No people, hands or body parts may appear.",
                 )
     composition_hint = template_judge_hint(template, "") if independent_photo else hints.get(sk, _DEFAULT_JUDGE_HINT)
     content.append(
@@ -995,6 +999,11 @@ def verify_composed_messages(
             "by the photo frame as a failure. Reject only if the close-up clearly contradicts the "
             "real reference product's material, colour or construction, or shows an unrelated product.",
         )
+        rule += (
+            "\nMATERIAL MACRO: Judge only the visible material or part region; do not fail because "
+            "the rest of the product is outside the close-up frame. Reject wrong material, wrong "
+            "colour, invented patterns or unrelated objects. No people, hands or body parts are allowed."
+        )
     rule = rule.replace(
         _QC_SKELETON_HINTS["S3"],
         "a full-bleed product photo with separately added marketing typography; "
@@ -1148,11 +1157,11 @@ def build_prompt(
         )
     else:
         frame_fit = _FRAME_FIT
-    # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认
-    # 套装不能有人）保持纯商品。
+    # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）、套装（用户确认
+    # 套装不能有人）与材质微距（只拍材质本体）保持纯商品。
     media_rules = (
         _MEDIA_RULES_PRODUCT_ONLY
-        if key == "white_main" or int(set_count or 1) > 1
+        if key in {"white_main", "material_macro"} or int(set_count or 1) > 1
         else MEDIA_RULES
     )
     subject_rule = (

@@ -1336,9 +1336,13 @@ def compose_feature_cards(
     items = feature_card_items(cards, callout_parts)
     title_lines = [line for raw in copy.headline.splitlines() if (line := filter_copy(raw))]
     title_lines = title_lines or ["Premium Quality"]
+    subline = filter_copy(str(copy.subline or ""))
     with Image.open(BytesIO(hero_bytes)) as opened:
         source = opened.convert("RGB")
-    layout = feature_cards_layout(source, [part for _, _, part in items], canvas, title_lines=len(title_lines))
+    layout = feature_cards_layout(
+        source, [part for _, _, part in items], canvas,
+        title_lines=len(title_lines), subline=bool(subline),
+    )
     image = Image.new("RGB", (canvas, canvas), "white")
     # 主图槽位铺满：清晰主图居中，其余用同源镜像延展 + 模糊铺满并柔边融合。
     slot_left, slot_top, slot_w, slot_h = layout.hero_slot or layout.hero
@@ -1352,7 +1356,9 @@ def compose_feature_cards(
     accent = (180, 71, 10)
     left, top, width, height = layout.header
     lines = title_lines[:2]
-    line_height = height / len(lines)
+    sub_height = max(1, round(canvas * .028)) if subline else 0
+    title_height = max(1, height - sub_height)
+    line_height = title_height / len(lines)
     for index, line in enumerate(lines):
         title, font = _fit_label_to_cell(
             draw, line.upper(), base_size=max(1, round(canvas * .047)),
@@ -1360,6 +1366,13 @@ def compose_feature_cards(
         )
         draw.text((left, top + (index + .5) * line_height), title,
                   font=font, fill=accent if index else _LIGHT_TEXT, anchor="lm")
+    if subline:
+        sub_text, sub_font = _fit_label_to_cell(
+            draw, subline, base_size=max(1, round(canvas * .019)),
+            min_size=max(1, round(canvas * .013)), max_width=width, bold=False,
+        )
+        draw.text((left, top + title_height + sub_height / 2), sub_text,
+                  font=sub_font, fill=(77, 69, 66), anchor="lm")
 
     badge_r = max(3, round(canvas * .017))
     badge_font = _font(max(1, round(canvas * .021)), bold=True)

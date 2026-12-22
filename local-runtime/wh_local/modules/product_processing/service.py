@@ -6579,8 +6579,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 structure_hint = template_judge_hint(template, skeleton)
                 # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
                 # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-                # 套装仍禁人物（套装精选不能有模特）。
-                people_ok = not is_set_mode
+                # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
+                people_ok = not is_set_mode and template != "material_macro"
                 qc_sink: list[str] = []
                 rejected_candidates: list[bytes] = []
                 usage_action = usage_actions[template]
@@ -6785,7 +6785,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         repair_render = _make_render(
                             structure_hint,
                             qc_issues=repair_qc_sink,
-                            refs_override=template_refs if use_alternate_color else None,
+                            refs_override=template_refs if use_alternate_color and template != "material_macro" else None,
                             judge_override=template_judge_refs if use_alternate_color else None,
                             verify=lambda candidate: self._marketing_candidate_is_clean(
                                 candidate, template_judge_refs, skeleton, ai_notes,
@@ -10992,8 +10992,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         judge_refs = self._marketing_judge_reference_urls(refs)
         # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
         # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-        # 套装仍禁人物（套装精选不能有模特）。
-        people_ok = not is_set_mode
+        # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
+        people_ok = not is_set_mode and template != "material_macro"
 
         def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
             def _one(text: str, refs_in: list[str]) -> bytes:
@@ -19110,6 +19110,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 精选处理：默认替代普通四宫格直接作为轮播（不再产出四宫格裁剪图）；
         # 若调用方仍要四宫格，则精选图追加在其后。失败不拖垮主流程。
         white_main_path = ""
+        marketing_paths: list[str] = []
         locked_marketing_refs: list[str] = []
         marketing_completion: dict[str, Any] = {}
         marketing_candidate_context: dict[str, Any] = {}
@@ -19339,7 +19340,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             self._note_media_unconfigured(ai_notes, "four_grid")
 
         media_blockers: list[str] = []
-        if marketing_enabled:
+        if marketing_enabled and not preflight_only:
             # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 40 积分
             # 全价扣费（审计 P0）。判 attention_required → 结算按 no_return 全额退。
             completed_templates = list(marketing_completion.get("completed") or [])
@@ -23198,9 +23199,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 media=part,
             )
             preview_url = str(asset.get("preview_url") or "")
-            values.append(preview_url)
-            unified_asset_id = self.preview_images.media_asset_id_for_preview_url(
-                preview_url, workspace_id
+            if preview_url:
+                values.append(preview_url)
+            unified_asset_id = (
+                self.preview_images.media_asset_id_for_preview_url(preview_url, workspace_id)
+                if preview_url else ""
             )
             slot = carousel_slots.get(str(getattr(part, "stage", "") or ""))
             if slot and unified_asset_id:
