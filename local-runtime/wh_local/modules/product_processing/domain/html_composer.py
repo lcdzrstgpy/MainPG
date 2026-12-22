@@ -584,6 +584,128 @@ def render_feature_cards(
     return render_html(document, width=size, height=size)
 
 
+# ── 材质工艺海报：AI 微距主图 + 深色标题带 + 材质标签 ──────────────
+
+_MATERIAL_TEMPLATE = """<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:#0a0b0d; }
+  .stage { position:relative; width:100%; height:100%; background:#0a0b0d;
+           font-family:@@BODY_FONT@@; color:#fff; --accent:@@ACCENT@@;
+           --accent-light:@@ACCENT_LIGHT@@; }
+  .photo { position:absolute; left:0; top:0; width:100%; height:@@PHOTO_H@@%;
+           overflow:hidden; background:#101114; }
+  .photo img { width:100%; height:100%; object-fit:cover; display:block; }
+  .photo-veil { position:absolute; left:0; top:0; width:100%; height:@@PHOTO_H@@%;
+                pointer-events:none;
+                background:linear-gradient(180deg, rgba(0,0,0,.24) 0%, rgba(0,0,0,0) 20%,
+                rgba(0,0,0,0) 72%, rgba(10,11,13,.72) 100%); }
+  .band { position:absolute; left:0; right:0; bottom:0; height:@@BAND_H@@%;
+          background:linear-gradient(180deg, #17191d 0%, #0a0b0d 100%);
+          border-top:.38vw solid var(--accent);
+          padding:2.6vw 4vw 2.8vw; display:flex; flex-direction:column; overflow:hidden; }
+  .kicker { display:flex; align-items:center; gap:.7vw; font-family:@@BODY_FONT@@;
+            font-size:1.05vw; font-weight:700; letter-spacing:.34vw; text-transform:uppercase;
+            color:var(--accent-light); margin-bottom:1vw; }
+  .kicker::before { content:""; display:block; width:2.2vw; height:.34vw; flex:none;
+                    background:var(--accent); transform:skewX(-24deg); }
+  h1 { font-family:@@HEAD_FONT@@; font-weight:800; font-style:italic;
+       font-size:5.4vw; line-height:.98; letter-spacing:-.1vw; text-transform:uppercase;
+       color:#fff; overflow-wrap:anywhere; }
+  h1 span { color:var(--accent-light); }
+  .footer { margin-top:auto; display:flex; align-items:flex-end; justify-content:space-between;
+            gap:2vw; }
+  .chips { display:flex; flex-wrap:wrap; gap:.8vw; }
+  .chip { display:flex; align-items:center; gap:.55vw; height:3.3vw; padding:0 1.2vw 0 .55vw;
+          border-radius:999px; background:rgba(255,255,255,.07);
+          border:1px solid rgba(255,255,255,.18); }
+  .chip-num { width:2.2vw; height:2.2vw; border-radius:50%; display:flex; align-items:center;
+              justify-content:center; background:var(--accent); color:#fff;
+              font-size:1.1vw; font-weight:800; flex:none; }
+  .chip-label { font-size:1.25vw; font-weight:800; letter-spacing:.12vw;
+                text-transform:uppercase; white-space:nowrap; }
+  .sub { font-size:1.15vw; line-height:1.3; font-style:italic; color:#a9adb5;
+         text-align:right; max-width:42%; }
+</style></head>
+<body><div class="stage">
+  <div class="photo"><img src="@@HERO@@" alt=""></div>
+  <div class="photo-veil"></div>
+  <div class="band">
+    <div class="kicker">Material &amp; Craftsmanship</div>
+    <h1 data-max-height="@@TITLE_MAX@@" data-min-height="40">@@HEADLINE@@</h1>
+    <div class="footer">
+      <div class="chips">@@CHIPS@@</div>
+      @@SUB@@
+    </div>
+  </div>
+</div></body></html>"""
+
+
+def build_material_macro_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    labels: Sequence[str] = (),
+    size: int = DEFAULT_SIZE,
+    category_id: str = "",
+    style_template: str = "auto",
+) -> str:
+    """材质工艺海报：AI 微距主图 + 深色标题带 + 1–3 个材质标签。"""
+    from .premium_composer import filter_copy  # noqa: PLC0415
+
+    if not hero:
+        raise ValueError("material_macro layout needs a hero image")
+    lines = [
+        line for raw in str(getattr(copy, "headline", "") or "").splitlines()
+        if (line := filter_copy(raw))
+    ]
+    headline = "\n".join(lines) if lines else "Built To Last"
+    subline = filter_copy(str(getattr(copy, "subline", "") or ""))
+    chips = [str(label or "").strip() for label in labels if str(label or "").strip()][:3]
+    head_font, body_font = font_pair(category_id)
+    palette = _promo_palette(category_id, hero)
+    chips_html = "".join(
+        f'<div class="chip"><span class="chip-num">{index}</span>'
+        f'<span class="chip-label">{_escape(label.upper())}</span></div>'
+        for index, label in enumerate(chips, 1)
+    )
+    fields = {
+        "SIZE": int(size),
+        "PHOTO_H": 68,
+        "BAND_H": 32,
+        "TITLE_MAX": max(48, int(size * 0.17)),
+        "HEAD_FONT": head_font,
+        "BODY_FONT": body_font,
+        "ACCENT": palette["accent"],
+        "ACCENT_LIGHT": palette["light"],
+        "HERO": _data_url(hero),
+        "HEADLINE": _headline_html(headline),
+        "CHIPS": chips_html,
+        "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",
+    }
+    return re.sub(r"@@([A-Z_]+)@@", lambda match: str(fields[match[1]]), _MATERIAL_TEMPLATE)
+
+
+def render_material_macro(
+    *,
+    hero: bytes,
+    copy: Any,
+    labels: Sequence[str] = (),
+    size: int = DEFAULT_SIZE,
+    category_id: str = "",
+    style_template: str = "auto",
+) -> bytes:
+    """渲染材质工艺海报；浏览器不可用时抛异常，调用方回退 PIL 海报。"""
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    document = build_material_macro_html(
+        hero=hero, copy=copy, labels=labels, size=size,
+        category_id=category_id, style_template=style_template,
+    )
+    return render_html(document, width=size, height=size)
+
+
 # ── 上图下信息带：icon_grid 专用 ─────────────────────────────────
 #
 # 旧版把照片缩成 58% 的圆角卡片浮在柔和底页中间，商品只剩画面两成多，四周

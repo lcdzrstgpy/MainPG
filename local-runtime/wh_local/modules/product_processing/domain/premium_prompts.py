@@ -78,6 +78,7 @@ _LAYOUT_HINTS = {
     "use_cases": "headline plus four usage scenarios; bullets are short use-case labels",
     "side_rail": "photo on the left with a tall info panel; short feature labels total",
     "feature_cards": "hero photo with four close-up cards; bullets name the key parts",
+    "material_macro": "material and craftsmanship poster: a macro close-up hero with a bold headline and 1-3 short material or workmanship labels; bullets are short material or craft facts",
     "feature_strip": "hero photo with four round detail thumbnails; bullets name the parts",
     "callout_ring": "annotated hero photo; bullets name the annotatable parts",
     "infographic_hero": "full selling-point infographic: a specific product headline, a complete supporting sentence and three distinct factual buyer benefits in the left panel; bottom close-up labels are separate and must not replace the selling points with bare part names",

@@ -1058,7 +1058,7 @@ def test_set_single_template_fallback_rechecks_before_save(
     source = textwrap.dedent(inspect.getsource(ProductProcessingService.generate_marketing_image_api))
     branch = next(node for node in ast.walk(ast.parse(source))
                   if isinstance(node, ast.If)
-                  and ast.unparse(node.test) == "composed and judge_refs and (template not in _SET_TEMPLATES) and (template != 'material_macro')")
+                  and ast.unparse(node.test) == "composed and judge_refs and (template not in _SET_TEMPLATES)")
     branch_source = "\n".join(ast.get_source_segment(source, node) for node in branch.body)
     service = _service()
     qc_seen, layouts = [], []

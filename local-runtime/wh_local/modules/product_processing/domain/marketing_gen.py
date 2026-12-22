@@ -239,9 +239,14 @@ _COMPOSITIONS: dict[str, str] = {
         "Bright soft studio lighting with a delicate rim light, soft gradient backdrop."
     ),
     "material_macro": (
-        "Square clean commercial product photograph of the exact product in the reference images, "
-        "with truthful close material texture, real thickness and physically plausible finish; "
-        "no invented wear, coating or surface treatment."
+        "Extreme macro close-up photograph of the exact product in the reference images, "
+        "filling the frame with its real material and craftsmanship: visible surface texture, "
+        "edges, seams, joints, fasteners and finish. The first reference images are real "
+        "close-up samples cut from the original listing photos; reproduce that same material, "
+        "colour, texture and workmanship without inventing different materials or patterns. "
+        "Directional studio light rakes across the surface with crisp specular highlights, "
+        "rich micro-contrast and shallow depth of field, premium editorial product photography. "
+        "No added text, labels, logos or watermarks."
     ),
     # 信息图 A：完整商品照片由本地按 scene / studio / stack 三结构排版。
     "infographic_hero": (
@@ -645,7 +650,7 @@ _TEMPLATE_JUDGE_HINTS = {
     "infographic_hero": "a complete large product in a natural tabletop scene with window light and a smooth background transition, or centred on a clean pale studio background; local composition handles scene, studio and stack layouts, so no fixed left/right placement, copy-area reservation or generic S1-S4 spacing is required; no lettering, photo frame or inset cards in the photo layer",
     "infographic_details": "a believable real use or wearing scene with the complete product as focal point; prefer the face out of view, an obscured face is allowed, but a visible recognizable face fails",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
-    "material_macro": "clean commercial product photography with truthful material texture; material details are photographic evidence, not invented finish",
+    "material_macro": "a premium macro close-up photograph showcasing the product's real material and craftsmanship (texture, edge, seam, joint, fastener or finish) with an editorial studio look; the whole product need not be visible and close-up framing is intended; the material, colour, texture and finish must match the real references; never accept invented patterns, a different material or added text",
 }
 
 
@@ -767,7 +772,9 @@ def _qc_messages(
         rule = rule.replace(
             "\n\nReturn ONLY JSON", f"\n{usage_action_qc_rule(usage_action)}\nReturn ONLY JSON",
         )
-    independent_photo = photo_layer and template in {"headline_hero", "infographic_hero", "infographic_details", "feature_cards"}
+    independent_photo = photo_layer and template in {
+        "headline_hero", "infographic_hero", "infographic_details", "feature_cards", "material_macro",
+    }
     hints = _QC_SKELETON_HINTS
     if photo_layer:
         hints = _PHOTO_SKELETON_HINTS
@@ -797,6 +804,17 @@ def _qc_messages(
                 "4. composition — @@SKELETON@@. Assess this template's photographic intent, "
                 "not generic S1-S4 placement or reserved copy areas.",
             )
+            if template == "material_macro":
+                rule = rule.replace(
+                    "3. framing — the complete product is fully visible, never cropped; no generic "
+                    "S1-S4 empty margins or text-panel space are required; use the template-specific "
+                    "background and spacing requirements below as photographic guidance, not rejection "
+                    "criteria for blank space, margins or camera angle alone.",
+                    "3. framing — an intentional macro close-up of the product's real material or "
+                    "workmanship; the whole product does not need to be visible and close-up framing "
+                    "is expected. Reject only if the depicted material, colour, texture or part clearly "
+                    "contradicts the real reference product.",
+                )
     composition_hint = template_judge_hint(template, "") if independent_photo else hints.get(sk, _DEFAULT_JUDGE_HINT)
     content.append(
         {
@@ -956,6 +974,27 @@ def verify_composed_messages(
             "physical markings; still report it if it obscures key structure, and reject any "
             "actual mismatch between the detail crop and the reference product."
         )
+    elif template == "material_macro":
+        rule = rule.replace(
+            "4. layout — the image matches the "
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
+            + " layout and keeps the product complete.",
+            "4. layout — a material and craftsmanship poster: a large macro close-up of the "
+            "product's real material or workmanship with a readable title and 1-3 short material "
+            "labels. Close-up framing and partial product visibility are intentional; do not "
+            "require the whole product in frame or a generic S1-S4 photo frame.",
+        )
+        rule = rule.replace(
+            "\nCOMPLETENESS: Inspect the main product photo, not the detail thumbnails. "
+            "Reject obvious clipping of the main product or key structure by the photo frame "
+            "(report 'product clipped by photo frame'). Minor edge contact or clipping of "
+            "decorative details alone is not a failure. Do not confuse deliberate close-up "
+            "thumbnails with the main product photo.",
+            "\nCOMPLETENESS: This is a deliberate material macro close-up poster, so the main "
+            "photo is a close-up and partial visibility is intentional. Do not report clipping "
+            "by the photo frame as a failure. Reject only if the close-up clearly contradicts the "
+            "real reference product's material, colour or construction, or shows an unrelated product.",
+        )
     rule = rule.replace(
         _QC_SKELETON_HINTS["S3"],
         "a full-bleed product photo with separately added marketing typography; "
@@ -1048,7 +1087,9 @@ def build_prompt(
     key = str(template or "")
     style = resolve_style_template(style_template, category_id)
     space_rule = (
-        "" if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main"}
+        "" if key in {
+            "headline_hero", "infographic_hero", "infographic_details", "white_main", "material_macro",
+        }
         else skeleton_space(skeleton)
     )
     composition = _COMPOSITIONS.get(key, _COMPOSITIONS["headline_hero"])
@@ -1083,6 +1124,12 @@ def build_prompt(
         )
     elif key == "infographic_hero":
         fragment = "Clean photographic product layer only; typography and detail cards are added locally."
+    elif key == "material_macro":
+        fragment = (
+            "Premium editorial material study: the background is an out-of-focus extension "
+            "of the product surface or a clean neutral studio surface; no props, no people, "
+            "no hands. " + _promo_lighting(category_id, style_template=style)
+        )
     else:
         fragment = _promo_fragment(
             category_id, style_template="lifestyle" if key in _SCENE_TEMPLATES else style,
@@ -1093,6 +1140,12 @@ def build_prompt(
         frame_fit = _SCENE_FRAME_FIT
     elif key == "infographic_hero":
         frame_fit = "Keep the whole product fully visible and never cropped; local composition controls its final placement."
+    elif key == "material_macro":
+        frame_fit = (
+            "Deliberate extreme macro close-up: the material or workmanship detail fills "
+            "the frame and the whole product does not need to be visible; never show a "
+            "different product or invent a different material."
+        )
     else:
         frame_fit = _FRAME_FIT
     # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认
@@ -1873,22 +1926,18 @@ def parse_material_pick_response(
     strict: bool = False,
 ) -> list[dict[str, Any]]:
     """解析材质候选；strict 区分无效响应和已确认无候选，兼容旧调用。"""
-    import json
     import math
     import re
 
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
+    data = next(
+        (value for value in _iter_json_values(text) if isinstance(value, dict) and "items" in value),
+        None,
+    )
+    if data is None:
         if strict:
             raise ValueError("invalid material evidence response")
         return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        if strict:
-            raise ValueError("invalid material evidence JSON") from None
-        return []
-    items = data.get("items") if isinstance(data, dict) else None
+    items = data.get("items")
     if not isinstance(items, list):
         if strict:
             raise ValueError("material evidence items must be a list")

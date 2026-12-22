@@ -90,8 +90,8 @@ PLANS: dict[str, BlockPlan] = {
     # 细节卡 3 张（2026-12-04 用户口径：细节图只生成 3 次，卡片区按实际张数自适应）。
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=3, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=0, label="使用场景图"),
-    # 可选材质证据版式：只接收服务层提供的真实高清非方形裁切，不走普通细节兜底。
-    "material_macro": BlockPlan("material_macro", hero=False, details=3, label="材质工艺", candidates=1),
+    # 材质工艺：真实证据裁切只作参考图与标签锚点，主视觉由 AI 生成微距质感图。
+    "material_macro": BlockPlan("material_macro", hero=True, details=3, label="材质工艺", candidates=2),
     # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
     # 会降级成对应的单件孪生版式。
@@ -237,7 +237,42 @@ def render_blocks(
             if content and str(label or "").strip()
         ]
         blocks["detail_source"] = "material-source" if blocks["details"] else "material-missing"
-    blocks["hero"] = b"" if plan.template == "material_macro" else render_hero_block(
+        if not blocks["details"]:
+            # 无真实材质证据：不调用 AI 生成、不出图，也不进入普通细节兜底。
+            return blocks
+        labels = [label for _content, label in blocks["details"]]
+        # AI 微距主视觉：真实证据裁片作第一组参考图 + 标签作为材质焦点，
+        # 让生成图严格复刻证据里的材质与工艺，不凭空编造表面纹理。
+        material_refs = [png_data_url(content) for content, _label in blocks["details"]] + list(refs)
+        focus = (
+            f"Material focus: showcase the real {', '.join(labels)} material and workmanship "
+            "visible in the first reference close-ups; keep the exact colour, texture and finish."
+            if labels
+            else "Material focus: showcase the real material and workmanship visible in the reference images."
+        )
+        macro_instructions = " ".join(
+            part for part in (focus, str(instructions or "").strip()) if part
+        )
+        blocks["hero"] = render_hero_block(
+            plan,
+            copy=copy,
+            refs=material_refs,
+            render=render,
+            category_id=category_id,
+            category_seed=category_seed,
+            subject=subject,
+            instructions=macro_instructions,
+            skeleton="",
+            set_count=set_count,
+            pose="",
+            style_template=style_template,
+            hero_override=hero_override,
+            skip_hero=skip_hero,
+            ai_notes=ai_notes,
+        )
+        # 材质证据与普通细节链路隔离：不识别 hero 部位/不切段兜底。
+        return blocks
+    blocks["hero"] = render_hero_block(
         plan,
         copy=copy,
         refs=refs,
@@ -254,9 +289,6 @@ def render_blocks(
         skip_hero=skip_hero,
         ai_notes=ai_notes,
     )
-    if plan.template == "material_macro":
-        # 材质证据与普通细节链路隔离：无证据保持空，不识别 hero 部位/不切段兜底。
-        return blocks
     if plan.details:
         confirmed_details: list[tuple[bytes, str]] = []
         if blocks.get("strict_details") and verified_detail_images and detail_images:
@@ -549,10 +581,41 @@ def compose(
     )
 
     if plan.template == "material_macro":
+        labels = [str(label or "").strip() for _content, label in details if str(label or "").strip()]
         if not details:
             if engine_notes is not None:
                 engine_notes.append("material_macro:skipped:no-material-evidence")
             return None
+        # 1) 有 AI 微距主视觉：走 HTML 海报（失败再走 PIL 海报）。
+        if hero:
+            try:
+                from .html_composer import render_material_macro  # noqa: PLC0415
+
+                rendered = render_material_macro(
+                    hero=hero, copy=copy, labels=labels,
+                    category_id=category_id, style_template=style_template,
+                )
+            except Exception:  # noqa: BLE001 - 浏览器不可用时回退 PIL 海报
+                rendered = None
+            if rendered:
+                if engine_notes is not None:
+                    engine_notes.append("material_macro:html")
+                return rendered
+            try:
+                from .premium_composer import compose_material_macro_poster  # noqa: PLC0415
+
+                rendered = compose_material_macro_poster(hero=hero, copy=copy, labels=labels)
+            except Exception:  # noqa: BLE001 - 海报失败再退回真实证据拼版
+                rendered = None
+            if rendered:
+                if engine_notes is not None:
+                    engine_notes.append("material_macro:poster-pil")
+                return rendered
+        if not details:
+            if engine_notes is not None:
+                engine_notes.append("material_macro:skipped:compose-failed")
+            return None
+        # 2) AI 主图不可用时的兜底：仍用真实证据裁片排版，绝不编造材质。
         try:
             rendered = compose_material_macro(
                 hero, details, copy, closeup=blocks.get("material_level") == "closeup",

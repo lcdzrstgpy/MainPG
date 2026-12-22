@@ -3614,9 +3614,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         requested = list(completion.get("requested") or [])
         completed = list(completion.get("completed") or [])
         missing = [key for key in requested if key not in completed]
-        no_material_evidence = (
-            "material_macro" in missing
-            and "marketing:material_macro:skipped:no-evidence" in ai_notes
+        material_info = completion.get("material")
+        material_reason = (
+            str(material_info.get("reason") or "") if isinstance(material_info, Mapping) else ""
+        )
+        evidence_notes = {
+            f"marketing:material_macro:skipped:{material_reason}" if material_reason else "",
+            "marketing:material_macro:skipped:no-evidence",
+            "marketing:material_macro:skipped:no-visible-evidence",
+        }
+        no_material_evidence = "material_macro" in missing and any(
+            note in ai_notes for note in evidence_notes if note
         )
         if (
             no_material_evidence and missing == ["material_macro"]
@@ -5696,8 +5704,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if scoped_budgets:
             image_budget.protect("white-main", 1)
             for template in selected:
-                if template != "material_macro":
-                    image_budget.protect("hero:" + template, 1)
+                image_budget.protect("hero:" + template, 1)
             if "feature_cards" in selected:
                 image_budget.protect("feature-details", 4)
             if "infographic_hero" in selected:
@@ -6580,7 +6587,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 render = _make_render(
                     structure_hint,
                     qc_issues=qc_sink,
-                    refs_override=template_refs if use_alternate_color else None,
+                    refs_override=template_refs if use_alternate_color and template != "material_macro" else None,
                     judge_override=template_judge_refs if use_alternate_color else None,
                     verify=lambda candidate: self._marketing_candidate_is_clean(
                         candidate,
@@ -6754,7 +6761,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     composed
                     and template_judge_refs
                     and template not in _SET_TEMPLATES
-                    and template != "material_macro"
                 ):
                     # 套装版式是本地位图（全家福/清单/件卡/价值），版式判据（S1-S4）
                     # 与它们结构无关，终检必然报 layout 不符后又被 qc-keep 保留——
@@ -6795,14 +6801,41 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             usage_action=usage_action,
                             rejected_out=repair_rejected_candidates,
                         )
+                        repair_refs = template_refs
+                        repair_instructions = instruction_text
+                        repair_skeleton = skeleton
+                        repair_pose = pose
+                        if template == "material_macro" and material_cards:
+                            from .domain.detail_specs import png_data_url  # noqa: PLC0415
+
+                            labels = [
+                                str(label or "").strip()
+                                for _content, label in material_cards if str(label or "").strip()
+                            ]
+                            repair_refs = [
+                                png_data_url(content) for content, _label in material_cards
+                            ] + list(template_refs)
+                            focus = (
+                                f"Material focus: showcase the real {', '.join(labels)} material "
+                                "and workmanship visible in the first reference close-ups; keep "
+                                "the exact colour, texture and finish."
+                                if labels else
+                                "Material focus: showcase the real material and workmanship "
+                                "visible in the reference images."
+                            )
+                            repair_instructions = " ".join(
+                                part for part in (focus, str(instruction_text or "").strip()) if part
+                            )
+                            repair_skeleton = ""
+                            repair_pose = ""
                         repaired_hero = render_hero_block(
-                            replace(plan, candidates=1), copy=copy, refs=template_refs,
+                            replace(plan, candidates=1), copy=copy, refs=repair_refs,
                             render=lambda prompt, block_refs, _count=1: repair_render(
                                 f"{prompt}\n{correction}", block_refs, 1
                             ),
                             category_id=category_id, category_seed=category_seed,
-                            subject=str(vision_subject or ""), instructions=instruction_text,
-                            skeleton=skeleton, set_count=set_count, pose=pose,
+                            subject=str(vision_subject or ""), instructions=repair_instructions,
+                            skeleton=repair_skeleton, set_count=set_count, pose=repair_pose,
                             style_template=style_template, ai_notes=ai_notes,
                         )
                         if not repaired_hero:
@@ -8422,11 +8455,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes.append("marketing:material:vision-retry")
         if not picked:
             # 合法空列表才是模型确认无素材；无效候选不能当成素材不足放行。
-            import json  # noqa: PLC0415
-            import re  # noqa: PLC0415
+            from .domain.marketing_gen import _iter_json_values  # noqa: PLC0415
 
-            payload = json.loads(re.search(r"\{.*\}", str(text), re.DOTALL).group(0))
-            no_evidence = payload["items"] == []
+            payload = next(
+                (
+                    value for value in _iter_json_values(text)
+                    if isinstance(value, dict) and "items" in value
+                ),
+                None,
+            )
+            no_evidence = payload is not None and payload.get("items") == []
             material_outcome.update(
                 status="skipped" if no_evidence else "failed",
                 reason="no-visible-evidence" if no_evidence else "candidates-rejected",
@@ -9766,6 +9804,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """
         if not content:
             return False
+        if template == "material_macro":
+            # 材质微距注定贴边满幅，留白/占比预检不适用；保真由视觉 QC 把关。
+            return True
         try:
             from .domain.dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
 
@@ -11156,7 +11197,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
-        if composed and not is_set_mode and template != "material_macro":
+        if composed and not is_set_mode:
             if not judge_refs:
                 raise ProductProcessingValidationError("没有可读取的商品质检参考图")
             composed = self._marketing_validate_composed(
@@ -11168,7 +11209,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 alternatives=["S1"] if skeleton != "S1" else [],
                 set_count=set_count, people_ok=people_ok, ai_notes=ai_notes,
             )
-        elif composed and judge_refs and template not in _SET_TEMPLATES and template != "material_macro":
+        elif composed and judge_refs and template not in _SET_TEMPLATES:
             composed = self._marketing_validate_composed(
                 composed, judge_refs, template, skeleton,
                 recompose=lambda layout, contain: compose_plan(

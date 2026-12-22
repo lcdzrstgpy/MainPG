@@ -352,6 +352,42 @@ def test_material_strict_parser_distinguishes_invalid_from_no_evidence(response)
     assert parse_material_pick_response('{"items": []}', 1, strict=True) == []
 
 
+def test_material_parser_tolerates_fenced_json_and_surrounding_text() -> None:
+    text = (
+        "Here are the material picks:\n```json\n"
+        '{"items": [{"index": 0, "label": "Seam", "material": "stitched seam", '
+        '"bbox": [100, 100, 600, 600], "confidence": 0.9}]}\n'
+        "```\nDone."
+    )
+    parsed = parse_material_pick_response(text, 1, strict=True)
+    assert len(parsed) == 1
+    assert parsed[0]["label"] == "Seam"
+
+
+def test_material_poster_pil_fallback_draws_headline_and_labels(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_material_macro_poster
+
+    seen: list[str] = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def text(draw, xy, value, *args, **kwargs):
+        seen.append(str(value))
+        return original_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    rendered = compose_material_macro_poster(
+        _photo_bytes(800, 800),
+        MarketingCopy(headline="Brushed Steel\nBuilt To Last", subline="True texture", bullets=[]),
+        ["Brushed Steel", "Seam Weld"],
+        canvas_size=800,
+    )
+    assert rendered[:2] == b"\xff\xd8"
+    joined = " | ".join(seen)
+    assert "MATERIAL & CRAFTSMANSHIP" in joined
+    assert "BRUSHED STEEL" in joined and "BUILT TO LAST" in joined
+    assert "SEAM WELD" in joined
+
+
 def test_material_closeup_composer_preserves_card_pixels_and_truthful_title(monkeypatch) -> None:
     from wh_local.modules.product_processing.domain import premium_composer as composer
 

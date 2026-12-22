@@ -51,7 +51,7 @@ const SINGLE_TEMPLATES: Array<{ key: TemplateKey; label: string; hint: string }>
   { key: 'infographic_details', label: '真实使用', hint: '满幅真实使用照片，配简短标题和一句场景说明' },
   { key: 'headline_hero', label: '影棚主视觉', hint: '完整商品大主体 + 一句短标题，干净影棚背景，不放小卡片' },
   { key: 'feature_cards', label: '细节标注', hint: '大幅完整商品图 + 1–4 个准确编号和对应局部特写；不可靠就少展示' },
-  { key: 'material_macro', label: '材质工艺', hint: '展示 1–3 张真实材质证据，保持原始纹理、不放大低清裁片；无可靠纹理时不出图' },
+  { key: 'material_macro', label: '材质工艺', hint: '以原图真实材质证据为参考，AI 生成微距质感主图并配 1–3 个材质工艺标签；无可靠纹理时不出图' },
 ];
 
 // 套装专属版式：按套装买家的 5 个问题各司其职，与单件版式完全分开；

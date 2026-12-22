@@ -77,7 +77,8 @@ def test_template_photo_intent_survives_skeleton_safe_areas() -> None:
     assert "Photo safe area:" not in infographic and "left 58%" not in infographic
     assert "lifestyle photograph" in scene and "Photo safe area:" not in scene
     assert "key product structure" in feature and "Photo safe area:" in feature
-    assert "truthful close material texture" in macro
+    assert "Extreme macro close-up" in macro and "real material and craftsmanship" in macro
+    assert "Photo safe area:" not in macro
     assert "real use or wearing scene" in template_judge_hint("infographic_details", "S3")
     assert "prefer the face out of view" in template_judge_hint("infographic_details", "S3")
     assert "clean complete main product photo" in template_judge_hint("feature_cards", "S4")
