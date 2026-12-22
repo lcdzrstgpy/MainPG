@@ -3798,6 +3798,8 @@
 .processing-history-items li.status-completed_with_review .processing-history-status { color: #0f9d78; background: #e7f8f1; }
 .processing-history-items li.status-failed .processing-history-status,
 .processing-history-items li.status-partial_failure .processing-history-status { color: #d9534f; background: #fdeeee; }
+/* 精选历史：部分失败用黄色警示，只有整单失败才用红色 */
+.processing-history-page.is-marketing-history .processing-history-items li.status-partial_failure .processing-history-status { color: #b26a00; background: #fff4e0; }
 .processing-history-items li.status-cancelled .processing-history-status { color: #8c7a5c; background: #f8f2e8; }
 .processing-history-items li.status-running .processing-history-status { color: #0a8fca; background: #e9f5fe; }
 .processing-history-items li.status-running .processing-history-status .iconfont { animation: processing-history-spin 1.6s linear infinite; }
@@ -4760,6 +4762,13 @@
   background: #ffeceb;
   border-color: #efb3ae;
   color: #c0392b;
+}
+
+/* 精选历史：部分失败徽标改为黄色警示，整单失败仍为红色 */
+.processing-history-page.is-marketing-history .verify-badge.status-partial_failure {
+  background: #fff4e0;
+  border-color: #efd19a;
+  color: #a86b00;
 }
 
 .verify-history-foot {
