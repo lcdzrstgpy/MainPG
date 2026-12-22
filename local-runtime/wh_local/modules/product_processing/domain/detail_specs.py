@@ -934,9 +934,11 @@ def parse_selling_detail_plan_lenient(text: str, image_count: int) -> list[dict]
         if len(lines) >= 2 and lines[-1].strip() == "```":
             value = "\n".join(lines[1:-1])
     candidates = [value]
-    match = re.search(r"\{.*\}", value, re.DOTALL)
-    if match and match.group(0) != value:
-        candidates.append(match.group(0))
+    from .marketing_gen import _iter_json_values  # noqa: PLC0415
+
+    for extracted in _iter_json_values(value):
+        if isinstance(extracted, dict) and isinstance(extracted.get("items"), list):
+            candidates.append(json.dumps(extracted, ensure_ascii=False))
     data: dict[str, Any] | None = None
     for candidate in candidates:
         try:

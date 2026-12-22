@@ -3658,6 +3658,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "debug_hint": reference_problem or "参考图读取或主体锁定未通过",
                 "retryable": True,
             }
+        auto_gaps = [
+            label for flag, label in (
+                (completion.get("auto_detail"), "普通详情图"),
+                (completion.get("auto_person"), "人物使用图"),
+            ) if flag is False
+        ]
+        if requested and not missing and auto_gaps:
+            return {
+                "failure_class": "technical_retryable",
+                "error_type": "marketing_auto_media_incomplete",
+                "operator_hint": (
+                    f"精选版式已全部产出，仅{'、'.join(auto_gaps)}未生成。"
+                    "按结算规则只有版式失败才参与退款，本次按完整版式结算；"
+                    "可重新处理补图或直接使用现有图片。"
+                ),
+                "retryable": True,
+            }
         return {
             "failure_class": "technical_retryable",
             "error_type": "marketing_images_incomplete",
@@ -6617,12 +6634,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     rejected_out=rejected_candidates,
                 )
 
-                if not is_set_mode and template != "material_macro":
-                    candidate_recipes[template] = dict(
+                if not is_set_mode:
+                    recipe = dict(
                         plan=replace(plan, candidates=1), copy=copy, refs=template_refs,
                         skeleton=skeleton, pose=pose, structure_hint=structure_hint,
                         usage_action=usage_action, judge_refs=template_judge_refs,
                     )
+                    if template == "material_macro":
+                        # 材质版式依赖真实证据裁片；无证据时不进候选修复队列。
+                        if material_cards:
+                            recipe.update(
+                                material_cards=list(material_cards), skeleton="", pose="",
+                            )
+                        else:
+                            recipe = {}
+                    if recipe:
+                        candidate_recipes[template] = recipe
                 set_template_hero = b""
                 if template in _SET_TEMPLATES:
                     set_template_hero = (
@@ -7300,22 +7327,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if context["ai_notes"] is not None:
                     context["ai_notes"].append("marketing:infographic_hero:topup:missing-selling-details")
                 return ""
+        material_mode = template == "material_macro"
         plan, skeleton = recipe["plan"], recipe["skeleton"]
         usage_action = recipe["usage_action"]
         notes = context["ai_notes"]
         judge_refs = recipe.get("judge_refs") or context["judge_refs"]
-        use_alternate_color = template == context.get("alternate_color_template")
+        people_ok = not material_mode
+        use_alternate_color = template == context.get("alternate_color_template") and not material_mode
         qc_issues: list[str] = []
         render = context["make_render"](
             recipe["structure_hint"], tier=context["tier"], qc_issues=qc_issues,
             refs_override=recipe["refs"] if use_alternate_color else None,
             judge_override=judge_refs if use_alternate_color else None,
             verify=lambda candidate: self._marketing_candidate_is_clean(
-                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
                 issue_sink=qc_issues, usage_action=usage_action, template=template,
             ),
             gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
-            people_ok=True, retry_allowed=False, usage_action=usage_action,
+            people_ok=people_ok, retry_allowed=False, usage_action=usage_action,
         )
         def render_hero(corrective_prompt: str = "") -> bytes:
             def render_candidate(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -7331,26 +7360,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 style_template=context["style_template"], ai_notes=notes,
             )
 
-        recovered_hero = recipe.get("hero", b"") if restored_details else b""
-        hero = studio_hero or recovered_hero or render_hero()
+        recovered_hero = (recipe.get("hero", b"") if restored_details else b"") if not material_mode else b""
+        hero = b"" if material_mode else (studio_hero or recovered_hero or render_hero())
         if (
-            not hero and not studio_hero and qc_issues
+            not material_mode and not hero and not studio_hero and qc_issues
             and context["image_budget"].remaining > 0
         ):
             correction = _qc_correction_prompt(qc_issues[-4:])
             if notes is not None:
                 notes.append(f"marketing:{template}:topup:vision-correction")
             hero = render_hero(correction)
-        if not hero:
-            return ""
-        if not studio_hero and not recovered_hero:
-            hero = _marketing_lift_hero(hero)
+        if not material_mode:
+            if not hero:
+                return ""
+            if not studio_hero and not recovered_hero:
+                hero = _marketing_lift_hero(hero)
         previous = context["winners"].get(template)
-        if previous and pick_best(
+        if previous and hero and pick_best(
             [previous[0], hero],
             complete=lambda messages: context["judge"].complete(messages, timeout=VISION_TIMEOUT_SECONDS),
             structure_hint=recipe["structure_hint"], reference_data_urls=judge_refs,
-            set_count=1, people_ok=True, usage_action=usage_action,
+            set_count=1, people_ok=people_ok, usage_action=usage_action,
         ) != 1:
             return ""
         # 额度紧张时，细节卡可用同一张合格主视觉的真实部位裁片。
@@ -7371,16 +7401,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 style_template=context["style_template"], image_tier=context["tier"],
                 reference_data_url=self._marketing_reference_data_url(context["reference_bytes"])
                 if context["reference_bytes"] else "",
-                ai_notes=notes, pro_state=context["pro_state"], allow_people=True,
+                ai_notes=notes, pro_state=context["pro_state"], allow_people=people_ok,
             )) if (template == "feature_cards" and not use_verified_crops) or (
                 template == "infographic_hero" and len(context["detail_images"]) < plan.details
             ) else None,
             specs_factory=(lambda candidate: context["detail_specs_for"](
                 candidate, int(plan.details), callout=template == "feature_cards",
-            )) if int(plan.details) > 0 else None,
-            style_template=context["style_template"], hero_override=hero,
-            skip_hero=True, ai_notes=notes,
+            )) if int(plan.details) > 0 and not material_mode else None,
+            material_cards=(list(recipe.get("material_cards") or []) if material_mode else None),
+            style_template=context["style_template"],
+            hero_override=(b"" if material_mode else hero),
+            skip_hero=(False if material_mode else True), ai_notes=notes,
         )
+        hero = blocks.get("hero") or hero
+        if not hero:
+            return ""
         blocks["set_count"] = 1
         blocks["visual_design"] = context.get("visual_design")
         if template == "infographic_hero":
@@ -7410,10 +7445,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             repair_render = context["make_render"](
                 recipe["structure_hint"],
                 verify=lambda candidate: self._marketing_candidate_is_clean(
-                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
                     usage_action=usage_action, template=template,
                 ),
-                tier=context["tier"], people_ok=True,
+                tier=context["tier"], people_ok=people_ok,
                 budget_key="qc-repair", retry_allowed=False, usage_action=usage_action,
             )
             correction = _qc_correction_prompt(issues)
@@ -7469,14 +7504,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             details = list(blocks.get("details") or [])
             composed = self._marketing_validate_composed(
                 composed, judge_refs, template, skeleton, recompose=recompose,
-                alternatives=[], set_count=1, people_ok=True, ai_notes=notes,
+                alternatives=[], set_count=1, people_ok=people_ok, ai_notes=notes,
                 usage_action=usage_action, detail_count=len(details),
                 recompose_without_detail=lambda index: compose(
                     plan=plan, copy=recipe["copy"],
                     blocks={**blocks, "details": details[:index] + details[index + 1:]},
                     skeleton=skeleton, style_template=context["style_template"],
                 ),
-                targeted_repair=repair_composed,
+                targeted_repair=(None if material_mode else repair_composed),
             )
         if not composed:
             return ""

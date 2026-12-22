@@ -1032,6 +1032,14 @@ def _iter_json_values(text: str) -> list[Any]:
     return values
 
 
+def _first_json_dict(text: str, required_keys: tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """稳健取第一个 JSON 对象（容忍代码围栏、说明文字、多个 JSON）。"""
+    for value in _iter_json_values(text):
+        if isinstance(value, dict) and (not required_keys or any(key in value for key in required_keys)):
+            return value
+    return None
+
+
 def parse_qc_response(text: str, *, strict: bool = False) -> tuple[bool, list[str]]:
     """Parse QC; composed-image strict mode never treats an invalid verdict as a pass."""
 
@@ -1298,13 +1306,9 @@ def judge_order(
             {"role": "user", "content": content},
         ]
         raw = str(complete(messages) or "")
-        import json
-        import re
-
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not match:
+        data = _first_json_dict(raw, ("scores", "best"))
+        if data is None:
             return fallback
-        data = json.loads(match.group(0))
         scores = data.get("scores")
         if not isinstance(scores, list) or len(scores) < len(candidates):
             best = int(data.get("best", 0))
@@ -1739,17 +1743,10 @@ def build_reference_select_messages(data_urls: list[str]) -> list[dict[str, Any]
 
 def parse_reference_select_response(text: str, count: int) -> list[int]:
     """解析参考图选择结果；非法项丢弃，最多返回 2 个。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
+    data = _first_json_dict(str(text or ""), ("best",))
+    if data is None:
         return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    best = data.get("best") if isinstance(data, dict) else None
+    best = data.get("best")
     if not isinstance(best, list):
         return []
     picked: list[int] = []
@@ -1831,17 +1828,10 @@ def parse_detail_pick_response(
     text: str, count: int, *, limit: int = 4
 ) -> list[tuple[int, str]]:
     """解析细节近景选择：返回 [(图片序号, 部位标签)]，非法项丢弃。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
+    data = _first_json_dict(str(text or ""), ("items",))
+    if data is None:
         return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    items = data.get("items") if isinstance(data, dict) else None
+    items = data.get("items")
     if not isinstance(items, list):
         return []
     picked: list[tuple[int, str]] = []
@@ -2089,14 +2079,8 @@ def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
     import json
     import re
 
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return 1, []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return 1, []
-    if not isinstance(data, dict):
+    data = _first_json_dict(str(text or ""), ("count", "pieces"))
+    if data is None:
         return 1, []
     try:
         count = max(1, min(8, int(data.get("count"))))
@@ -2189,17 +2173,8 @@ def build_scene_check_messages(
 
 def parse_scene_check_response(text: str) -> bool | None:
     """解析场景校验结果；无法解析返回 None（调用方退回数件数硬闸）。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or "ok" not in data:
+    data = _first_json_dict(str(text or ""), ("ok",))
+    if data is None:
         return None
     return bool(data.get("ok"))
 
@@ -2229,17 +2204,8 @@ def build_person_check_messages(image_data_url: str) -> list[dict[str, Any]]:
 
 def parse_person_check_response(text: str) -> bool | None:
     """解析人像检查结果；无法解析返回 None（调用方按有人处理）。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or "person" not in data:
+    data = _first_json_dict(str(text or ""), ("person",))
+    if data is None:
         return None
     return bool(data.get("person"))
 
