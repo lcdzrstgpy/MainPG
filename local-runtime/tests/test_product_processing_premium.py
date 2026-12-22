@@ -846,6 +846,69 @@ def test_parse_callout_response() -> None:
     assert parse_callout_response("nope") == []
 
 
+def test_parse_callout_response_tolerates_fences_aliases_and_bbox_only() -> None:
+    """视觉偶发围栏/别名键/仅 bbox/0-1 坐标，都要能解析出可用点位。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import parse_callout_response
+
+    fenced = (
+        "Here are the parts:\n```json\n"
+        '{"parts": [{"part": "Handle", "center": [0.42, 0.65], '
+        '"bounding_box": [0.3, 0.5, 0.55, 0.8]}]}\n```\nDone.'
+    )
+    parts = parse_callout_response(fenced)
+    assert len(parts) == 1
+    assert parts[0]["label"] == "Handle"
+    assert parts[0]["x"] == pytest.approx(420.0)
+    assert parts[0]["y"] == pytest.approx(650.0)
+    assert parts[0]["bbox"] == pytest.approx([300.0, 500.0, 550.0, 800.0])
+
+    bbox_only = parse_callout_response(
+        '{"details": [{"name": "Blade", "bbox": [200, 100, 600, 300]}]}'
+    )
+    assert len(bbox_only) == 1
+    assert bbox_only[0]["label"] == "Blade"
+    assert (bbox_only[0]["x"], bbox_only[0]["y"]) == pytest.approx((400.0, 200.0))
+
+    two_objects = parse_callout_response(
+        '{"note": "ok"}\n{"parts": [{"label": "Grip", "cx": 700, "cy": 800}]}'
+    )
+    assert len(two_objects) == 1 and two_objects[0]["label"] == "Grip"
+
+
+def test_parse_callout_response_repairs_missing_y_and_salvages_broken_json() -> None:
+    """模型漏写 "y": 键或整体 JSON 截断时，仍要抢救出真实部位与坐标。"""
+    from wh_local.modules.product_processing.domain.marketing_gen import parse_callout_response
+
+    missing_y = (
+        '{"parts": [{"label": "diagonal cutting jaw", "x": 765, 125, '
+        '"bbox": [551, 39, 842, 314]}, {"label": "wire stripping plate", "x": 631, "y": 500}]}'
+    )
+    parts = parse_callout_response(missing_y)
+    assert [part["label"] for part in parts] == ["diagonal cutting jaw", "wire stripping plate"]
+    assert (parts[0]["x"], parts[0]["y"]) == pytest.approx((765.0, 125.0))
+    assert parts[0]["bbox"] == pytest.approx([551.0, 39.0, 842.0, 314.0])
+
+    truncated = (
+        '{"parts": [{"label": "Jaws", "x": 300, "y": 200}, '
+        '{"label": "Pivot", "x": 500, 600, "bbox": [450, 550, 550, 650]} BROKEN'
+    )
+    recovered = parse_callout_response(truncated)
+    labels = {part["label"]: part for part in recovered}
+    assert {"Jaws", "Pivot"} <= set(labels)
+    assert (labels["Pivot"]["x"], labels["Pivot"]["y"]) == pytest.approx((500.0, 600.0))
+
+
+def test_qc_parser_tolerates_fenced_and_trailing_text() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import parse_qc_response
+
+    fenced = '```json\n{"pass": true, "issues": []}\n```\n{"note": "done"}'
+    assert parse_qc_response(fenced, strict=True) == (True, [])
+    assert parse_qc_response('{"note": 1}\n{"pass": false, "issues": ["blur"]}', strict=True) == (
+        False, ["blur"],
+    )
+    assert parse_qc_response('{"pass": "false"}', strict=True)[0] is False
+
+
 def test_callout_prompt_requests_normalized_coordinates_and_crop_box() -> None:
     """标注提示词使用连续 0-1000 坐标，并返回包住部位的归一化裁剪框。"""
     from wh_local.modules.product_processing.domain.marketing_gen import build_callout_messages
@@ -952,9 +1015,9 @@ def test_qc_prompt_requires_product_print_but_rejects_added_text() -> None:
         ["data:image/jpeg;base64,AAAA"], "data:image/jpeg;base64,BBBB", "S1"
     )
     text = messages[1]["content"][-1]["text"]
-    assert "Preserve clear legible physical product markings wherever reproducible" in text
-    assert "never excuse changed spelling when legible" in text
-    assert "Tolerate only microscopic or indistinguishable markings" in text
+    assert "Preserve clearly visible physical product markings" in text
+    assert "Fail only when a prominent clearly legible brand or model text is replaced" in text
+    assert "tolerate small engraved, printed or embossed markings" in text
     assert "intentional and allowed" in text
     assert "Reject fabricated product lettering or copy obscuring key structure" in text
     assert "Temporary retail tags, price labels, barcode stickers and packaging must be absent" in text
@@ -1014,6 +1077,37 @@ def test_marketing_callout_refines_grid_anchor(monkeypatch) -> None:
     assert abs(parts[0]["x"] - 613.2) < 1.0
     assert abs(parts[0]["y"] - 386.8) < 1.0
     assert any(note.startswith("marketing:callout:refined:1/1") for note in notes)
+
+
+def test_marketing_callout_retries_with_structured_prompt_when_first_empty(monkeypatch) -> None:
+    """首套通用提示词空响应时，换结构化标注提示词仍能拿回可用部位。"""
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    class _Fake:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def complete(self, messages, timeout=None):
+            text = messages[1]["content"][-1]["text"]
+            if "This is a close-up crop" in text:
+                return '{"x": 500, "y": 500}'
+            if "pick up to" in text:
+                return "I cannot identify precise parts here."
+            return (
+                '{"parts": [{"label": "Handle", "x": 450, "y": 600, '
+                '"bbox": [300, 450, 600, 750]}]}'
+            )
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _Fake)
+    service = object.__new__(ProductProcessingService)
+    notes: list[str] = []
+
+    parts = service._marketing_callout_parts(_photo_bytes(400), ai_notes=notes)
+
+    assert len(parts) == 1 and parts[0]["label"] == "Handle"
+    assert any(note.startswith("marketing:callout:alt-prompt:1") for note in notes)
+    assert "precise" not in parts[0]
 
 
 def test_marketing_callout_drops_coarse_parts_when_refine_unconfirmed(monkeypatch) -> None:
@@ -2423,6 +2517,7 @@ def _multi_item_service(monkeypatch, *, hero: bytes = b"hero", composed: bytes |
     service._raise_if_task_stopped = lambda *_args, **_kwargs: None
     service._marketing_reference_bytes = lambda _value: _multi_item_source_bytes()
     service._marketing_white_main_from_bytes = lambda _content, **_kwargs: b"local-white"
+    service._marketing_extra_crop_complete = lambda _content: True
     persisted: list[str] = []
 
     def fake_persist(_parts, *_args, **_kwargs):
@@ -2491,6 +2586,38 @@ def test_extra_white_mains_are_skipped_in_set_mode(monkeypatch) -> None:
     )
 
     assert paths == []
+    assert persisted == []
+
+
+def test_extra_white_mains_skip_cut_off_and_incomplete_crops(monkeypatch) -> None:
+    """触边/裁切不完整的框不能出白底图，避免把同件商品的碎片画成独立白底。"""
+    service, persisted = _multi_item_service(monkeypatch)
+    service._marketing_extra_crop_complete = lambda _content: False
+    notes: list[str] = []
+
+    cut_off = [
+        {"name": "main item", "bbox": [0.05, 0.05, 0.45, 0.45], "primary": True},
+        {"name": "edge item", "bbox": [0.55, 0.10, 1.0, 0.50], "primary": False},
+    ]
+    assert service._marketing_extra_white_mains(
+        task_id=1, draft_id=2, workspace_id="local", distinct_items=cut_off,
+        item_source_url="https://img.example/a.jpg", tier="highest",
+        category_id="", category_seed=0,
+        render=lambda *_args, **_kwargs: b"ai-hero",
+        ai_notes=notes, mode="single",
+    ) == []
+    assert "marketing:white-main:extra:1:cut-off" in notes
+
+    notes.clear()
+    incomplete = _extra_items(2)
+    assert service._marketing_extra_white_mains(
+        task_id=1, draft_id=2, workspace_id="local", distinct_items=incomplete,
+        item_source_url="https://img.example/a.jpg", tier="highest",
+        category_id="", category_seed=0,
+        render=lambda *_args, **_kwargs: b"ai-hero",
+        ai_notes=notes, mode="single",
+    ) == []
+    assert "marketing:white-main:extra:1:incomplete-crop" in notes
     assert persisted == []
 
 
@@ -3366,8 +3493,8 @@ def test_scene_check_prompt_and_parse() -> None:
     assert "exactly 3 separate product pieces (Jaws, Grip, Blade)" in text
     assert "Ignore props" in text
     assert "no extra product pieces" in text
-    assert "Preserve clear legible physical product markings wherever reproducible" in text
-    assert "never excuse changed spelling when legible" in text
+    assert "Preserve clearly visible physical product markings" in text
+    assert "Fail only when a prominent clearly legible brand or model text is replaced" in text
     assert "Fail if any person, model, mannequin" in text
 
     assert parse_scene_check_response('{"ok": true}') is True
@@ -3728,8 +3855,9 @@ def test_piece_card_rejects_truncated_candidates_and_accepts_complete_source(mon
     checked: list[str] = []
 
     class Judge:
-        def __init__(self, *, usage_kind):
+        def __init__(self, *, usage_kind, model_id=None):
             assert usage_kind == "vision"
+            assert model_id == "doubao-seed-2-2-turbo-261215"
 
         def complete(self, messages, **kwargs):
             content = messages[0]["content"]
@@ -3773,8 +3901,9 @@ def test_piece_card_complete_check_requires_strict_boolean_json(monkeypatch, res
     service._marketing_vision_data_url = lambda content: "data:image/jpeg;base64,stub"
 
     class Judge:
-        def __init__(self, *, usage_kind):
+        def __init__(self, *, usage_kind, model_id=None):
             assert usage_kind == "vision"
+            assert model_id == "doubao-seed-2-2-turbo-261215"
 
         def complete(self, messages, **kwargs):
             if response is None:
@@ -4453,6 +4582,47 @@ def test_selling_detail_planning_does_not_guess_mixed_coordinates(selling_detail
     assert fake.notes.count("marketing:selling-detail:invalid-plan") == 2
 
 
+def test_selling_detail_planning_uses_lenient_uniform_bbox_fallback(selling_detail_pipeline) -> None:
+    import json
+
+    fake = selling_detail_pipeline
+    items = []
+    for plan in fake.plans:
+        item = {key: value for key, value in plan.items() if key not in ("prompt", "acceptance")}
+        item["bbox"] = [int(round(value * 1000)) for value in plan["bbox"]]
+        items.append(item)
+    response = "```json\n" + json.dumps({"items": items}) + "\n```"
+    crop_verdict = json.dumps({"items": [
+        {"index": index, "pass": True, "issues": []} for index in range(3)
+    ]})
+    fake.responses[:] = [response, response, crop_verdict, *([fake.passed] * 3)]
+
+    result = fake.run()
+
+    assert len(result) == 3
+    assert len(fake.generations) == 3
+    assert len(fake.vision_calls) == 6
+    assert fake.notes.count("marketing:selling-detail:invalid-plan") == 2
+    assert "marketing:selling-detail:lenient-plan:3" in fake.notes
+    assert all(
+        0.0 <= value <= 1.0 for plan in fake.plans_out for value in plan["bbox"]
+    )
+    assert all(plan["prompt"] for plan in fake.plans_out)
+
+
+def test_selling_detail_qc_relaxes_tolerable_markings_and_pose(selling_detail_pipeline) -> None:
+    fake = selling_detail_pipeline
+    fake.responses.extend([
+        '{"pass": false, "issues": ["Engraved size marking blurred at display size"]}',
+        fake.passed, fake.passed,
+    ])
+
+    output = fake.run()
+
+    assert len(output) == 3
+    assert any(note.startswith("marketing:selling-detail:0:relaxed-tolerated:") for note in fake.notes)
+
+
 def test_selling_detail_topup_does_not_redraw_hero_without_detail_evidence() -> None:
     from types import SimpleNamespace
     from wh_local.modules.product_processing import service as module
@@ -4791,6 +4961,10 @@ def test_marketing_images_preserve_template_order_and_reserve_feature_detail_bud
         return True, []
 
     monkeypatch.setattr(pipeline, "compose", compose_with_details)
+    from wh_local.modules.product_processing.domain import studio_poster
+    monkeypatch.setattr(studio_poster, "build_studio_draft", lambda *_a, **_k: b"draft")
+    monkeypatch.setattr(studio_poster, "studio_fusion_layout_issue", lambda *_a, **_k: "")
+    monkeypatch.setattr(studio_poster, "overlay_studio_fusion", lambda raw, *_a, **_k: raw)
     service._marketing_qc_composed = qc_composition
     service._marketing_render = render_with_repair
     service._marketing_hero_margins_ok = lambda *_args, **_kwargs: True
@@ -5839,6 +6013,35 @@ def test_quality_checks_retry_only_technical_failures_on_same_image(monkeypatch,
         assert calls[0] == calls[1]
 
 
+@pytest.mark.parametrize("response,expected", [
+    ('{"pass": false, "issues": ["The blades are open while the reference shows them closed"]}', True),
+    ('{"pass": false, "issues": ["Incorrect size marking: candidate shows 300mm, reference shows 200mm"]}', True),
+    ('{"pass": false, "issues": ["Illegible engraved marking on the metal body"]}', True),
+    ('{"pass": false, "issues": ["Wrong product: candidate shows a different tool"]}', False),
+    ('{"pass": false, "issues": ["Missing attached tassel accessory"]}', False),
+    ('{"pass": false, "issues": ["Visible East Asian face in frame"]}', False),
+    ('{"pass": false, "issues": ["Added promotional text in the corner"]}', False),
+])
+def test_detail_qc_relaxes_only_tolerable_minor_issues(monkeypatch, response, expected) -> None:
+    from types import SimpleNamespace
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing import service as module
+
+    service = object.__new__(module.ProductProcessingService)
+    service._marketing_vision_data_url = lambda content: "candidate"
+    monkeypatch.setattr(module, "detect_chinese_text", lambda content: False)
+    ark_cls = lambda **kwargs: SimpleNamespace(complete=lambda *args, **kwargs: response)
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", ark_cls)
+    monkeypatch.setattr(module, "DoubaoArkClient", ark_cls)
+
+    notes: list[str] = []
+    assert service._detail_photo_ok(b"photo", ["reference"], notes, expected_product_count=1) is expected
+    if expected and '"pass": false' in response:
+        assert any(note.startswith("detail_images:qc:relaxed-tolerated:") for note in notes)
+    if not expected:
+        assert any(note.startswith("detail_images:qc-failed:") for note in notes)
+
+
 def test_detail_qc_unavailable_is_not_pass(monkeypatch) -> None:
     from types import SimpleNamespace
     from wh_local.modules.product_processing import service as module
@@ -5994,7 +6197,10 @@ def material_offline(monkeypatch):
 
     class FakeArk:
         def __init__(self, **kwargs):
-            assert kwargs == {"usage_kind": "vision"}
+            assert kwargs == {
+                "usage_kind": "vision",
+                "model_id": "doubao-seed-2-2-turbo-261215",
+            }
 
         def complete(self, messages, **kwargs):
             state.calls.append((messages, kwargs))

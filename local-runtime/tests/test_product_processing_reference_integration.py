@@ -721,7 +721,7 @@ def test_marketing_identity_corrects_coordinates_once_with_original_images(monke
 
 @pytest.mark.parametrize("bad", [
     "not-json", '{"primary":', {}, _reference_verdict(bbox=[0.1, "0.1", 0.9, 0.9]),
-    _reference_verdict(bbox=[0.1, 0.1, 900, 900]), _reference_verdict(bbox=[0.9, 0.1, 0.1, 0.9]),
+    _reference_verdict(bbox=[0.9, 0.1, 0.1, 0.9]),
     _reference_verdict(product_count=True), _reference_verdict(name=""),
     _reference_verdict(complete="true"), _reference_verdict(confidence="certain"),
     {**_reference_verdict(), "matches": "invalid"},
@@ -738,6 +738,29 @@ def test_marketing_identity_rejects_two_invalid_responses(monkeypatch, bad):
     assert len(calls) == 2
     assert primary == {}
     assert notes[-1].startswith("marketing:reference:identity-failed:invalid-response:")
+
+
+@pytest.mark.parametrize("bad_bbox,expected", [
+    ([0.1, 0.1, 900, 900], [0.1, 0.1, 0.9, 0.9]),
+    ([0.1, 100, 0.9, 900], [0.1, 0.1, 0.9, 0.9]),
+    ([100, 100, 900, 900], [0.1, 0.1, 0.9, 0.9]),
+    ([0.1, 0.1, 0.9, 1.05], [0.1, 0.1, 0.9, 1.0]),
+    ([-0.05, 0.1, 0.9, 0.9], [0.0, 0.1, 0.9, 0.9]),
+])
+def test_marketing_identity_coerces_repeated_wrong_unit_bbox_on_second_attempt(
+    monkeypatch, bad_bbox, expected,
+):
+    """两次都写错 bbox 单位时按比例几何纠偏，不因坐标系写法丢掉整个商品。"""
+    bad = _reference_verdict(bbox=bad_bbox)
+    service, calls = _reference_service(monkeypatch, [bad, bad])
+    notes, primary = [], {}
+    refs = service._marketing_lock_references(
+        "anchor", [], bytes_cache={}, ai_notes=notes, primary_out=primary,
+    )
+    assert refs == ["anchor"]
+    assert len(calls) == 2
+    assert "marketing:reference:bbox-coerced:attempt2" in notes
+    assert primary["bbox"] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(("overrides", "reason"), [

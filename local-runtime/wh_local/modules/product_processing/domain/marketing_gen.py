@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from typing import Any, Callable, Sequence
 
@@ -321,12 +322,14 @@ from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT, REMOVE_RETAIL  # noqa: 
 
 _TAG_STRIP_RULE = f"{KEEP_ON_PRODUCT}. {REMOVE_RETAIL}. "
 _MARKINGS_RULE = (
-    f"{KEEP_ON_PRODUCT}. Preserve clear legible physical product markings wherever reproducible. "
-    "Reject missing, erased, blurred, substituted or misspelled markings when the reference "
-    "lettering is clear and reproducible at the reviewed scale. Tolerate only microscopic or "
-    "indistinguishable markings that cannot be read reliably at that scale; never excuse changed "
-    "spelling when legible. Physical product text must never be erased to pass a text gate. "
-    "The hard gate for added Chinese text is separate from physical product markings."
+    f"{KEEP_ON_PRODUCT}. Preserve clearly visible physical product markings. Judge at normal "
+    "listing display size: tolerate small engraved, printed or embossed markings that are blurred, "
+    "low-resolution, partially illegible, slightly simplified, mis-rendered or omitted at small "
+    "display scale, including tiny size or model numbers, without failing an otherwise faithful "
+    "product. Fail only when a prominent clearly legible brand or model text is replaced by "
+    "different legible text, when product lettering is grossly garbled, or when added advertising "
+    "text, captions, watermarks or invented logos appear. Physical product text must never be erased "
+    "to pass a text gate. The hard gate for added Chinese text is separate from physical product markings."
 )
 
 MEDIA_RULES = (
@@ -671,8 +674,12 @@ _QC_TOLERANCE = (
     "layout or photo-space hint. Require a clear visible defect before rejecting; do not infer "
     "missing or changed small features from blur, reflections or shadows. Still reject a wrong "
     "product, missing or extra set pieces, obvious deformation, clipping or erasure of key functional "
-    "parts, or copy that makes the main product unrecognizable. Keep explicit people and product "
-    "marking rules in force. Return only material issues, not suggestions for improvement.\n"
+    "parts, or copy that makes the main product unrecognizable. Small hardware, screws, pivots, "
+    "rivets, stitch or groove counts, slot widths and tiny surface marks are minor details; do not "
+    "fail for small differences unless a key functional part is obviously missing, deformed or "
+    "redesigned. Natural use poses (for example scissor blades open or closed, levers moved) and "
+    "partial hand occlusion are not failures. Keep explicit people and product marking rules in "
+    "force. Return only material issues, not suggestions for improvement.\n"
 )
 
 
@@ -958,21 +965,32 @@ def verify_composed_messages(
     return messages
 
 
+def _iter_json_values(text: str) -> list[Any]:
+    """从模型回复里稳健提取 JSON 值：容忍代码围栏、前后说明和多个对象。"""
+    import json
+
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    for match in re.finditer(r"[\[{]", raw):
+        try:
+            value, _end = decoder.raw_decode(raw, match.start())
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if value not in values:
+            values.append(value)
+    return values
+
+
 def parse_qc_response(text: str, *, strict: bool = False) -> tuple[bool, list[str]]:
     """Parse QC; composed-image strict mode never treats an invalid verdict as a pass."""
 
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or ""), re.DOTALL)
     invalid = (False, ["invalid quality check response"]) if strict else (True, [])
-    if not match:
-        return invalid
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return invalid
-    if not isinstance(data, dict):
+    dicts = [value for value in _iter_json_values(text) if isinstance(value, dict)]
+    data = next((value for value in dicts if "pass" in value), dicts[0] if dicts else None)
+    if data is None:
         return invalid
     if strict and type(data.get("pass")) is not bool:
         return invalid
@@ -1414,42 +1432,164 @@ def build_detail_parts_messages(
     ]
 
 
-def parse_callout_response(text: str) -> list[dict]:
-    import json
-    import re
+def _callout_number(value: Any, *, percent_scale: bool = True) -> float | None:
+    """解析坐标数字：兼容数字字符串与 '45%' 写法。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        percent = text.endswith("%")
+        if percent:
+            text = text[:-1].strip()
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if percent and percent_scale:
+            number *= 10.0
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    parts_raw = data.get("parts") if isinstance(data, dict) else None
-    if not isinstance(parts_raw, list):
-        return []
+
+def _callout_xy(item: dict) -> tuple[float, float] | None:
+    """读取点位坐标：兼容 x/y、center/position/point/coordinates 等别名。"""
+    for key in ("x", "center_x", "cx"):
+        for y_key in ("y", "center_y", "cy"):
+            if key in item and y_key in item:
+                x = _callout_number(item.get(key))
+                y = _callout_number(item.get(y_key))
+                if x is not None and y is not None:
+                    return x, y
+    for key in ("center", "position", "point", "coordinates", "coord"):
+        value = item.get(key)
+        if isinstance(value, dict):
+            pair = _callout_xy(value)
+            if pair:
+                return pair
+        elif isinstance(value, (list, tuple)) and len(value) >= 2:
+            x = _callout_number(value[0])
+            y = _callout_number(value[1])
+            if x is not None and y is not None:
+                return x, y
+    return None
+
+
+def _repair_callout_json(text: str) -> str:
+    """修复视觉 JSON 常见小毛病：漏写 "y": 键、尾随逗号。"""
+    raw = str(text or "")
+    raw = re.sub(
+        r'("x"\s*:\s*-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(\s*[,}\]])',
+        r'\1, "y": \2\3',
+        raw,
+    )
+    raw = re.sub(r",\s*([}\]])", r"\1", raw)
+    return raw
+
+
+def _find_callout_parts(text: str) -> list | None:
+    for data in _iter_json_values(text):
+        if isinstance(data, dict):
+            for key in ("parts", "details", "items", "components", "features"):
+                candidate = data.get(key)
+                if isinstance(candidate, list):
+                    return candidate
+        elif isinstance(data, list) and any(isinstance(entry, dict) for entry in data):
+            return data
+    return None
+
+
+def _normalize_callout_item(item: dict) -> dict | None:
+    bbox_value = item.get("bbox") or item.get("bounding_box") or item.get("box")
+    bbox: list[float] = []
+    if isinstance(bbox_value, (list, tuple)) and len(bbox_value) == 4:
+        try:
+            numbers = [_callout_number(value) for value in bbox_value]
+            if all(number is not None for number in numbers):
+                if max(numbers) <= 1.0 and any(0 < number < 1 for number in numbers):
+                    numbers = [number * 1000.0 for number in numbers]
+                bbox = [max(0.0, min(1000.0, float(number))) for number in numbers]
+        except (TypeError, ValueError):
+            bbox = []
+        if bbox and not (bbox[2] > bbox[0] and bbox[3] > bbox[1]):
+            bbox = []
+    pair = _callout_xy(item)
+    if pair is None and bbox:
+        pair = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
+    if pair is None:
+        return None
+    x, y = pair
+    # 视觉偶尔返回 0-1 归一化坐标：统一换算到 0-1000。
+    if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+        x, y = x * 1000.0, y * 1000.0
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        return None
+    label = str(
+        item.get("label") or item.get("part") or item.get("name")
+        or item.get("feature") or item.get("title") or ""
+    ).strip()[:28] or "Detail"
+    return {"label": label, "x": x, "y": y, "bbox": bbox}
+
+
+def _extract_callout_fields(fragment: str) -> dict:
+    """JSON 整体损坏时，从单个部位对象碎片里按字段抢救。"""
+    data: dict[str, Any] = {}
+    label_match = re.search(
+        r'"(?:label|part|name|feature|title)"\s*:\s*"([^"]*)"', fragment
+    )
+    if label_match:
+        data["label"] = label_match.group(1)
+    xy_match = re.search(
+        r'"x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)',
+        fragment,
+    )
+    if xy_match:
+        data["x"] = float(xy_match.group(1))
+        data["y"] = float(xy_match.group(2))
+    bbox_match = re.search(
+        r'"(?:bbox|bounding_box|box)"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*'
+        r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]',
+        fragment,
+    )
+    if bbox_match:
+        data["bbox"] = [float(bbox_match.group(index)) for index in range(1, 5)]
+    return data
+
+
+def parse_callout_response(text: str) -> list[dict]:
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    parts_raw = _find_callout_parts(raw)
+    if parts_raw is None and repaired != raw:
+        parts_raw = _find_callout_parts(repaired)
     parts: list[dict] = []
-    for item in parts_raw[:8]:
-        if not isinstance(item, dict):
+    if parts_raw is not None:
+        for item in parts_raw[:8]:
+            if not isinstance(item, dict):
+                continue
+            entry = _normalize_callout_item(item)
+            if entry:
+                parts.append(entry)
+    if parts:
+        return parts
+    # 整体 JSON 损坏（缺键/缺逗号/截断）时按单个部位对象碎片抢救。
+    for fragment in re.findall(r"\{[^{}]*\}", repaired):
+        if not any(key in fragment for key in ('"x"', '"y"', '"bbox"', '"label"')):
             continue
         try:
-            x = float(item.get("x"))
-            y = float(item.get("y"))
-        except (TypeError, ValueError):
-            continue
-        if not (0 <= x <= 1000 and 0 <= y <= 1000):
-            continue
-        label = str(item.get("label") or "").strip()[:28] or "Detail"
-        bbox_value = item.get("bbox")
-        bbox: list[float] = []
-        if isinstance(bbox_value, list) and len(bbox_value) == 4:
-            try:
-                bbox = [max(0.0, min(1000.0, float(value))) for value in bbox_value]
-            except (TypeError, ValueError):
-                bbox = []
-            if bbox and not (bbox[2] > bbox[0] and bbox[3] > bbox[1]):
-                bbox = []
-        parts.append({"label": label, "x": x, "y": y, "bbox": bbox})
+            data = json.loads(fragment)
+        except Exception:  # noqa: BLE001
+            data = _extract_callout_fields(fragment)
+        if isinstance(data, dict):
+            entry = _normalize_callout_item(data)
+            if entry:
+                parts.append(entry)
+        if len(parts) >= 8:
+            break
     return parts
 
 
@@ -1484,26 +1624,22 @@ def build_callout_refine_messages(crop_data_url: str, label: str) -> list[dict[s
 
 def parse_callout_refine_response(text: str) -> tuple[float, float] | None:
     """解析局部精修坐标；模型说看不见（-1）或返回非法值时返回 None。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    try:
-        x = float(data.get("x"))
-        y = float(data.get("y"))
-    except (TypeError, ValueError):
-        return None
-    if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
-        return None
-    return x, y
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    values = [*_iter_json_values(raw), *_iter_json_values(repaired)]
+    for data in values:
+        if not isinstance(data, dict):
+            continue
+        pair = _callout_xy(data)
+        if pair is None:
+            continue
+        x, y = pair
+        if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+            x, y = x * 1000.0, y * 1000.0
+        if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+            continue
+        return x, y
+    return None
 
 
 # ── 参考图选择：从原始轮播里挑最干净的 1–2 张给生图模型 ─────────────────

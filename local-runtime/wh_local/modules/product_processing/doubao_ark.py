@@ -11,7 +11,13 @@ from .server_ai_proxy import granted_key
 
 
 API_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+# 普通模式/兼容旧调用保留原模型；精选视觉与文本模型使用更强的 turbo 档。
 MODEL_ID = "doubao-seed-2-1-lite-260915"
+GENERAL_VISION_MODEL_ID = MODEL_ID
+TEXT_MODEL_ID = "doubao-seed-2-2-turbo-261215"
+# 精选处理（marketing）视觉理解专用模型：部位定位、参考图筛选、卖点规划、
+# 候选/成图/自动详情质检统一使用；不改变普通模式主体识别。
+MARKETING_VISION_MODEL_ID = "doubao-seed-2-2-turbo-261215"
 # 服务端单次上游文本调用上限是 240s（多 SKU 翻译分批时经常远超 60s）。客户端若沿用
 # 60s 会在服务端仍在处理时放弃，随后的重试立即命中网关
 # 409「identical gateway request is already in progress」，重试预算被白白耗尽。
@@ -133,7 +139,12 @@ class DoubaoArkClient:
     任务并把具体原因上报服务器。
     """
 
-    def __init__(self, usage_kind: str = "text") -> None:  # usage_kind 保留以兼容既有调用签名
+    def __init__(
+        self,
+        usage_kind: str = "text",
+        *,
+        model_id: str | None = None,
+    ) -> None:  # usage_kind 保留以兼容既有调用签名
         self.granted_key = granted_key("ark")
         if not self.granted_key:
             raise DoubaoArkError(
@@ -144,6 +155,13 @@ class DoubaoArkClient:
         self.direct = True
         # Compatibility for existing diagnostics; never logs the real key.
         self.api_key = self.granted_key
+        if model_id:
+            self.model_id = str(model_id).strip() or MODEL_ID
+        elif str(usage_kind or "").strip().lower() == "vision":
+            # 通用主体识别默认仍用原模型；只有精选链路显式传 MARKETING_VISION_MODEL_ID。
+            self.model_id = GENERAL_VISION_MODEL_ID
+        else:
+            self.model_id = TEXT_MODEL_ID
 
     def complete(
         self, messages: list[dict[str, Any]], *, timeout: float = REQUEST_TIMEOUT_SECONDS
@@ -163,7 +181,7 @@ class DoubaoArkClient:
                     "User-Agent": USER_AGENT,
                 },
                 json={
-                    "model": MODEL_ID,
+                    "model": self.model_id,
                     "messages": messages,
                     # 深度思考统一关闭：本模块都是识别/改写/翻译类请求，开深度思考只会让
                     # 单条商品处理多等数十秒（与 POD 模块保持同一策略）。

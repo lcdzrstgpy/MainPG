@@ -64,7 +64,7 @@ from .doubao_vision import (
     append_subject_analysis,
     subject_analysis_from_dict,
 )
-from .doubao_ark import DoubaoArkClient
+from .doubao_ark import DoubaoArkClient, MARKETING_VISION_MODEL_ID
 from .doubao_text import (
     MODEL_ID as DOUBAO_TEXT_MODEL_ID,
     PROMPT_VERSION as DOUBAO_TEXT_PROMPT_VERSION,
@@ -4257,6 +4257,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         整图先用 3×3 锚点粗定位，再逐点裁局部并精修；只有精修成功的坐标返回。
         提示词使用商品通用部位，不限定工具品类。"""
         from .domain.marketing_gen import (
+            build_callout_messages,
             build_detail_parts_messages,
             parse_callout_response,
         )  # noqa: PLC0415
@@ -4270,32 +4271,54 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             target = max(1, min(4, int(limit)))
             candidate_limit = min(8, target * 2)
-            messages = build_detail_parts_messages(
-                self._marketing_vision_data_url(hero_bytes), limit=candidate_limit
-            )
-            last_error: Exception | None = None
-            for attempt in range(1, 3):
-                try:
-                    text = DoubaoArkClient(usage_kind="vision").complete(
-                        messages, timeout=VISION_TIMEOUT_SECONDS
-                    )
-                    last_error = None
-                    parts = parse_callout_response(text)[:candidate_limit]
-                    if parts:
-                        break
+            data_url = self._marketing_vision_data_url(hero_bytes)
+            last_raw = ""
+
+            def _ask(
+                messages: list[dict], attempts: int = 2
+            ) -> tuple[list[dict], Exception | None, str]:
+                error: Exception | None = None
+                raw_text = ""
+                for attempt in range(attempts):
+                    try:
+                        text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
+                            messages, timeout=VISION_TIMEOUT_SECONDS
+                        )
+                    except DoubaoArkError as exc:
+                        error = exc
+                        if not exc.retryable or attempt + 1 >= attempts:
+                            break
+                        continue
+                    error = None
+                    raw_text = text
                     # 空结果也再试一次：模型偶尔返回空数组/无法定位，
                     # 直接放弃会让信息图的细节卡与编号引线全部退化。
-                    if attempt >= 2:
-                        break
-                except DoubaoArkError as exc:
-                    last_error = exc
-                    if not exc.retryable or attempt >= 2:
-                        break
+                    parsed = parse_callout_response(text)[:candidate_limit]
+                    if parsed:
+                        return parsed, None, text
+                return [], error, raw_text
+
+            parts, last_error, last_raw = _ask(
+                build_detail_parts_messages(data_url, limit=candidate_limit)
+            )
+            if not parts and last_error is None:
+                # 第一次提示词空响应时换更结构化的标注提示词（含 bbox 约束）再试，
+                # 提高不同主图上的视觉定位稳定性。
+                parts, last_error, alt_raw = _ask(
+                    build_callout_messages(data_url, limit=target), attempts=1
+                )
+                if parts and ai_notes is not None:
+                    ai_notes.append(f"marketing:callout:alt-prompt:{len(parts)}")
+                if alt_raw:
+                    last_raw = alt_raw
             if last_error is not None and ai_notes is not None:
                 error_kind = str(getattr(last_error, "error_kind", "") or "unknown")
                 ai_notes.append(f"marketing:callout:error:{error_kind}:{str(last_error)[:140]}")
             elif not parts and ai_notes is not None:
                 ai_notes.append("marketing:callout:no-parts-in-response")
+                snippet = " ".join(str(last_raw or "").split())[:140]
+                if snippet:
+                    ai_notes.append(f"marketing:callout:empty-raw:{snippet}")
         except Exception as exc:  # noqa: BLE001
             parts = []
             if ai_notes is not None:
@@ -4353,6 +4376,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         失败返回空表；严格 AI 特写不能用包围盒切段冒充真实部位。
         """
         from .domain.marketing_gen import (  # noqa: PLC0415
+            build_callout_messages,
             build_detail_parts_messages,
             parse_callout_response,
         )
@@ -4362,11 +4386,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not hero_bytes:
             return []
         try:
-            messages = build_detail_parts_messages(
-                self._marketing_vision_data_url(hero_bytes)
-            )
+            data_url = self._marketing_vision_data_url(hero_bytes)
+            messages = build_detail_parts_messages(data_url)
             for _attempt in range(2):
-                text = DoubaoArkClient(usage_kind="vision").complete(
+                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     messages, timeout=VISION_TIMEOUT_SECONDS
                 )
                 parts = parse_callout_response(text)
@@ -4374,6 +4397,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if ai_notes is not None:
                         ai_notes.append(f"marketing:detail-parts:{len(parts)}")
                     return parts
+            # 通用提示词空响应时换结构化标注提示词兜底再试一次。
+            alt_messages = build_callout_messages(data_url, limit=4)
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
+                alt_messages, timeout=VISION_TIMEOUT_SECONDS
+            )
+            parts = parse_callout_response(text)
+            if parts:
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:detail-parts:{len(parts)}")
+                return parts
         except Exception as exc:  # noqa: BLE001 - 识别失败退回包围盒切段
             if ai_notes is not None:
                 ai_notes.append(f"marketing:detail-parts:error:{str(exc)[:80]}")
@@ -4429,7 +4462,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 return item
             label = str(item.get("label") or "").strip() or "the part"
             try:
-                text = DoubaoArkClient(usage_kind="vision").complete(
+                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     build_callout_refine_messages(
                         self._marketing_vision_data_url(crop), label
                     ),
@@ -4713,7 +4746,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if not reference_urls:
             return not usage_action
         try:
-            text = DoubaoArkClient(usage_kind="vision").complete(
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 verify_candidate_messages(
                     reference_urls,
                     self._marketing_vision_data_url(candidate),
@@ -4775,7 +4808,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 'set "uncertain" if product text and advertising coexist or any text is unclear. '
                 '{"text_kind":"product|advertising|uncertain"}'
             )
-            response = DoubaoArkClient(usage_kind="vision").complete(
+            response = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 [
                     {"role": "user", "content": [
                         {"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(content)}},
@@ -4865,8 +4898,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
     def _marketing_studio_once(
         self, *, processor, refs: list[str], judge_refs: list[str], copy,
-        variant_seed: int, render_state, tier: str, task_id: int, draft_id: int,
-        workspace_id: str, ai_notes: list[str] | None,
+        variant_seed: int, render_state, retry_state, tier: str, task_id: int, draft_id: int,
+        workspace_id: str, ai_notes: list[str] | None, completion_out: dict[str, Any] | None = None,
+        rescue_refs: Sequence[bytes] | None = None,
     ) -> tuple[bytes, bool, bytes]:
         import base64  # noqa: PLC0415
         from pathlib import Path  # noqa: PLC0415
@@ -4875,7 +4909,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .domain.premium_composer import MarketingCopy  # noqa: PLC0415
         from .domain.studio_poster import (  # noqa: PLC0415
             STUDIO_FUSION_PROMPT, build_studio_draft, compose_studio_fallback,
-            overlay_studio_copy, studio_failure_is_layout_only,
+            overlay_studio_fusion, studio_failure_is_layout_only,
+            studio_fusion_layout_issue,
         )
         from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
 
@@ -4896,39 +4931,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append("marketing:headline_hero:source-unavailable")
             return b"", False, b""
+        if completion_out is not None:
+            completion_out.pop("single_attempt_templates", None)
         draft = build_studio_draft(original, backdrop)
         data_url = lambda content, mime: f"data:{mime};base64," + base64.b64encode(content).decode("ascii")
         fusion_refs = [source_ref, data_url(draft, "image/png")]
         plate = Path(__file__).resolve().parents[2] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
         if plate.is_file():
             fusion_refs.append(data_url(plate.read_bytes(), "image/jpeg"))
-        if ai_notes is not None:
-            ai_notes.append("marketing:headline_hero:single-attempt")
-        photo = None
-        raw = b""
-        candidate = b""
-        issues: list[str] = []
-        qc_failed = False
-        try:
-            photo = self._marketing_render(
-                processor, STUDIO_FUSION_PROMPT, fusion_refs, ai_notes, render_state,
-                tier=tier, single_attempt=True,
-            )
-            raw = bytes(getattr(photo, "content", b"") or b"")
-            if raw:
-                candidate = overlay_studio_copy(raw, copy, backdrop)
-                passed, issues = self._marketing_qc_composed(
-                    candidate, judge_refs, "headline_hero", "S2", ai_notes, people_ok=False,
-                )
-                qc_failed = not passed and issues != ["composed quality check unavailable"]
-                if passed:
-                    return candidate, True, raw
-            else:
-                issues = ["image generation returned no image"]
-        except _TaskControlStopped:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 单次出图失败仅本地兜底
-            issues = [f"studio generation or verification unavailable: {type(exc).__name__}"]
+
         def retain_failed(
             content: bytes, reasons: list[str], provider: str, model: str,
             *, qc_rejected: bool,
@@ -4952,34 +4963,155 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:headline_hero:persist-failed:{type(exc).__name__}")
 
-        if raw:
-            if not qc_failed and not issues:
-                issues = ["studio candidate composition unavailable"]
-            retain_failed(
-                candidate or raw, issues,
-                getattr(photo, "provider", "") or "ai-photo",
-                getattr(photo, "model", "") or "studio-fusion",
-                qc_rejected=qc_failed,
-            )
-        source = original
-        used_ai_subject = False
-        if raw and studio_failure_is_layout_only(issues):
-            from .domain.html_composer import studio_product_cutout  # noqa: PLC0415
+        def retain_failed_candidates(records) -> None:
+            for rejected, _raw, photo, candidate_issues, rejected_qc_failed in records:
+                retain_failed(
+                    rejected, candidate_issues,
+                    getattr(photo, "provider", "") or "ai-photo",
+                    getattr(photo, "model", "") or "studio-fusion",
+                    qc_rejected=rejected_qc_failed,
+                )
+
+        candidates: list[tuple[bytes, bytes, Any, list[str], bool]] = []
+        issues: list[str] = []
+        for attempt in range(2):
             try:
-                foreground = studio_product_cutout(raw)
+                photo = self._marketing_render(
+                    processor, STUDIO_FUSION_PROMPT, fusion_refs, ai_notes,
+                    render_state if attempt == 0 else retry_state, tier=tier,
+                )
             except _TaskControlStopped:
                 raise
-            except Exception:  # noqa: BLE001 - 抠图不可用时保守使用原商品
-                foreground = None
-            if foreground:
-                source = foreground
-                used_ai_subject = True
+            except Exception as exc:  # noqa: BLE001 - 候选耗尽后再进入安全本地回退
+                issues.append(f"studio generation unavailable: {type(exc).__name__}")
+                continue
+            raw = bytes(getattr(photo, "content", b"") or b"")
+            if not raw:
+                issues.append("image generation returned no image")
+                continue
+            try:
+                fusion_issue = studio_fusion_layout_issue(raw)
+            except _TaskControlStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 构图检查异常时该候选不合格
+                fusion_issue = f"studio fusion layout check unavailable: {type(exc).__name__}"
+            if fusion_issue:
+                issues = [fusion_issue]
+                candidates.append((raw, raw, photo, issues, True))
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:layout-rejected")
+                continue
+            try:
+                candidate = overlay_studio_fusion(raw, copy, backdrop)
+                passed, candidate_issues = self._marketing_qc_composed(
+                    candidate, judge_refs, "headline_hero", "S2", ai_notes,
+                    people_ok=False, usage_action="",
+                )
+            except _TaskControlStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 下一张独立候选仍可继续
+                candidate = raw
+                passed, candidate_issues = False, [f"composed quality check unavailable: {type(exc).__name__}"]
+            if passed:
+                retain_failed_candidates(candidates)
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:pass")
+                return candidate, True, raw
+            issues = list(candidate_issues or ["studio candidate quality check failed"])
+            candidates.append((candidate, raw, photo, issues, issues != ["composed quality check unavailable"]))
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:fail")
+        if completion_out is not None:
+            completion_out["single_attempt_templates"] = ["headline_hero"]
         if ai_notes is not None:
-            ai_notes.append("marketing:headline_hero:local-fallback:" + ("ai-subject" if used_ai_subject else "original"))
-        fallback = compose_studio_fallback(source, copy, backdrop)
-        passed, fallback_issues = self._marketing_qc_composed(
-            fallback, judge_refs, "headline_hero", "S2", ai_notes, people_ok=False,
+            ai_notes.append("marketing:headline_hero:candidates-exhausted:2")
+        retain_failed_candidates(candidates)
+        layout_failure = len(candidates) == 2 and all(
+            studio_failure_is_layout_only(candidate_issues)
+            or (
+                bool(candidate_issues)
+                and all(
+                    str(issue).strip().startswith("studio fusion product ")
+                    for issue in candidate_issues
+                )
+            )
+            for _candidate, _raw, _photo, candidate_issues, _qc_failed in candidates
         )
+        source = b""
+        fallback_origin = ""
+        if layout_failure:
+            from .domain.html_composer import studio_product_cutout  # noqa: PLC0415
+
+            def _cutout(content: bytes) -> bytes:
+                if not content:
+                    return b""
+                try:
+                    return studio_product_cutout(content) or b""
+                except _TaskControlStopped:
+                    raise
+                except Exception:  # noqa: BLE001 - 蒙版不可用时继续尝试下一来源
+                    return b""
+
+            def _padded_cutout(content: bytes) -> bytes:
+                if not content:
+                    return b""
+                try:
+                    from .domain.dimension_source_reuse import clean_product_canvas  # noqa: PLC0415
+
+                    padded = clean_product_canvas(
+                        content, side=1600, model_name="u2netp"
+                    ) or b""
+                except Exception:  # noqa: BLE001 - 蒙版不可用按无抠图处理
+                    padded = b""
+                return _cutout(padded) if padded else b""
+
+            # 1) 布局被拒的 AI 融合候选主体（仅当候选主体本身可抠时）
+            for _candidate, raw, _photo, _candidate_issues, _qc_failed in candidates:
+                source = _cutout(raw)
+                if source:
+                    fallback_origin = "ai-subject"
+                    break
+            # 2) 同商品其它版式已通过终检的干净 hero：单商品完整，优先于可能是
+            #    场景/拼图的原始参考图；仍走影棚底板 + 成图终检。
+            if not source and rescue_refs:
+                for rescue in rescue_refs:
+                    source = _cutout(rescue)
+                    if source:
+                        fallback_origin = "approved-hero-subject"
+                        break
+                    source = _padded_cutout(rescue)
+                    if source:
+                        fallback_origin = "padded-approved-hero-subject"
+                        break
+            # 3) 原始商品参考图（直接抠图 → 补白居中后再抠）
+            if not source and original:
+                source = _cutout(original)
+                if source:
+                    fallback_origin = "reference-subject"
+                else:
+                    source = _padded_cutout(original)
+                    if source:
+                        fallback_origin = "padded-reference-subject"
+        if not source:
+            if ai_notes is not None:
+                ai_notes.append("marketing:headline_hero:local-fallback:skipped-no-cutout")
+            return b"", False, b""
+        if ai_notes is not None:
+            ai_notes.append(
+                f"marketing:headline_hero:local-fallback:{fallback_origin or 'ai-subject'}"
+            )
+        try:
+            fallback = compose_studio_fallback(source, copy, backdrop)
+            passed, fallback_issues = self._marketing_qc_composed(
+                fallback, judge_refs, "headline_hero", "S2", ai_notes,
+                people_ok=False, usage_action="",
+            )
+        except _TaskControlStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 抠图合成异常不回退到原图
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:headline_hero:cutout-compose-failed:{type(exc).__name__}")
+            return b"", False, b""
         if not passed:
             retain_failed(
                 fallback, fallback_issues, "local-synthesis", "studio-poster",
@@ -5019,7 +5151,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         for attempt in range(2):
             try:
-                text = DoubaoArkClient(usage_kind="vision").complete(
+                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     messages, timeout=VISION_TIMEOUT_SECONDS,
                 )
                 passed, issues = parse_qc_response(text, strict=True)
@@ -5216,7 +5348,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ]
         if not data_urls:
             return "", ""
-        text = DoubaoArkClient(usage_kind="vision").complete(
+        text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
             build_category_messages(title, data_urls), timeout=VISION_TIMEOUT_SECONDS
         )
         return parse_category_response(text)
@@ -5282,7 +5414,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 精选营销图走专属生图 key（可配）：只影响这一条链路，其余 6 处
         # _media_processor（轮播/详情/白底/尺寸图/POD/组合套装）不受影响。
         processor = self._marketing_media_processor()
-        judge = DoubaoArkClient(usage_kind="vision")
+        judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         # 原始轮播里常混着带中文大字/拼贴/参数表的营销图；直接拿前两张会把文字
         # 和拼贴一起喂给生图模型（商品变形的主因）。先挑最干净的 1–2 张。
         # 图库没同步到本地时 raw.source_image_urls 可能为空，这里补上库里已有的
@@ -6336,6 +6468,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if ai_notes is not None:
                     ai_notes.append(f"marketing:detail-parts:insufficient:{len(parts)}/{limit}")
             specs = specs_from_callout_parts(parts, limit=limit)
+            if callout and not specs:
+                # 视觉定位彻底不可用时，用真实主图的商品区域切段做 feature_cards
+                # 保底（中性标签 + 区域内主体中心编号点），不再整版式缺失。
+                from .domain.detail_specs import fallback_callout_parts  # noqa: PLC0415
+                from .domain.marketing_pipeline import _product_bbox_ratios  # noqa: PLC0415
+
+                fallback_parts = fallback_callout_parts(
+                    hero, limit=limit, bbox=_product_bbox_ratios(hero)
+                )
+                if fallback_parts:
+                    specs = specs_from_callout_parts(fallback_parts, limit=limit)
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:callout:fallback-regions:{len(specs)}/{limit}"
+                        )
             if ai_notes is not None:
                 ai_notes.append(f"marketing:detail-specs:{len(specs)}/{limit}")
             return specs
@@ -6381,14 +6528,30 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
                 copy = copies.get(template)
                 if not is_set_mode and template == "headline_hero":
-                    if completion_out is not None:
-                        completion_out["single_attempt_templates"] = ["headline_hero"]
+                    retry_scope = image_budget.scope("qc-repair") if scoped_budgets else pro_state.get("image_budget")
+                    retry_state = {**pro_state, "image_budget": retry_scope, "_circuit_state": pro_state}
+                    # 主视觉 AI 融合连续构图不合格且参考图无法抠图时，允许用同商品其它版式
+                    # 已通过终检的干净 hero 作主体兜底（仍然走成图终检，不放松保真）。
+                    rescue_priority = {"feature_cards": 0, "infographic_hero": 1}
+                    rescue_refs = [
+                        bytes(prefetched_heroes[index])
+                        for index, _ in sorted(
+                            (
+                                (index, other)
+                                for index, other in enumerate(selected)
+                                if other != "headline_hero" and prefetched_heroes.get(index)
+                            ),
+                            key=lambda pair: rescue_priority.get(pair[1], 2),
+                        )
+                        if prefetched_heroes.get(index)
+                    ]
                     composed, ai_integrated, studio_source = self._marketing_studio_once(
                         processor=processor, refs=template_refs, judge_refs=template_judge_refs,
                         copy=copy, variant_seed=category_seed,
-                        render_state=scoped_state("hero:" + template), tier=image_tier,
-                        task_id=task_id, draft_id=draft_id, workspace_id=workspace_id,
-                        ai_notes=ai_notes,
+                        render_state=scoped_state("hero:" + template), retry_state=retry_state,
+                        tier=image_tier, task_id=task_id, draft_id=draft_id,
+                        workspace_id=workspace_id, ai_notes=ai_notes, completion_out=completion_out,
+                        rescue_refs=rescue_refs,
                     )
                     if composed:
                         part = GeneratedMedia(
@@ -7536,10 +7699,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 bbox = [float(value) for value in (item.get("bbox") or [])]
                 if len(bbox) != 4:
                     continue
+                if (
+                    bbox[0] <= 0.01
+                    or bbox[1] <= 0.01
+                    or bbox[2] >= 0.99
+                    or bbox[3] >= 0.99
+                ):
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:white-main:extra:{index}:cut-off")
+                    continue
                 crop = crop_reference_bytes(source, tuple(bbox), pad_ratio=0.06)
                 if not crop:
                     if ai_notes is not None:
                         ai_notes.append(f"marketing:white-main:extra:{index}:crop-failed")
+                    continue
+                if not self._marketing_extra_crop_complete(crop):
+                    if ai_notes is not None:
+                        ai_notes.append(f"marketing:white-main:extra:{index}:incomplete-crop")
                     continue
                 crop_url = png_data_url(crop)
                 composed = b""
@@ -7607,6 +7783,28 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if ai_notes is not None and paths:
             ai_notes.append(f"marketing:white-main:extra:count:{len(paths)}")
         return paths
+
+    @staticmethod
+    def _marketing_extra_crop_complete(content: bytes) -> bool:
+        """裁切里必须是完整独立物品：主体蒙版贴到裁切边缘视为碎片/被截断。"""
+        if not content:
+            return False
+        try:
+            from .domain.dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
+
+            bbox = subject_bbox_ratios(content)
+        except Exception:  # noqa: BLE001 - 无法确认完整时宁可不生成可选白底图
+            return False
+        if not bbox:
+            return False
+        left, top, right, bottom = bbox
+        margin = 0.015
+        return (
+            left >= margin
+            and top >= margin
+            and right <= 1.0 - margin
+            and bottom <= 1.0 - margin
+        )
 
     def _marketing_cached_anchor(self, anchor: str, draft_id: int, workspace_id: str) -> str:
         """Use a managed cache only when its source URL exactly matches the main image."""
@@ -7746,14 +7944,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 + VISUAL_DESIGN_PROFILE_PROMPT if not visual_profile else ""
             )
         )})
-        def validate_response(response: str) -> dict[str, Any]:
-            match = re.search(r"\{.*\}", str(response or ""), re.DOTALL)
-            if not match:
+        def validate_response(response: str, *, tolerant_bbox: bool = False) -> dict[str, Any]:
+            from .domain.marketing_gen import _iter_json_values  # noqa: PLC0415
+
+            parsed = next(
+                (
+                    value
+                    for value in _iter_json_values(str(response or ""))
+                    if isinstance(value, dict)
+                ),
+                None,
+            )
+            if parsed is None:
                 raise ValueError("json-object-required")
-            try:
-                parsed = json.loads(match.group(0))
-            except (ValueError, TypeError) as exc:
-                raise ValueError("invalid-json") from exc
             primary = parsed.get("primary") if isinstance(parsed, dict) else None
             if not isinstance(primary, dict):
                 raise ValueError("primary-object-required")
@@ -7769,7 +7972,26 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if any(type(value) not in (int, float) for value in bbox):
                 raise ValueError("primary.bbox-numeric-coordinates-required")
             if not all(0 <= value <= 1 and math.isfinite(value) for value in bbox):
-                raise ValueError("primary.bbox-normalized-0..1-required-no-mixed-units")
+                if not tolerant_bbox or any(
+                    abs(value) > 1_000_000 or not math.isfinite(value) for value in bbox
+                ):
+                    raise ValueError("primary.bbox-normalized-0..1-required-no-mixed-units")
+                # 第二次仍给错单位时按比例安全换算（几何纠偏，不改变同款/件数判定）。
+                numbers = [float(value) for value in bbox]
+                if max(numbers) <= 1.5:
+                    # 轻微越界（如 1.02 / -0.02）是归一化坐标的常见溢出，直接夹回 0..1。
+                    numbers = [max(0.0, min(1.0, value)) for value in numbers]
+                else:
+                    scale = 100.0 if max(numbers) <= 100.0 else 1000.0
+                    numbers = [
+                        max(0.0, min(1.0, value / scale if value > 1.0 else value))
+                        for value in numbers
+                    ]
+                if not (numbers[0] < numbers[2] and numbers[1] < numbers[3]):
+                    raise ValueError("primary.bbox-ordered-corners-required")
+                primary = {**primary, "bbox": numbers}
+                parsed = {**parsed, "primary": primary}
+                bbox = numbers
             if not (bbox[0] < bbox[2] and bbox[1] < bbox[3]):
                 raise ValueError("primary.bbox-ordered-corners-required")
             if type(primary.get("product_count")) is not int or primary["product_count"] < 1:
@@ -7811,7 +8033,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "Do not guess a conversion or change low confidence/incomplete findings to pass validation."
                 )})
             try:
-                response = DoubaoArkClient(usage_kind="vision").complete(
+                response = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     [{"role": "user", "content": request_content}], timeout=VISION_TIMEOUT_SECONDS
                 )
             except Exception as exc:  # noqa: BLE001 - 只重试明确的暂态/响应故障
@@ -7832,6 +8054,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes.append(f"marketing:reference:identity-invalid:{feedback}:attempt{attempt + 1}")
                 if attempt == 0:
                     continue
+                if feedback == "primary.bbox-normalized-0..1-required-no-mixed-units":
+                    try:
+                        parsed = validate_response(response, tolerant_bbox=True)
+                    except ValueError:
+                        return fail(f"invalid-response:{feedback}")
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:reference:bbox-coerced:attempt2")
+                    break
                 return fail(f"invalid-response:{feedback}")
             break
         primary = parsed["primary"]
@@ -8020,7 +8250,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-            text = DoubaoArkClient(usage_kind="vision").complete(
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 build_reference_select_messages(data_urls),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -8177,7 +8407,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         for attempt in range(2):
             try:
-                text = DoubaoArkClient(usage_kind="vision").complete(
+                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     messages, timeout=VISION_TIMEOUT_SECONDS,
                 )
                 picked = parse_material_pick_response(text, len(loaded), limit=limit, strict=True)
@@ -8287,7 +8517,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             build_selling_detail_qc_messages,
             crop_reference_bytes,
             detail_crop_usable,
+            detail_issues_tolerable,
             parse_selling_detail_plan,
+            parse_selling_detail_plan_lenient,
             png_data_url,
         )
         from .domain.marketing_gen import _promo_lighting, parse_qc_response
@@ -8303,12 +8535,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 sources.append(data)
             if len(sources) >= 12:
                 break
-        judge = DoubaoArkClient(usage_kind="vision")
+        judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         planning_messages = build_selling_detail_plan_messages(
             [self._marketing_vision_data_url(data) for data in sources], product_info
         )
         try:
             plans = []
+            last_plan_response = ""
             for planning_attempt in range(2):
                 try:
                     response = judge.complete(planning_messages, timeout=VISION_TIMEOUT_SECONDS)
@@ -8322,6 +8555,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             ai_notes.append("marketing:selling-detail:planning-retry:transient")
                         continue
                     raise
+                last_plan_response = str(response or "")
                 plans = parse_selling_detail_plan(response, len(sources))
                 if plans:
                     break
@@ -8350,6 +8584,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             "items list if no actual visible detail can be supported."
                         ),
                     }]
+            if not plans and last_plan_response:
+                plans = parse_selling_detail_plan_lenient(last_plan_response, len(sources))
+                if plans and ai_notes is not None:
+                    ai_notes.append(f"marketing:selling-detail:lenient-plan:{len(plans)}")
             if not plans:
                 return []
             crops = []
@@ -8440,6 +8678,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         except Exception:  # noqa: BLE001 - 对同图重试技术故障
                             issues = ["detail quality check unavailable"]
                     if passed:
+                        results[index] = content
+                    elif detail_issues_tolerable(issues):
+                        if ai_notes is not None:
+                            ai_notes.append(
+                                f"marketing:selling-detail:{index}:relaxed-tolerated:"
+                                f"{'|'.join(issues)[:120]}"
+                            )
                         results[index] = content
                     else:
                         failures[index] = issues
@@ -8570,7 +8815,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             except Exception:  # noqa: BLE001 - 参考图缩略失败只是少一层颜色约束
                 reference_url = ""
         try:
-            text = DoubaoArkClient(usage_kind="vision").complete(
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 build_detail_pick_messages(
                     usable_urls,
                     reference_data_url=reference_url,
@@ -9077,7 +9322,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             output = BytesIO()
             canvas.save(output, format="JPEG", quality=92, optimize=True)
             result = output.getvalue()
-            verdict = DoubaoArkClient(usage_kind="vision").complete([{"role": "user", "content": [
+            verdict = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete([{"role": "user", "content": [
                 *({"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(image)}}
                   for image in (default_photo, photo, result)),
                 {"type": "text", "text": (
@@ -9294,7 +9539,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )},
         ]}]
         try:
-            response = DoubaoArkClient(usage_kind="vision").complete(messages, timeout=VISION_TIMEOUT_SECONDS)
+            response = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(messages, timeout=VISION_TIMEOUT_SECONDS)
             match = re.search(r"\{.*\}", response, re.S)
             payload = json.loads(match.group()) if match else {}
         except Exception:  # noqa: BLE001 - 规格图提取失败时保留原轮播
@@ -9443,7 +9688,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "\nThis is a close-up of the actual reference crop. Compare only the visible "
                     "product region and its native lettering; a close-up need not show a complete unit."
                 )
-                verdict = DoubaoArkClient(usage_kind="vision").complete(
+                verdict = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                     messages, timeout=VISION_TIMEOUT_SECONDS
                 )
                 passed, _ = parse_qc_response(verdict, strict=True)
@@ -9691,7 +9936,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(
                     "marketing:set-names:listing-hint:" + "|".join(listing_names)[:160]
                 )
-            response = DoubaoArkClient(usage_kind="vision").complete(
+            response = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 build_set_count_messages(
                     [self._marketing_vision_data_url(item) for item in images],
                     listing_names=listing_names,
@@ -9974,7 +10219,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
 
             url = self._marketing_vision_data_url(content)
-            judge = DoubaoArkClient(usage_kind="vision")
+            judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
             text = judge.complete(
                 build_person_check_messages(url), timeout=VISION_TIMEOUT_SECONDS
             )
@@ -9992,7 +10237,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-            text = DoubaoArkClient(usage_kind="vision").complete(
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 [{"role": "user", "content": [
                     {"type": "image_url", "image_url": {
                         "url": self._marketing_vision_data_url(content),
@@ -10230,7 +10475,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
-            text = DoubaoArkClient(usage_kind="vision").complete(
+            text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
                 build_scene_check_messages(
                     self._marketing_vision_data_url(scene), set_count, pieces
                 ),
@@ -10415,7 +10660,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
         try:
-            client = DoubaoArkClient(usage_kind="vision")
+            client = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         except Exception as exc:  # noqa: BLE001 - 缺密钥时给可读提示，而不是 500
             raise ProductProcessingValidationError(
                 f"视觉服务未就绪：{str(exc)[:120]}"
@@ -10702,7 +10947,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             or variant_order(zlib.crc32(f"{draft_id}:{title}".encode("utf-8"))),
             0,
         )
-        judge = DoubaoArkClient(usage_kind="vision")
+        judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         judge_refs = self._marketing_judge_reference_urls(refs)
         # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
         # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
@@ -17851,6 +18096,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 详情图是从四宫格本地拆出来的，没有四宫格就会静默改走付费 AI 详情图——
         # 因此一并跳过，避免"省了四宫格却多花一笔"。
         marketing_enabled = bool(settings.get("marketing_images"))
+        # 普通模式通用主体识别保持旧模型；只有精选处理（marketing_images=True）切到
+        # turbo 视觉模型，且缓存/回执指纹必须随模型变化，避免两种模式互相命中。
+        vision_model_id = (
+            MARKETING_VISION_MODEL_ID if marketing_enabled else DOUBAO_VISION_MODEL_ID
+        )
         marketing_replaces_grid = marketing_enabled and not preflight_only
         need_grid = (
             not preflight_only
@@ -17902,7 +18152,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         "draft_id": int(draft["id"]),
                         "image_urls": vision_reference_urls,
                         "source_title": source_title,
-                        "model": DOUBAO_VISION_MODEL_ID,
+                        "model": vision_model_id,
                         "prompt_version": DOUBAO_VISION_PROMPT_VERSION,
                     },
                 )
@@ -17951,9 +18201,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 vision_fallback_status: str | None = None
                 vision_fallback_attempts: int = 0
                 try:
-                    analysis = self._recognize_doubao_subject(
-                        vision_reference_urls, source_title
-                    )
+                    if marketing_enabled:
+                        analysis = self._recognize_doubao_subject(
+                            vision_reference_urls, source_title,
+                            vision_model_id=vision_model_id,
+                        )
+                    else:
+                        # 普通模式沿用原两参调用，兼容既有测试/外部 monkeypatch。
+                        analysis = self._recognize_doubao_subject(
+                            vision_reference_urls, source_title
+                        )
                 except DoubaoVisionError as exc:
                     record_stage("doubao_subject", stage_started)
                     # 尽量放行：视觉主体识别异常（服务未就绪 / 结果不符合结构化合同 /
@@ -18000,7 +18257,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             vision_identity = {
                 **analysis.as_dict(),
                 "provider": "doubao",
-                "model": DOUBAO_VISION_MODEL_ID,
+                "model": vision_model_id,
                 "prompt_version": DOUBAO_VISION_PROMPT_VERSION,
                 "status": "accepted" if analysis.confidence in {"high", "medium"} else "rejected",
             }
@@ -21368,6 +21625,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 content, refs, qc_notes,
                 expected_product_count=expected_product_count,
                 require_person=require_person,
+                vision_model_id=MARKETING_VISION_MODEL_ID if count_budget else None,
                 **({"usage_action": usage_action} if usage_action else {}),
             )
             issues = [
@@ -21540,9 +21798,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         expected_product_count: int | None = None,
         require_person: bool = False,
         usage_action: str = "",
+        vision_model_id: str | None = None,
     ) -> bool:
         """详情图终检：保真、数量、无文字与人物实际使用。"""
-        from .domain.detail_specs import build_detail_photo_qc_messages  # noqa: PLC0415
+        from .domain.detail_specs import (  # noqa: PLC0415
+            build_detail_photo_qc_messages,
+            detail_issues_tolerable,
+        )
         from .domain.marketing_gen import parse_qc_response, usage_action_qc_rule  # noqa: PLC0415
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
@@ -21560,8 +21822,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "\n\nReturn ONLY JSON", f"\n{usage_action_qc_rule(usage_action)}\nReturn ONLY JSON",
             )
         for attempt in range(2):
+            client_kwargs: dict[str, Any] = {"usage_kind": "vision"}
+            if vision_model_id:
+                client_kwargs["model_id"] = vision_model_id
             try:
-                text = DoubaoArkClient(usage_kind="vision").complete(
+                text = DoubaoArkClient(**client_kwargs).complete(
                     messages, timeout=VISION_TIMEOUT_SECONDS,
                 )
                 passed, issues = parse_qc_response(text, strict=True)
@@ -21575,6 +21840,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append("detail_images:qc-failed:verification-unavailable")
             return False
+        if not passed and detail_issues_tolerable(issues):
+            if ai_notes is not None:
+                ai_notes.append(
+                    f"detail_images:qc:relaxed-tolerated:{'|'.join(issues)[:160]}"
+                )
+            return True
         if not passed and ai_notes is not None:
             ai_notes.append(f"detail_images:qc-failed:{'|'.join(issues)[:120]}")
         return passed
@@ -22596,7 +22867,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             self._source_data_url_cache[image_url] = value
         return value
 
-    def _doubao_vision_client(self) -> DoubaoVisionClient:
+    def _doubao_vision_client(self, model_id: str | None = None) -> DoubaoVisionClient:
+        if model_id:
+            return DoubaoVisionClient(model_id=model_id)
         return DoubaoVisionClient()
 
     def _doubao_text_client(self) -> DoubaoTextClient:
@@ -22612,8 +22885,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         return state
 
     def _recognize_doubao_subject(
-        self, image_url: str | list[str], source_title: str
+        self, image_url: str | list[str], source_title: str,
+        *, vision_model_id: str | None = None,
     ) -> SubjectAnalysis:
+        effective_model = str(vision_model_id or DOUBAO_VISION_MODEL_ID).strip() or DOUBAO_VISION_MODEL_ID
         image_urls = [image_url] if isinstance(image_url, str) else list(image_url)
         image_urls = [str(value or "").strip() for value in image_urls if str(value or "").strip()][:6]
         normalized_title = " ".join(str(source_title or "").split()).strip()[:1000]
@@ -22633,7 +22908,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # invalidates the cache even when its URL remains unchanged.
         cache_input = {
             "prompt_version": DOUBAO_VISION_PROMPT_VERSION,
-            "model": DOUBAO_VISION_MODEL_ID,
+            "model": effective_model,
             "source_title": normalized_title,
             "image_hashes": [
                 hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -22674,7 +22949,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             with lock:
                 cache[cache_key] = cached
             return cached
-        client = self._doubao_vision_client()
+        if effective_model == DOUBAO_VISION_MODEL_ID:
+            client = self._doubao_vision_client()
+        else:
+            client = self._doubao_vision_client(model_id=effective_model)
         try:
             analysis = client.recognize_subject(data_urls, normalized_title)
         finally:

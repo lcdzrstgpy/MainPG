@@ -2225,11 +2225,12 @@ def build_studio_html(
 
     if not hero:
         raise ValueError("studio layout requires a product photo")
-    if layout not in (*STUDIO_LAYOUTS, "copy_left") or backdrop not in STUDIO_BACKDROPS:
+    if layout not in (*STUDIO_LAYOUTS, "copy_left", "fusion_copy_left") or backdrop not in STUDIO_BACKDROPS:
         raise ValueError("unknown studio layout or backdrop")
     size = int(size)
     if size <= 0:
         raise ValueError("studio size must be positive")
+    fusion = layout == "fusion_copy_left"
     title = _headline_html(headline)
     if "<span>" not in title:
         words = str(headline or "").strip().split()
@@ -2244,20 +2245,25 @@ def build_studio_html(
         f'data-min-height="{size * .014:g}">{caption}</p>'
         if caption else ""
     )
-    title_height = .20 if layout == "copy_left" else (.23 if layout == "caption_right" else .16)
-    from pathlib import Path  # noqa: PLC0415
+    title_height = .56 if fusion else (.20 if layout == "copy_left" else (.23 if layout == "caption_right" else .16))
+    if fusion:
+        background = f'center / cover no-repeat url("{photo_url}")'
+    else:
+        from pathlib import Path  # noqa: PLC0415
 
-    background = STUDIO_BACKDROPS[backdrop]
-    plate_path = Path(__file__).resolve().parents[3] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
-    try:
-        plate = plate_path.read_bytes()
-    except OSError:
-        plate = b""
-    if plate:
-        background = f'center / cover no-repeat url("{_data_url(plate)}"), {background}'
+        background = STUDIO_BACKDROPS[backdrop]
+        plate_path = Path(__file__).resolve().parents[3] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
+        try:
+            plate = plate_path.read_bytes()
+        except OSError:
+            plate = b""
+        if plate:
+            background = f'center / cover no-repeat url("{_data_url(plate)}"), {background}'
     dark = backdrop in {"charcoal_spotlight", "blue_hour", "green_velvet"}
     ink = "#fffaf0" if dark else "#242321"
     secondary_ink = "#eee9df" if dark else "#514b46"
+    scrim = "8,12,18" if dark else "252,248,241"
+    figure = "" if fusion else f'<div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>'
     # 浏览器可在生产中自动适配字号，直接打开 HTML 时也有完整布局。
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><style>
@@ -2295,12 +2301,20 @@ html,body {{ width:{size}px; height:{size}px; }}
 .copy_left .studio-copy {{grid-area:copy; min-width:0; max-height:100%; overflow:hidden}}
 .copy_left .studio-figure {{grid-area:figure}}
 .copy_left .studio-title {{font-size:calc(7.0 * var(--u)); line-height:1.03; overflow-wrap:anywhere; text-wrap:pretty}}
+.fusion_copy_left {{ display:block; padding:0; background:{background}; }}
+.fusion_copy_left::before {{ content:""; position:absolute; inset:0; z-index:0; pointer-events:none;
+  background:linear-gradient(90deg,rgba({scrim},.92) 0%,rgba({scrim},.66) 27%,rgba({scrim},0) 54%); }}
+.fusion_copy_left::after {{ content:none; }}
+.fusion_copy_left .studio-copy {{ position:absolute; left:6.5%; top:50%; transform:translateY(-50%);
+  z-index:2; width:34.5%; max-height:84%; overflow:hidden; }}
+.fusion_copy_left .studio-title {{ font-size:calc(6.6 * var(--u)); line-height:1.04; overflow-wrap:anywhere; text-wrap:pretty; }}
+.fusion_copy_left .studio-subline {{ margin-top:calc(1.9 * var(--u)); }}
 .headline_above .studio-copy {{flex:0 0 auto;text-align:center}}
 .headline_above .studio-copy::before {{ margin-inline:auto; }}
 .headline_above .studio-figure {{flex:1 1 0;width:100%;min-height:0}}
 </style></head><body>
 <main class="studio {layout}" data-backdrop="{backdrop}">
-  <div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>
+  {figure}
   <header class="studio-copy">
     <h1 class="studio-title" data-max-height="{size * title_height:g}"
         data-min-height="{size * .026:g}">{title}</h1>{sub}
@@ -2308,8 +2322,8 @@ html,body {{ width:{size}px; height:{size}px; }}
 </main></body></html>'''
 
 
-def studio_product_cutout(hero: bytes) -> bytes | None:
-    """准备透明前景。蒙版不可用或触边时保留原图交给完整照片兜底。"""
+def _studio_foreground(hero: bytes):
+    """提取影棚可用前景；不透明照片使用本地 u2netp 蒙版，透明图直接复用。"""
     from io import BytesIO
 
     from PIL import Image, ImageOps
@@ -2340,12 +2354,37 @@ def studio_product_cutout(hero: bytes) -> bytes | None:
         # 略微压掉低值背景噪声，保留主体周边的半透明细节。
         alpha = alpha.point(lambda value: 0 if value < 20 else min(255, round(value * 1.08)))
         product.putalpha(alpha)
+    return product, alpha
+
+
+def studio_product_cutout(hero: bytes) -> bytes | None:
+    """准备透明前景。蒙版不可用或触边时保留原图交给完整照片兜底。"""
+    from io import BytesIO
+
+    prepared = _studio_foreground(hero)
+    if prepared is None:
+        return None
+    product, alpha = prepared
     bounds = alpha.getbbox()
     if not bounds:
         return None
     result = BytesIO()
     product.crop(bounds).save(result, format="PNG")
     return result.getvalue()
+
+
+def studio_subject_bounds(hero: bytes) -> tuple[float, float, float, float] | None:
+    """返回主体归一化包围盒 (left, top, right, bottom)，用于校验 AI 融合构图。"""
+    prepared = _studio_foreground(hero)
+    if prepared is None:
+        return None
+    product, alpha = prepared
+    bounds = alpha.getbbox()
+    width, height = product.size
+    if not bounds or width <= 0 or height <= 0:
+        return None
+    left, top, right, bottom = bounds
+    return (left / width, top / height, right / width, bottom / height)
 
 
 def render_studio(

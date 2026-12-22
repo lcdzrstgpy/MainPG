@@ -75,7 +75,68 @@ def test_doubao_ark_direct_uses_granted_key_and_upstream_url(monkeypatch: pytest
     assert content.startswith('{"optimized_title"')
     assert recorded["url"].startswith("https://ark.cn-beijing.volces.com")
     assert recorded["auth"] == "Bearer ARK-KEY"
-    assert recorded["json"]["model"] == "doubao-seed-2-1-lite-260915"
+    assert recorded["json"]["model"] == "doubao-seed-2-2-turbo-261215"
+    assert client.model_id == "doubao-seed-2-2-turbo-261215"
+
+
+def test_doubao_ark_direct_uses_explicit_marketing_vision_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import requests
+
+    from wh_local.modules.product_processing.doubao_ark import MARKETING_VISION_MODEL_ID
+
+    assert MARKETING_VISION_MODEL_ID == "doubao-seed-2-2-turbo-261215"
+    recorded: dict[str, Any] = {}
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], **_: Any):
+        recorded["json"] = json
+        response = requests.Response()
+        response.status_code = 200
+        response._content = jsonlib.dumps(
+            {"choices": [{"message": {"content": '{"pass": true}'}}]}
+        ).encode("utf-8")
+        return response
+
+    monkeypatch.setattr("wh_local.modules.product_processing.doubao_ark._HTTP_SESSION.post", fake_post)
+    with server_ai_proxy.server_ai_context("t", {}, granted_keys={"ark": "ARK-KEY"}, freeze_id="fz"):
+        client = DoubaoArkClient(
+            usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID,
+        )
+        assert client.model_id == "doubao-seed-2-2-turbo-261215"
+        client.complete([{"role": "user", "content": "hi"}])
+    assert recorded["json"]["model"] == "doubao-seed-2-2-turbo-261215"
+
+
+def test_doubao_ark_default_models_keep_ordinary_vision_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import requests
+
+    from wh_local.modules.product_processing.doubao_ark import (
+        GENERAL_VISION_MODEL_ID,
+        MARKETING_VISION_MODEL_ID,
+    )
+
+    recorded: list[str] = []
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], **_: Any):
+        recorded.append(json["model"])
+        response = requests.Response()
+        response.status_code = 200
+        response._content = jsonlib.dumps(
+            {"choices": [{"message": {"content": "ok"}}]}
+        ).encode("utf-8")
+        return response
+
+    monkeypatch.setattr("wh_local.modules.product_processing.doubao_ark._HTTP_SESSION.post", fake_post)
+    with server_ai_proxy.server_ai_context("t", {}, granted_keys={"ark": "ARK-KEY"}, freeze_id="fz"):
+        assert DoubaoArkClient().model_id == "doubao-seed-2-2-turbo-261215"
+        assert DoubaoArkClient(usage_kind="vision").model_id == GENERAL_VISION_MODEL_ID
+        assert GENERAL_VISION_MODEL_ID == "doubao-seed-2-1-lite-260915"
+        assert MARKETING_VISION_MODEL_ID == "doubao-seed-2-2-turbo-261215"
+        DoubaoArkClient(usage_kind="vision").complete([{"role": "user", "content": "hi"}])
+    assert recorded == [GENERAL_VISION_MODEL_ID]
 
 
 def test_doubao_ark_requires_granted_key_without_gateway_fallback(

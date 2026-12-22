@@ -966,6 +966,10 @@ def test_marketing_action_reaches_normal_and_topup_render(templates, monkeypatch
     }
     for name, value in overrides.items():
         monkeypatch.setattr(svc, name, value)
+    from wh_local.modules.product_processing.domain import studio_poster
+    monkeypatch.setattr(studio_poster, "build_studio_draft", lambda *_a, **_k: b"draft")
+    monkeypatch.setattr(studio_poster, "studio_fusion_layout_issue", lambda *_a, **_k: "")
+    monkeypatch.setattr(studio_poster, "overlay_studio_fusion", lambda raw, *_a, **_k: raw)
 
     context = {}
     values, _ = svc._generate_marketing_images(

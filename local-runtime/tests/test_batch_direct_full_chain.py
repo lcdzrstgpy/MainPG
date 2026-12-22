@@ -199,7 +199,7 @@ def test_full_chain_freeze_grants_direct_consume_and_settle(tmp_path: Path, monk
         assert content.startswith('{"optimized_title"')
         assert recorded["url"].startswith("https://ark.cn-beijing.volces.com/api/v3/chat/completions")
         assert recorded["auth"] == f"Bearer {_ARK_SECRET}"
-        assert recorded["model"] == doubao_ark.MODEL_ID
+        assert recorded["model"] == doubao_ark.TEXT_MODEL_ID
 
         provider = provider_config_module.resolve_ai_provider()
         assert provider["direct_mode"] is True

@@ -201,6 +201,103 @@ def _spec_for_part(
     )
 
 
+def _photo_has_visual_detail(content: bytes) -> bool:
+    """裁切是否真的有画面变化：整块纯色（无主体/空白底）不能当真实部位。"""
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(BytesIO(bytes(content or b""))) as opened:
+            gray = opened.convert("L")
+            gray.thumbnail((128, 128))
+            low, high = gray.getextrema()
+            deviation = float(ImageStat.Stat(gray).stddev[0])
+    except Exception:  # noqa: BLE001
+        return False
+    return (high - low) >= 24 and deviation >= 6.0
+
+
+def _local_content_center(content: bytes) -> tuple[float, float] | None:
+    """在裁切图里找主体像素的包围盒中心（0-1），把编号点落在真实商品上。"""
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(bytes(content or b""))) as opened:
+            small = opened.convert("RGB").resize((96, 96), Image.Resampling.BILINEAR)
+    except Exception:  # noqa: BLE001
+        return None
+    pixels = small.load()
+    left, top, right, bottom = 96, 96, -1, -1
+    hits = 0
+    for y in range(4, 92, 2):
+        for x in range(4, 92, 2):
+            r, g, b = pixels[x, y]
+            high = max(r, g, b)
+            low = min(r, g, b)
+            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+            sat = 0.0 if high == 0 else (high - low) / high
+            if lum >= 0.60 and sat <= 0.38:
+                continue
+            hits += 1
+            left, top = min(left, x), min(top, y)
+            right, bottom = max(right, x), max(bottom, y)
+    if hits < 12 or right <= left or bottom <= top:
+        return None
+    return ((left + right) / 2.0 / 95.0, (top + bottom) / 2.0 / 95.0)
+
+
+def fallback_callout_parts(
+    hero_bytes: bytes,
+    *,
+    limit: int = 4,
+    bbox: Sequence[float] | None = None,
+) -> list[dict]:
+    """视觉无可用部位坐标时的确定性降级：真实商品区域裁切 + 中性标签 + 编号点。
+
+    仅用于 ``feature_cards`` 保底：不虚构部位名（统一 Detail N），编号点取自
+    真实区域内的主体像素中心。整图无画面变化或无法裁出可用区域时返回空表。
+    """
+    count = max(1, min(4, int(limit)))
+    if not hero_bytes or not _photo_has_visual_detail(hero_bytes):
+        return []
+    box = bbox
+    if box is None or len(box) != 4:
+        try:
+            from .premium_composer import content_bbox_ratios  # noqa: PLC0415
+
+            box = content_bbox_ratios(hero_bytes)
+        except Exception:  # noqa: BLE001
+            box = None
+    if box is None or len(box) != 4:
+        box = (0.12, 0.08, 0.88, 0.92)
+    regions = _regions_from_bbox(box, count)
+    parts: list[dict] = []
+    for region in regions:
+        cropped = crop_reference_bytes(hero_bytes, region, pad_ratio=0.0)
+        if not cropped or not detail_crop_usable(cropped):
+            continue
+        if not _photo_has_visual_detail(cropped):
+            continue
+        local = _local_content_center(cropped)
+        if local is None:
+            cx = (region[0] + region[2]) / 2.0
+            cy = (region[1] + region[3]) / 2.0
+        else:
+            cx = region[0] + local[0] * (region[2] - region[0])
+            cy = region[1] + local[1] * (region[3] - region[1])
+        cx = max(0.0, min(1.0, cx))
+        cy = max(0.0, min(1.0, cy))
+        parts.append(
+            {
+                "label": f"Detail {len(parts) + 1}",
+                "x": round(cx * COORD_BASE, 1),
+                "y": round(cy * COORD_BASE, 1),
+                "crop": tuple(round(float(value), 4) for value in region),
+                "fallback": True,
+            }
+        )
+    return parts
+
+
 def specs_from_callout_parts(
     parts: Sequence[Mapping[str, Any]],
     *,
@@ -379,6 +476,73 @@ Return ONLY the scene instruction text."""
     ]
 
 
+_DETAIL_HARD_ISSUE_PATTERNS = (
+    "wrong product", "different product", "not the same product", "not the correct product",
+    "not the target product", "wrong item", "wrong type", "wrong category", "wrong model",
+    "different model", "unrecognizable", "cannot identify", "cannot recognize",
+    "wrong color", "wrong colour", "color mismatch", "colour mismatch", "different color",
+    "different colour", "incorrect color", "incorrect colour", "color is wrong", "colour is wrong",
+    "wrong shape", "completely different shape", "structurally different", "changed structure",
+    "wrong material", "different material", "material mismatch",
+    "split blade", "blade split", "two separate", "duplicated", "duplicate ", "two tips", "double tip",
+    "missing part", "missing component", "missing piece", "missing accessory", "missing attachment",
+    "missing handle", "missing blade", "missing jaw", "missing loop", "missing screw",
+    "missing product", "missing unit", "missing tassel", "missing bead", "missing charm",
+    "missing pendant", "missing strap", "missing chain", "missing or extra", "extra or missing",
+    "extra part", "extra component", "extra accessory", "extra product", "extra unit",
+    "extra tassel", "extra bead", "extra charm", "extra pendant", "extra handle", "extra blade",
+    "added accessory", "accessory added", "added tassel", "added bead", "added charm",
+    "additional product", "additional unit", "not present on the real reference",
+    "two product", "two units", "two hats", "two scissors", "more than one product",
+    "multiple product", "multiple units", "wrong count", "count mismatch",
+    "added text", "added word", "added letter", "added number", "text overlay", "watermark",
+    "caption", "promotional text", "marketing text", "chinese text", "chinese char",
+    "fabricated text", "invented text", "extra text", "irrelevant text",
+    "deform", "melt", "fused", "merged", "broken", "shattered", "crushed", "redesign",
+    "not actually us", "not in use", "not being used", "holding it for display", "still life",
+    "mannequin", "floating product", "no person", "without a person", "no human", "no people",
+    "no actual use", "face visible", "visible face", "face is visible", "face partially",
+    "face not fully", "recognizable face", "east asian", "asian",
+    "unusable", "blank image", "empty image", "wrong gender",
+)
+
+_DETAIL_SOFT_ISSUE_PATTERNS = (
+    "marking", "engraving", "engraved", "etching", "imprint", "label", "logo", "lettering",
+    "spelling", "model number", "size marking", "200mm", "300mm", "illegible", "blur",
+    "low resolution", "small text", "printed text", "faint", "mm ",
+    "pose", "angle", "perspective", "orientation", "mirror", "reversed", "rotated", "tilted",
+    "blade", "blades", "open", "closed", "folded", "proportion", "shape", "position",
+    "slot", "groove", "ridge", "insert", "grip", "edge", "serration", "tooth", "teeth",
+    "handle ring", "loop", "relief", "seam", "screw", "pivot", "rivet", "thread",
+    "reflection", "highlight", "lighting", "light", "shadow", "white balance", "color cast",
+    "colour cast", "exposure", "glare", "brightness", "saturation", "tone", "warm", "cool",
+    "texture", "matte", "gloss", "finish", "smooth", "surface", "polish", "grain", "material",
+    "occlud", "covered by hand", "partially covered", "partially hidden", "fingers cover",
+    "hand covers", "hand holds", "natural grip", "hand placement", "holding", "in use",
+    "background", "placement", "framing", "margin", "crop", "composition", "scene", "prop",
+    "slightly", "minor", "mild", "small difference", "subtle", "similar", "close",
+)
+
+
+def detail_issues_tolerable(issues: Sequence[str]) -> bool:
+    """详情/人物图终检的宽松兜底：只把明确的轻微差异视为可接受。
+
+    任何实质问题（错款、缺/多主要部件、附件缺失、明显变形、颜色错误、加字、人物/脸部
+    违规）仍判失败；只有每一条都是姿态、视角、光线、纹理、小字或微小细节差异才放行。
+    """
+    cleaned = [str(issue or "").strip() for issue in (issues or ())]
+    cleaned = [issue for issue in cleaned if issue]
+    if not cleaned:
+        return False
+    for issue in cleaned:
+        text = issue.casefold()
+        if any(pattern in text for pattern in _DETAIL_HARD_ISSUE_PATTERNS):
+            return False
+        if not any(pattern in text for pattern in _DETAIL_SOFT_ISSUE_PATTERNS):
+            return False
+    return True
+
+
 def parse_detail_scene_response(text: str) -> str:
     """取画面指令正文；空/过长/像 JSON 的返回空串（调用方走通用场景兜底）。"""
     import re  # noqa: PLC0415
@@ -397,6 +561,9 @@ def build_detail_photo_prompt(scene: str) -> str:
         f"images. {str(scene or '').strip()} "
         "Reproduce the product exactly: same shape, parts, colours, materials and "
         "markings. The product stays the clear focal point, fully visible and well lit. "
+        "Keep the main product design clear: natural use poses are allowed (for example "
+        "scissor blades open or closed, moving parts in a working position, or hands partly "
+        "covering the handle), but do not redesign, recolour, merge, add or remove parts. "
         "A person may wear or use the product - the person must be a white or Black "
         "American adult, never copied from the reference photos. Prefer framing below "
         "the chin or covering the face with a mask, sunglasses, a scarf or a hat brim; "
@@ -471,7 +638,10 @@ def build_person_usage_prompt(
         "without a person. "
         "The product must stay complete, sharp, unobstructed and the clear focal point. "
         "Reproduce the product exactly: same shape, parts, colours, materials and "
-        "markings as the reference images. "
+        "markings as the reference images. A natural in-use pose is expected and allowed "
+        "(for example scissor blades open while cutting, or a hand gripping the handle); "
+        "keep the main handle loops, blade colour and attached accessories faithful, and do "
+        "not redesign, recolour, merge, add or remove parts. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
         "captions, labels, badges, watermarks or logos. Preserve legitimate engravings, "
         "printed markings and logos physically present on the reference product; "
@@ -545,7 +715,19 @@ def build_detail_photo_qc_messages(
                 "4. people framing - prefer keeping the face out of view; an obscured face "
                 "is allowed, but a visible recognizable face fails whether a person is required "
                 "or optional. A full body is allowed only with the face out of view or obscured.\n"
-                f"5. people - {person_rule}\n\n"
+                f"5. people - {person_rule}\n"
+                "ACCEPTANCE THRESHOLD — judge at normal listing size, never pixel-level; pass any "
+                "recognizable, usable photo of the same product when only tolerated differences remain. "
+                "Tolerate natural action pose and articulation (for example scissor blades open or "
+                "closed, handles rotated, moving parts in a working position), partial occlusion by "
+                "hands holding the product, camera angle, perspective, background, props, lighting, "
+                "reflections, exposure and white-balance or colour-cast shifts. Tolerate minor surface "
+                "texture/finish differences and small detail variations such as slot width, groove "
+                "or stitch count, insert edge, screw or rivet texture, serration spacing, slight shape "
+                "or proportion differences, as long as the product type, main colours, functional parts "
+                "and attached accessories remain recognizable. Tolerate small markings that are "
+                "blurred, partly illegible, slightly mis-rendered or omitted at small display scale. "
+                "Only report material failures; do not reject for suggestions or minor differences.\n\n"
                 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
             ),
         },
@@ -680,6 +862,157 @@ def parse_selling_detail_plan(text: str, image_count: int) -> list[dict]:
         cleaned = {key: item[key].strip() for key in fields}
         label_key = " ".join(cleaned["label"].split()).casefold()
         region_key = (index, tuple(bbox))
+        if label_key in seen_labels or region_key in seen_regions:
+            continue
+        seen_labels.add(label_key)
+        seen_regions.add(region_key)
+        result.append({**cleaned, "image_index": index, "bbox": bbox})
+        if len(result) == 3:
+            break
+    return result
+
+
+def _lenient_selling_bbox(raw: Any) -> list[float] | None:
+    """宽松坐标归一化：仅处理统一 0..1 或统一 0..1000，混用单位仍直接拒绝。"""
+    xywh = False
+    if isinstance(raw, Mapping):
+        if all(key in raw for key in ("left", "top", "right", "bottom")):
+            raw = [raw["left"], raw["top"], raw["right"], raw["bottom"]]
+        elif all(key in raw for key in ("x", "y", "width", "height")):
+            raw = [raw["x"], raw["y"], raw["width"], raw["height"]]
+            xywh = True
+        else:
+            return None
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    if any(isinstance(value, bool) for value in raw):
+        return None
+    try:
+        values = [float(value) for value in raw]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(value) for value in values):
+        return None
+    if any(value > 1 for value in values) and any(0 < value < 1 for value in values):
+        return None
+    if any(value > 1 for value in values):
+        if any(value < 0 or value > 1000 for value in values):
+            return None
+        values = [value / 1000.0 for value in values]
+    if any(value < -0.02 or value > 1.02 for value in values):
+        return None
+    x, y, a, b = values
+    if xywh:
+        left, top, right, bottom = x, y, x + a, y + b
+    elif a > x and b > y:
+        left, top, right, bottom = x, y, a, b
+    elif a > 0 and b > 0:
+        left, top, right, bottom = x, y, x + a, y + b
+    else:
+        return None
+    left, top = max(0.0, left), max(0.0, top)
+    right, bottom = min(1.0, right), min(1.0, bottom)
+    if right - left < 0.02 or bottom - top < 0.02:
+        return None
+    return [left, top, right, bottom]
+
+
+def parse_selling_detail_plan_lenient(text: str, image_count: int) -> list[dict]:
+    """卖点规划的宽松修复：仅宽容统一 0..1000 坐标、代码围栏与缺失的可选文案字段。
+
+    证据、部位和统一单位坐标仍必须有；裁片仍交给视觉确认，不凭空捏造卖点。
+    """
+    import re  # noqa: PLC0415
+
+    if not isinstance(text, str) or type(image_count) is not int or image_count <= 0:
+        return []
+    value = text.strip()
+    if not value:
+        return []
+    if value.startswith("```"):
+        lines = value.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            value = "\n".join(lines[1:-1])
+    candidates = [value]
+    match = re.search(r"\{.*\}", value, re.DOTALL)
+    if match and match.group(0) != value:
+        candidates.append(match.group(0))
+    data: dict[str, Any] | None = None
+    for candidate in candidates:
+        try:
+            loaded = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(loaded, dict) and isinstance(loaded.get("items"), list):
+            data = loaded
+            break
+        if isinstance(loaded, list):
+            data = {"items": loaded}
+            break
+    if data is None:
+        return []
+
+    def text_field(item: Mapping[str, Any], *names: str) -> str:
+        for name in names:
+            field = item.get(name)
+            if isinstance(field, str) and field.strip():
+                return field.strip()
+        return ""
+
+    result: list[dict] = []
+    seen_labels: set[str] = set()
+    seen_regions: set[tuple[int, tuple[float, ...]]] = set()
+    for raw_item in data["items"]:
+        if not isinstance(raw_item, Mapping):
+            continue
+        evidence = text_field(raw_item, "evidence", "visible_evidence", "observation")
+        part = text_field(raw_item, "part", "part_name", "component", "feature")
+        if not part and not any(
+            key in raw_item for key in ("part", "part_name", "component", "feature")
+        ):
+            part = text_field(raw_item, "label", "title")
+        if not evidence or not part:
+            continue
+        label = text_field(raw_item, "label", "title", "name") or part[:40]
+        selling_point = text_field(raw_item, "selling_point", "benefit", "claim") or evidence
+        prompt = text_field(raw_item, "prompt", "instruction", "photo_prompt", "direction")
+        if len(prompt) < 12:
+            prompt = (
+                f"Macro detail photograph of the {part} of the exact product. Keep this visible "
+                "structure clear and in focus; preserve the real construction, colour and "
+                "physical markings; do not add text."
+            )
+        acceptance = text_field(raw_item, "acceptance", "checks", "criteria") or (
+            "Same product and colour; target part visible and clear; no obvious missing, extra, "
+            "melted or wrongly connected parts; no added advertising text."
+        )
+        raw_index = raw_item.get("image_index", raw_item.get("index", 0))
+        if isinstance(raw_index, bool):
+            index = 0
+        elif isinstance(raw_index, int):
+            index = raw_index if 0 <= raw_index < image_count else 0
+        elif isinstance(raw_index, float) and raw_index.is_integer():
+            index = int(raw_index) if 0 <= int(raw_index) < image_count else 0
+        elif isinstance(raw_index, str) and raw_index.strip().lstrip("-").isdigit():
+            parsed_index = int(raw_index.strip())
+            index = parsed_index if 0 <= parsed_index < image_count else 0
+        else:
+            index = 0
+        bbox = _lenient_selling_bbox(
+            raw_item.get("bbox", raw_item.get("box", raw_item.get("crop")))
+        )
+        if bbox is None:
+            continue
+        cleaned = {
+            "label": label[:80],
+            "selling_point": selling_point[:240],
+            "part": part[:80],
+            "evidence": evidence[:240],
+            "prompt": prompt[:500],
+            "acceptance": acceptance[:240],
+        }
+        label_key = " ".join(cleaned["label"].split()).casefold()
+        region_key = (index, tuple(round(value, 4) for value in bbox))
         if label_key in seen_labels or region_key in seen_regions:
             continue
         seen_labels.add(label_key)

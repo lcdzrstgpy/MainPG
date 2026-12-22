@@ -434,6 +434,49 @@ def test_persistent_vision_cache_uses_actual_image_content_and_workspace() -> No
     assert provider_calls == 3
 
 
+def test_recognize_doubao_subject_switches_model_only_for_marketing() -> None:
+    from wh_local.modules.product_processing.doubao_ark import (
+        MARKETING_VISION_MODEL_ID,
+    )
+
+    service = object.__new__(ProductProcessingService)
+    service.repository = _PersistentCacheRepository()
+    service._source_data_url_cache = {}
+    service._source_data_url_lock = threading.Lock()
+    service._doubao_subject_cache = {}
+    service._doubao_subject_cache_lock = threading.Lock()
+    service._image_to_data_url = lambda _url: "data:image/jpeg;base64,AA"
+    service._attempt_state().workspace_id = "local"
+    requested_models: list[str | None] = []
+
+    class _Client:
+        last_attempt_count = 0
+
+        def recognize_subject(self, _data_urls, _source_title):
+            self.last_attempt_count = 1
+            return SubjectAnalysis(
+                sellable_subject="travel mug",
+                subject_explanation="The mug is the complete foreground product.",
+                visible_attributes=(),
+                excluded_elements=(),
+                confidence="high",
+                uncertainty_reason="",
+            )
+
+    def factory(model_id=None):
+        requested_models.append(model_id)
+        return _Client()
+
+    service._doubao_vision_client = factory
+    service._recognize_doubao_subject("https://example.com/source.jpg", "普通模式")
+    service._recognize_doubao_subject(
+        "https://example.com/source.jpg", "精选模式",
+        vision_model_id=MARKETING_VISION_MODEL_ID,
+    )
+
+    assert requested_models == [None, MARKETING_VISION_MODEL_ID]
+
+
 def _raw() -> dict:
     return {
         "source_url": "https://example.com/product",
@@ -1675,6 +1718,40 @@ def _marketing_process(monkeypatch):
     )
     monkeypatch.setattr(service, "_generate_grid_images", reject_network)
     return service, completion, marketing_paths
+
+
+def test_process_marketing_subject_recognition_uses_marketing_vision_model(
+    monkeypatch, _marketing_process,
+) -> None:
+    from wh_local.modules.product_processing.doubao_ark import (
+        MARKETING_VISION_MODEL_ID,
+    )
+
+    service, completion, _paths = _marketing_process
+    captured: dict[str, object] = {}
+
+    def recognize(_urls, _title, **kwargs):
+        captured.update(kwargs)
+        return SubjectAnalysis(
+            sellable_subject="travel mug",
+            subject_explanation="The travel mug is the complete foreground sellable product.",
+            visible_attributes=("cylindrical body",),
+            excluded_elements=("background",),
+            confidence="high",
+            uncertainty_reason="",
+        )
+
+    monkeypatch.setattr(service, "_recognize_doubao_subject", recognize)
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert captured == {"vision_model_id": MARKETING_VISION_MODEL_ID}
+    assert result["result"]["vision_identity"]["model"] == MARKETING_VISION_MODEL_ID
 
 
 @pytest.mark.parametrize("reason", ["用户已暂停任务", "用户已取消任务"])

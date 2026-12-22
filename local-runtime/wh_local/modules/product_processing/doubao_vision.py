@@ -11,11 +11,14 @@ from typing import Any
 
 from .doubao_ark import (
     API_URL,
-    MODEL_ID,
+    GENERAL_VISION_MODEL_ID,
     VISION_TIMEOUT_SECONDS,
     DoubaoArkClient,
     DoubaoArkError,
 )
+
+# 普通模式默认视觉模型；兼容外部/测试对 doubao_vision.MODEL_ID 的读取。
+MODEL_ID = GENERAL_VISION_MODEL_ID
 
 
 # v8：同一次调用返回有限枚举的视觉设计 profile；旧回执缺字段时保持兼容。
@@ -128,8 +131,9 @@ precision_profile rules (this routes the image prompt, so answer only from visib
 
 distinct_items rules (only used to generate one white-background image per item):
 - Annotate ONLY the FIRST supplied image; ignore every other image.
+- Be conservative: list 2 or more items ONLY when there are clearly 2 or more complete, physically separate products shown together. Never split one product or its own parts (for example two handles, two blade halves, or different regions of one scissors/pliers) into multiple items. If unsure whether there is really more than one complete item, return only the single primary item or an empty list.
 - When 2 or more such items are visible, list at most 4 complete, physically separate items that belong to the same listing and that a buyer would receive. The item matching sellable_subject must be present with "primary": true; all other items use "primary": false.
-- bbox = normalized [left, top, right, bottom] in 0..1 of the FIRST image; make the box generous enough to contain the whole item.
+- bbox = normalized [left, top, right, bottom] in 0..1 of the FIRST image; make the box generous enough to contain the whole item. Do not include a box that touches or crosses the image border.
 - Include separate units or variants shown together. Exclude people, hands, packaging, decorative props, background objects, text overlays, collage panels, and any item that is cut off or too occluded to be separated.
 - Return an empty array when only one sellable item is visible or the items cannot be separated.
 """ + "\n" + VISUAL_DESIGN_PROFILE_PROMPT
@@ -231,10 +235,15 @@ def subject_analysis_from_dict(payload: Mapping[str, Any]) -> SubjectAnalysis:
 
 
 class DoubaoVisionClient:
-    def __init__(self) -> None:
+    def __init__(self, *, model_id: str | None = None) -> None:
         self.last_attempt_count = 0
+        self.model_id = str(model_id or MODEL_ID).strip() or MODEL_ID
         # 视觉主体识别独立计费：使用独立的 usage_kind，读取 product_processing.vision 的 usage_id。
-        self._ark = DoubaoArkClient(usage_kind="vision")
+        # 默认保持普通模式旧模型；精选链路显式传入 MARKETING_VISION_MODEL_ID。
+        if model_id:
+            self._ark = DoubaoArkClient(usage_kind="vision", model_id=self.model_id)
+        else:
+            self._ark = DoubaoArkClient(usage_kind="vision")
         self.api_key = self._ark.api_key
 
     def recognize_subject(
@@ -467,6 +476,14 @@ def _distinct_items_list(value: Any) -> tuple[dict[str, Any], ...]:
         name = _bounded_text(raw.get("name"), limit=80, allow_empty=True)
         if not name or _contains_instruction_like_text(name):
             continue
+        if any(
+            token in name.casefold()
+            for token in (
+                "partial", "partially", "cut off", "cropped", "occluded",
+                "hidden", "fragment", "part of", "edge of",
+            )
+        ):
+            continue
         bbox_raw = raw.get("bbox")
         if not isinstance(bbox_raw, (list, tuple)) or len(bbox_raw) != 4:
             continue
@@ -482,6 +499,9 @@ def _distinct_items_list(value: Any) -> tuple[dict[str, Any], ...]:
         width = x2 - x1
         height = y2 - y1
         if width < 0.04 or height < 0.04:
+            continue
+        # 触边或越界的框表示物品被画面裁断，不能当完整独立物品生成白底图。
+        if x1 <= 0.01 or y1 <= 0.01 or x2 >= 0.99 or y2 >= 0.99:
             continue
         area = width * height
         if area < 0.02 or area > 0.9:

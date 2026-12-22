@@ -112,6 +112,23 @@ def test_recognize_subject_sends_fixed_model_image_and_prompt(monkeypatch) -> No
     assert response.closed is True
 
 
+def test_recognize_subject_uses_marketing_model_only_when_requested(monkeypatch) -> None:
+    session = _Session([_success_response(), _success_response()])
+    monkeypatch.setattr(doubao_ark, "_HTTP_SESSION", session)
+
+    doubao_vision.DoubaoVisionClient().recognize_subject(
+        "data:image/jpeg;base64,dGVzdA==", SOURCE_TITLE,
+    )
+    doubao_vision.DoubaoVisionClient(
+        model_id=doubao_ark.MARKETING_VISION_MODEL_ID
+    ).recognize_subject("data:image/jpeg;base64,dGVzdA==", SOURCE_TITLE)
+
+    assert [request["json"]["model"] for request in session.requests] == [
+        doubao_ark.GENERAL_VISION_MODEL_ID,
+        doubao_ark.MARKETING_VISION_MODEL_ID,
+    ]
+
+
 def test_recognize_subject_reads_multiple_source_images_in_one_call(monkeypatch) -> None:
     session = _Session([_success_response({**VALID_ANALYSIS, "explicit_measurements": {"weight_g": 320}})])
     monkeypatch.setattr(doubao_ark, "_HTTP_SESSION", session)
@@ -468,6 +485,31 @@ def test_invalid_or_duplicate_distinct_items_are_dropped(monkeypatch) -> None:
         "fourth item",
     ]
     assert [item["primary"] for item in result.distinct_items] == [True, False, False, False]
+
+
+def test_distinct_items_drop_partial_names_and_edge_boxes(monkeypatch) -> None:
+    """同件商品的碎片/触边框不能当多物品，否则会生成残缺白底图。"""
+    payload = {
+        **VALID_ANALYSIS,
+        "distinct_items": [
+            {"name": "main scissors", "bbox": [0.09, 0.02, 0.65, 0.82], "primary": True},
+            {"name": "partially visible at right edge", "bbox": [0.72, 0.16, 1.0, 0.70]},
+            {"name": "extra scissors", "bbox": [0.60, 0.10, 0.99, 0.80]},
+            {"name": "second complete item", "bbox": [0.55, 0.30, 0.90, 0.75]},
+        ],
+    }
+    session = _Session([_success_response(payload)])
+    monkeypatch.setattr(doubao_ark, "_HTTP_SESSION", session)
+
+    result = doubao_vision.DoubaoVisionClient().recognize_subject(
+        "data:image/jpeg;base64,dGVzdA==", SOURCE_TITLE,
+    )
+
+    assert [item["name"] for item in result.distinct_items] == [
+        "main scissors",
+        "second complete item",
+    ]
+    assert [item["primary"] for item in result.distinct_items] == [True, False]
 
 
 def test_missing_distinct_items_keeps_legacy_analysis_shape(monkeypatch) -> None:

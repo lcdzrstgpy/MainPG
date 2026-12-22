@@ -37,12 +37,14 @@ def studio(monkeypatch):
     overlay = Mock(return_value=candidate)
     compose = Mock(return_value=fallback)
     layout_only = Mock(return_value=False)
+    layout_issue = Mock(return_value="")
     cutout = Mock(return_value=b"isolated-ai-product")
     monkeypatch.setattr(layout_variants, "studio_backdrop", lambda _: "offline-missing-backdrop")
     monkeypatch.setattr(studio_poster, "build_studio_draft", build)
-    monkeypatch.setattr(studio_poster, "overlay_studio_copy", overlay)
+    monkeypatch.setattr(studio_poster, "overlay_studio_fusion", overlay)
     monkeypatch.setattr(studio_poster, "compose_studio_fallback", compose)
     monkeypatch.setattr(studio_poster, "studio_failure_is_layout_only", layout_only)
+    monkeypatch.setattr(studio_poster, "studio_fusion_layout_issue", layout_issue)
     monkeypatch.setattr(html_composer, "studio_product_cutout", cutout)
     monkeypatch.setattr(service, "_marketing_reference_bytes", reference)
     monkeypatch.setattr(service, "_marketing_render", render)
@@ -54,7 +56,7 @@ def studio(monkeypatch):
     def run(**overrides):
         kwargs = dict(
             processor=processor, refs=["offline-ref"], judge_refs=["judge-ref"], copy=copy,
-            variant_seed=37, render_state=state, tier="highest", task_id=11, draft_id=22,
+            variant_seed=37, render_state=state, retry_state=state, tier="highest", task_id=11, draft_id=22,
             workspace_id="offline", ai_notes=notes,
         )
         kwargs.update(overrides)
@@ -64,7 +66,7 @@ def studio(monkeypatch):
         service=service, original=original, raw=raw, candidate=candidate, fallback=fallback,
         copy=copy, notes=notes, processor=processor, state=state, reference=reference,
         render=render, qc=qc, persist=persist, build=build, overlay=overlay, compose=compose,
-        layout_only=layout_only, cutout=cutout, run=run, poster=studio_poster,
+        layout_only=layout_only, layout_issue=layout_issue, cutout=cutout, run=run, poster=studio_poster,
     )
 
 
@@ -81,143 +83,296 @@ def _assert_rejected(part, content, reason):
 def test_studio_success_renders_once_and_verifies_overlaid_candidate(studio):
     assert studio.run() == (studio.candidate, True, studio.raw)
     studio.build.assert_called_once_with(studio.original, "offline-missing-backdrop")
-    studio.render.assert_called_once_with(
+    assert studio.render.call_count == 1
+    assert studio.render.call_args_list[0].args[:3] == (
         studio.processor, studio.poster.STUDIO_FUSION_PROMPT,
         ["offline-ref", "data:image/png;base64," + base64.b64encode(b"studio-draft").decode("ascii")],
-        studio.notes, studio.state, tier="highest", single_attempt=True,
     )
+    assert studio.render.call_args_list[0].kwargs == {"tier": "highest"}
     studio.overlay.assert_called_once_with(studio.raw, studio.copy, "offline-missing-backdrop")
     studio.qc.assert_called_once_with(
-        studio.candidate, ["judge-ref"], "headline_hero", "S2", studio.notes, people_ok=False,
+        studio.candidate, ["judge-ref"], "headline_hero", "S2", studio.notes,
+        people_ok=False, usage_action="",
     )
     studio.persist.assert_not_called()
     studio.compose.assert_not_called()
     studio.cutout.assert_not_called()
+    studio.layout_issue.assert_called_once_with(studio.raw)
 
 
-def test_identity_failure_uses_original_and_retains_exact_overlaid_bytes(studio):
-    issues = ["wrong product identity", "different color"]
-    studio.qc.side_effect = [(False, issues), (True, [])]
+def test_studio_layout_rejection_retains_raw_and_tries_second_candidate(studio):
+    studio.layout_issue.side_effect = ["studio fusion product intrudes into left copy zone", ""]
 
-    assert studio.run() == (studio.fallback, False, studio.original)
+    assert studio.run() == (studio.candidate, True, studio.raw)
 
-    studio.render.assert_called_once()
+    assert studio.render.call_count == 2
+    studio.overlay.assert_called_once_with(studio.raw, studio.copy, "offline-missing-backdrop")
+    studio.qc.assert_called_once_with(
+        studio.candidate, ["judge-ref"], "headline_hero", "S2", studio.notes,
+        people_ok=False, usage_action="",
+    )
     studio.cutout.assert_not_called()
-    studio.compose.assert_called_once_with(studio.original, studio.copy, "offline-missing-backdrop")
-    studio.layout_only.assert_called_once_with(issues)
     studio.persist.assert_called_once()
-    args = studio.persist.call_args.args
-    assert args[1:] == (11, 22, "offline")
-    _assert_rejected(args[0][0], studio.candidate, "wrong product identity|different color")
-    assert args[0][0].provider == "offline-provider"
-    assert args[0][0].model == "offline-model"
-    assert [call.args[0] for call in studio.qc.call_args_list] == [studio.candidate, studio.fallback]
+    part = studio.persist.call_args.args[0][0]
+    assert part.content == studio.raw and part.stage == "marketing_rejected"
+    assert part.review_status == "qc_failed"
+    assert part.review_reason == "studio fusion product intrudes into left copy zone"
+    assert "marketing:headline_hero:candidate:1:layout-rejected" in studio.notes
+    assert "marketing:headline_hero:candidate:2:pass" in studio.notes
 
 
-def test_layout_failure_cuts_out_raw_photo_before_local_fallback(studio):
+def test_studio_layout_rejection_exhausts_without_cutout_anywhere(studio):
+    studio.layout_issue.return_value = "studio fusion product bounds unavailable"
+    studio.cutout.return_value = None
+
+    assert studio.run() == (b"", False, b"")
+
+    assert studio.render.call_count == 2
+    studio.overlay.assert_not_called()
+    studio.qc.assert_not_called()
+    studio.compose.assert_not_called()
+    assert studio.cutout.call_count == 3
+    assert studio.persist.call_count == 2
+    assert all(call.args[0][0].stage == "marketing_rejected" for call in studio.persist.call_args_list)
+    assert "marketing:headline_hero:candidate:1:layout-rejected" in studio.notes
+    assert "marketing:headline_hero:candidate:2:layout-rejected" in studio.notes
+    assert "marketing:headline_hero:candidates-exhausted:2" in studio.notes
+    assert "marketing:headline_hero:local-fallback:skipped-no-cutout" in studio.notes
+
+
+def test_bounds_unavailable_layout_rejection_recovers_from_rescue_hero_cutout(studio):
+    studio.layout_issue.return_value = "studio fusion product bounds unavailable"
+    studio.cutout.side_effect = [None, None, b"rescue-hero-cutout"]
+    studio.qc.return_value = (True, [])
+
+    assert studio.run(rescue_refs=[b"approved-hero"]) == (
+        studio.fallback, False, b"rescue-hero-cutout",
+    )
+
+    assert studio.cutout.call_count == 3
+    assert studio.cutout.call_args_list[2].args == (b"approved-hero",)
+    studio.compose.assert_called_once_with(
+        b"rescue-hero-cutout", studio.copy, "offline-missing-backdrop",
+    )
+    assert "marketing:headline_hero:local-fallback:approved-hero-subject" in studio.notes
+
+
+def test_product_identity_failure_retries_once_and_never_composes_original(studio):
+    issues = ["wrong product identity", "different color"]
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+    studio.qc.side_effect = [(False, issues), (False, issues)]
+
+    assert studio.run() == (b"", False, b"")
+
+    assert studio.render.call_count == 2
+    studio.cutout.assert_not_called()
+    studio.compose.assert_not_called()
+    assert studio.persist.call_count == 2
+    retained = [call.args[0][0] for call in studio.persist.call_args_list]
+    assert [part.content for part in retained] == [studio.candidate, b"second-overlaid-candidate"]
+    assert all(part.stage == "marketing_rejected" for part in retained)
+    assert [call.args[0] for call in studio.qc.call_args_list] == [studio.candidate, b"second-overlaid-candidate"]
+    assert "marketing:headline_hero:candidates-exhausted:2" in studio.notes
+    assert "marketing:headline_hero:local-fallback:skipped-no-cutout" in studio.notes
+
+
+def test_two_layout_failures_use_only_a_successful_cutout_fallback(studio):
     studio.layout_only.return_value = True
-    studio.qc.side_effect = [(False, ["headline overlap"]), (True, [])]
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+    studio.qc.side_effect = [(False, ["headline overlap"]), (False, ["headline clipped"]), (True, [])]
 
     assert studio.run() == (studio.fallback, False, b"isolated-ai-product")
 
     studio.cutout.assert_called_once_with(studio.raw)
     studio.compose.assert_called_once_with(b"isolated-ai-product", studio.copy, "offline-missing-backdrop")
-    _assert_rejected(studio.persist.call_args.args[0][0], studio.candidate, "headline overlap")
-    studio.render.assert_called_once()
+    assert studio.render.call_count == 2
     assert "marketing:headline_hero:local-fallback:ai-subject" in studio.notes
 
 
 @pytest.mark.parametrize("cutout_outcome", [None, b"", RuntimeError("offline cutout unavailable")])
-def test_missing_or_raising_cutout_falls_back_to_original_without_retry(studio, cutout_outcome):
+def test_missing_or_raising_cutout_skips_local_fallback(studio, cutout_outcome):
     studio.layout_only.return_value = True
-    studio.qc.side_effect = [(False, ["layout overflow"]), (True, [])]
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+    studio.qc.side_effect = [(False, ["layout overflow"]), (False, ["caption clipped"])]
     if isinstance(cutout_outcome, Exception):
         studio.cutout.side_effect = cutout_outcome
     else:
         studio.cutout.return_value = cutout_outcome
 
-    assert studio.run() == (studio.fallback, False, studio.original)
+    assert studio.run() == (b"", False, b"")
 
-    studio.cutout.assert_called_once_with(studio.raw)
-    studio.compose.assert_called_once_with(studio.original, studio.copy, "offline-missing-backdrop")
-    studio.render.assert_called_once()
-    assert "marketing:headline_hero:local-fallback:original" in studio.notes
+    assert studio.cutout.call_count == 3
+    studio.compose.assert_not_called()
+    studio.render.assert_called()
+    assert "marketing:headline_hero:local-fallback:skipped-no-cutout" in studio.notes
+
+
+def test_layout_failures_fall_back_to_reference_cutout_when_ai_cutouts_unavailable(studio):
+    studio.layout_issue.return_value = "studio fusion product intrudes into left copy zone"
+    studio.layout_only.return_value = True
+    studio.cutout.side_effect = [None, None, b"reference-isolated-product"]
+    studio.qc.return_value = (True, [])
+
+    assert studio.run() == (studio.fallback, False, b"reference-isolated-product")
+
+    assert studio.cutout.call_count == 3
+    assert studio.cutout.call_args_list[0].args == (studio.raw,)
+    assert studio.cutout.call_args_list[2].args == (studio.original,)
+    studio.compose.assert_called_once_with(
+        b"reference-isolated-product", studio.copy, "offline-missing-backdrop",
+    )
+    assert "marketing:headline_hero:local-fallback:reference-subject" in studio.notes
+
+
+def test_layout_failures_recover_reference_cutout_after_white_padding(studio, monkeypatch):
+    from wh_local.modules.product_processing.domain import dimension_source_reuse
+
+    studio.layout_issue.return_value = "studio fusion product intrudes into left copy zone"
+    studio.layout_only.return_value = True
+    studio.cutout.side_effect = [None, None, None, b"padded-reference-product"]
+    monkeypatch.setattr(
+        dimension_source_reuse, "clean_product_canvas",
+        lambda *_args, **_kwargs: b"padded-white-background",
+    )
+    studio.qc.return_value = (True, [])
+
+    assert studio.run() == (studio.fallback, False, b"padded-reference-product")
+
+    assert studio.cutout.call_count == 4
+    assert studio.cutout.call_args_list[3].args == (b"padded-white-background",)
+    assert "marketing:headline_hero:local-fallback:padded-reference-subject" in studio.notes
+
+
+def test_layout_failures_prefer_rescue_hero_cutout_over_original_reference(studio):
+    studio.layout_issue.return_value = "studio fusion product intrudes into left copy zone"
+    studio.layout_only.return_value = True
+    studio.cutout.side_effect = [None, None, b"approved-hero-cutout"]
+    studio.qc.return_value = (True, [])
+
+    result = studio.run(rescue_refs=[b"approved-hero-bytes"])
+
+    assert result == (studio.fallback, False, b"approved-hero-cutout")
+    assert studio.cutout.call_count == 3
+    assert studio.cutout.call_args_list[2].args == (b"approved-hero-bytes",)
+    studio.compose.assert_called_once_with(
+        b"approved-hero-cutout", studio.copy, "offline-missing-backdrop",
+    )
+    assert "marketing:headline_hero:local-fallback:approved-hero-subject" in studio.notes
 
 
 @pytest.mark.parametrize("phase", ["render", "overlay", "qc"])
-def test_generation_overlay_or_qc_exception_never_retries(studio, phase):
+def test_generation_overlay_or_qc_failure_uses_second_candidate_then_stops(studio, phase):
     error = RuntimeError("offline unavailable")
-    getattr(studio, phase).side_effect = error if phase != "qc" else [error, (True, [])]
-
-    assert studio.run() == (studio.fallback, False, studio.original)
-
-    studio.render.assert_called_once()
-    studio.cutout.assert_not_called()
-    studio.compose.assert_called_once_with(studio.original, studio.copy, "offline-missing-backdrop")
     if phase == "render":
-        studio.persist.assert_not_called()
-        studio.overlay.assert_not_called()
+        studio.render.side_effect = [error, error]
     else:
-        studio.persist.assert_called_once()
-        part = studio.persist.call_args.args[0][0]
-        assert part.content == (studio.raw if phase == "overlay" else studio.candidate)
-        assert part.library_only is True
-        assert part.review_status == ""
-        assert part.review_reason == ""
+        studio.render.side_effect = [
+            SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+            SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+        ]
+        if phase == "overlay":
+            studio.overlay.side_effect = [error, b"second-overlaid-candidate"]
+            studio.qc.return_value = (False, ["identity mismatch"])
+        else:
+            studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+            studio.qc.side_effect = [error, (False, ["identity mismatch"])]
+
+    assert studio.run() == (b"", False, b"")
+
+    assert studio.render.call_count == 2
+    studio.cutout.assert_not_called()
+    studio.compose.assert_not_called()
+    assert "marketing:headline_hero:local-fallback:skipped-no-cutout" in studio.notes
 
 
-def test_empty_generation_falls_back_without_retry_or_empty_candidate_retention(studio):
-    studio.render.return_value.content = b""
+def test_empty_generation_uses_second_candidate_then_fails_without_local_fallback(studio):
+    studio.render.side_effect = [
+        SimpleNamespace(content=b"", provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"", provider="offline-provider", model="offline-model"),
+    ]
 
-    assert studio.run() == (studio.fallback, False, studio.original)
+    assert studio.run() == (b"", False, b"")
 
-    studio.render.assert_called_once()
+    assert studio.render.call_count == 2
     studio.overlay.assert_not_called()
     studio.persist.assert_not_called()
     studio.cutout.assert_not_called()
+    studio.compose.assert_not_called()
 
 
 @pytest.mark.parametrize("persist_raises", [False, True])
-def test_fallback_qc_failure_keeps_both_exact_failed_candidates(studio, persist_raises):
-    studio.qc.side_effect = [(False, ["wrong product"]), (False, ["fallback illegible"])]
+def test_failed_candidates_are_retained_and_original_fallback_is_forbidden(studio, persist_raises):
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+    studio.qc.side_effect = [(False, ["wrong product"]), (False, ["another product mismatch"])]
     if persist_raises:
         studio.persist.side_effect = OSError("offline library unavailable")
 
-    assert studio.run() == (b"", False, studio.original)
+    assert studio.run() == (b"", False, b"")
 
-    studio.render.assert_called_once()
-    assert studio.persist.call_count == 2
-    ai, local = [call.args[0][0] for call in studio.persist.call_args_list]
-    _assert_rejected(ai, studio.candidate, "wrong product")
-    _assert_rejected(local, studio.fallback, "fallback illegible")
-    assert local.provider == "local-synthesis" and local.model == "studio-poster"
+    assert studio.render.call_count == 2
+    assert studio.persist.call_count == (2 if not persist_raises else 2)
+    retained = [call.args[0][0] for call in studio.persist.call_args_list]
+    assert [part.content for part in retained] == [studio.candidate, b"second-overlaid-candidate"]
+    assert all(part.stage == "marketing_rejected" for part in retained)
+    studio.compose.assert_not_called()
+    studio.cutout.assert_not_called()
 
 
-def test_qc_unavailable_is_retained_without_claiming_qc_failed(studio):
+def test_qc_unavailable_keeps_candidates_pending_and_skips_local_fallback(studio):
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
     studio.qc.side_effect = [
         (False, ["composed quality check unavailable"]),
         (False, ["composed quality check unavailable"]),
     ]
 
-    assert studio.run() == (b"", False, studio.original)
+    assert studio.run() == (b"", False, b"")
 
-    ai, local = [call.args[0][0] for call in studio.persist.call_args_list]
-    assert ai.content == studio.candidate and local.content == studio.fallback
-    assert ai.library_only and local.library_only
-    assert ai.review_status == local.review_status == ""
-    assert ai.review_reason == local.review_reason == ""
+    ai, second = [call.args[0][0] for call in studio.persist.call_args_list]
+    assert ai.content == studio.candidate and second.content == b"second-overlaid-candidate"
+    assert ai.library_only and second.library_only
+    assert ai.review_status == second.review_status == ""
+    assert ai.review_reason == second.review_reason == ""
+    studio.compose.assert_not_called()
 
 
-def test_candidate_persistence_failure_does_not_block_successful_fallback(studio):
+def test_candidate_persistence_failure_does_not_block_second_ai_candidate(studio):
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
     studio.qc.side_effect = [(False, ["wrong product identity"]), (True, [])]
     studio.persist.side_effect = OSError("offline library unavailable")
 
-    assert studio.run() == (studio.fallback, False, studio.original)
+    assert studio.run() == (b"second-overlaid-candidate", True, b"second-ai-photo")
 
-    studio.render.assert_called_once()
-    studio.compose.assert_called_once()
+    studio.render.assert_called()
+    studio.compose.assert_not_called()
     assert studio.qc.call_count == 2
-    assert "marketing:headline_hero:persist-failed:OSError" in studio.notes
+    studio.persist.assert_called_once()
+    part = studio.persist.call_args.args[0][0]
+    assert part.content == studio.candidate and part.stage == "marketing_rejected"
+    assert "marketing:headline_hero:candidate:2:pass" in studio.notes
 
 
 def test_studio_skips_unreadable_reference_before_selecting_source(studio):
@@ -357,7 +512,7 @@ def test_generate_headline_branch_not_prefetched_retried_or_topped_up(studio, mo
     assert completion["completed"] == (["headline_hero"] if accepted else [])
     assert context["candidates"] == {}
     service._finish_marketing_candidates(context, values, completion)
-    studio.render.assert_called_once()
+    assert studio.render.call_count == (1 if accepted else 2)
     prefetch.assert_not_called()
     generic_render.assert_not_called()
     retry.assert_not_called()
@@ -372,13 +527,20 @@ def test_studio_skips_reference_read_exception(studio, failure):
     studio.render.assert_called_once()
 
 
-def test_studio_type_detection_failure_does_not_block_fallback(studio, monkeypatch):
+def test_studio_type_detection_failure_keeps_ai_candidate_and_does_not_compose_original(studio, monkeypatch):
     studio.qc.side_effect = [(False, ["wrong product"]), (True, [])]
     monkeypatch.setattr(studio.service, "_detail_photo_type", Mock(side_effect=ValueError("invalid image")))
-    assert studio.run() == (studio.fallback, False, studio.original)
-    studio.compose.assert_called_once()
-    studio.render.assert_called_once()
-    assert "marketing:headline_hero:persist-failed:ValueError" in studio.notes
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+
+    assert studio.run() == (b"second-overlaid-candidate", True, b"second-ai-photo")
+
+    studio.compose.assert_not_called()
+    assert studio.render.call_count == 2
+    assert not any("local-fallback:original" in note for note in studio.notes)
 
 
 @pytest.mark.parametrize("issues,expected", [
@@ -422,18 +584,111 @@ def _studio_test_photo(size=(240, 480)):
     return output.getvalue()
 
 
-def test_real_studio_draft_contains_full_original_and_is_png():
+def _transparent_test_product(size=(240, 480)):
+    from PIL import Image, ImageDraw
+    image = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, size[0] - 1, size[1] - 1), outline=(255, 0, 0, 255), width=12)
+    draw.rectangle((size[0] // 3, size[1] // 3, size[0] * 2 // 3, size[1] * 2 // 3), fill=(0, 0, 255, 255))
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def test_real_studio_draft_places_isolated_product_on_right_with_empty_left(monkeypatch):
     from PIL import Image
-    from wh_local.modules.product_processing.domain.studio_poster import build_studio_draft
-    content = build_studio_draft(_studio_test_photo(), "porcelain_sweep")
+    from wh_local.modules.product_processing.domain import html_composer, studio_poster
+    monkeypatch.setattr(html_composer, "studio_product_cutout", lambda _: _transparent_test_product())
+    content = studio_poster.build_studio_draft(_studio_test_photo(), "porcelain_sweep")
     assert content.startswith(b"\x89PNG\r\n\x1a\n")
     with Image.open(BytesIO(content)) as image:
         assert image.size == (1600, 1600)
-        assert image.getpixel((800, 10)) == (255, 0, 0)
-        assert image.getpixel((800, 1590)) == (255, 0, 0)
-        assert image.getpixel((405, 800)) == (255, 0, 0)
-        assert image.getpixel((1195, 800)) == (255, 0, 0)
-        assert image.getpixel((800, 600)) == (0, 0, 255)
+        pixels = image.load()
+        reds = [(x, y) for y in range(0, 1600, 8) for x in range(0, 1600, 8)
+                if pixels[x, y][0] > 190 and pixels[x, y][1] < 60 and pixels[x, y][2] < 60]
+        assert reds
+        assert min(x for x, _ in reds) >= 800
+        assert max(x for x, _ in reds) <= 1560
+        assert min(y for _, y in reds) >= 100 and max(y for _, y in reds) <= 1500
+        assert not any(pixels[x, y][0] > 190 and pixels[x, y][1] < 60 and pixels[x, y][2] < 60
+                       for y in range(0, 1600, 8) for x in range(0, 620, 8))
+
+
+def test_real_studio_draft_falls_back_to_original_on_right(monkeypatch):
+    from PIL import Image
+    from wh_local.modules.product_processing.domain import html_composer, studio_poster
+    monkeypatch.setattr(html_composer, "studio_product_cutout", lambda _: None)
+    content = studio_poster.build_studio_draft(_studio_test_photo(), "porcelain_sweep")
+    with Image.open(BytesIO(content)) as image:
+        assert image.size == (1600, 1600)
+        pixels = image.load()
+        reds = [(x, y) for y in range(0, 1600, 8) for x in range(0, 1600, 8)
+                if pixels[x, y][0] > 190 and pixels[x, y][1] < 60 and pixels[x, y][2] < 60]
+        assert reds and min(x for x, _ in reds) >= 800
+
+
+@pytest.mark.parametrize("bounds,expected_issue", [
+    ((.52, .11, .94, .93), False),
+    ((.44, .10, .94, .90), False),
+    ((.42, .10, .98, .90), False),
+    ((.30, .10, .85, .90), True),
+    ((.44, .10, .70, .90), True),
+    ((.42, .10, .99, .90), True),
+    ((.42, .10, .94, .995), True),
+    (None, True),
+])
+def test_studio_fusion_layout_gate_requires_right_product_and_empty_left(monkeypatch, bounds, expected_issue):
+    from wh_local.modules.product_processing.domain import html_composer, studio_poster
+    monkeypatch.setattr(html_composer, "studio_subject_bounds", lambda _: bounds)
+    issue = studio_poster.studio_fusion_layout_issue(b"raw")
+    assert bool(issue) is expected_issue
+
+
+def test_studio_fusion_layout_html_is_full_bleed_without_photo_frame():
+    from wh_local.modules.product_processing.domain.html_composer import build_studio_html
+    html = build_studio_html(
+        hero=_studio_test_photo(), headline="One Tool", subline="Comfortable",
+        layout="fusion_copy_left", backdrop="blue_hour",
+    )
+    assert 'class="studio fusion_copy_left"' in html
+    assert html.count("<img ") == 0
+    assert 'class="studio-figure"' not in html
+    assert "studio-backdrops/blue_hour" not in html
+    assert "transform:translateY(-50%)" in html
+    assert 'background:center / cover no-repeat url("data:image/png;base64,' in html
+
+
+def test_real_studio_fusion_overlay_uses_full_bleed_html(monkeypatch):
+    from wh_local.modules.product_processing.domain import html_composer, studio_poster
+    renderer = Mock(return_value=b"html-fusion")
+    monkeypatch.setattr(html_composer, "html_layout_enabled", lambda: True)
+    monkeypatch.setattr(html_composer, "render_studio", renderer)
+    raw = _studio_test_photo()
+    result = studio_poster.overlay_studio_fusion(raw, MarketingCopy("FUSION TITLE", "Caption"), "blue_hour")
+    renderer.assert_called_once_with(
+        hero=raw, headline="FUSION TITLE", subline="Caption",
+        layout="fusion_copy_left", backdrop="blue_hour",
+    )
+    assert result == b"html-fusion"
+
+
+def test_real_studio_fusion_overlay_pil_keeps_raw_photo_full_bleed(monkeypatch):
+    from PIL import Image
+    from wh_local.modules.product_processing.domain import html_composer, studio_poster
+    monkeypatch.setattr(html_composer, "html_layout_enabled", lambda: False)
+    content = studio_poster.overlay_studio_fusion(
+        _studio_test_photo((480, 480)), MarketingCopy("FUSION TITLE", "Caption"), "porcelain_sweep",
+    )
+    with Image.open(BytesIO(content)) as image:
+        assert image.size == (1600, 1600) and image.format == "JPEG"
+        pixels = image.load()
+        r, g, b = pixels[1300, 80]
+        assert abs(r - 225) < 20 and abs(g - 229) < 20 and abs(b - 217) < 20
+        blue_count = sum(
+            1 for y in range(400, 1200, 4) for x in range(400, 1200, 4)
+            if pixels[x, y][2] > 170 and pixels[x, y][0] < 80
+        )
+        assert blue_count > 100
 
 
 @pytest.mark.parametrize("size", [(240, 480), (480, 240)])

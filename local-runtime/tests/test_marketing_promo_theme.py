@@ -351,7 +351,7 @@ def test_candidate_qc_checks_photo_layer_not_finished_layout(skeleton) -> None:
     assert "decorative or semantic icons" not in text
     assert "fully visible, never cropped, with usable empty margins" in text
     assert "typography is added separately during local composition" in text
-    assert "never excuse changed spelling when legible" in text
+    assert "Fail only when a prominent clearly legible brand or model text is replaced" in text
     assert "their absence, blur or altered spelling is NOT a failure" not in text
     for final_requirement in (
         "clean text band across the bottom",
@@ -373,8 +373,8 @@ def test_candidate_qc_checks_photo_layer_not_finished_layout(skeleton) -> None:
         assert "For wigs, compare the wig itself" in rules
         assert "wig length, color, bangs, hairline or style" in rules
         assert "camera angle, placement and perspective are NOT" in rules
-        assert "Preserve clear legible physical product markings wherever reproducible" in rules
-        assert "Tolerate only microscopic or indistinguishable markings" in rules
+        assert "Preserve clearly visible physical product markings" in rules
+        assert "tolerate small engraved, printed or embossed markings" in rules
         assert "Physical product text must never be erased to pass a text gate" in rules
     preferred = verify_candidate_messages(
         ["reference"], "candidate", skeleton, usage_action="show the product in everyday use",
@@ -466,8 +466,8 @@ def test_feature_cards_qc_uses_annotation_intent_not_composition_preferences(ske
         "visible recognizable face fails",
         "White or Black American-market visible appearance",
         "never use an East Asian-looking face",
-        "Preserve clear legible physical product markings wherever reproducible",
-        "never excuse changed spelling when legible",
+        "Preserve clearly visible physical product markings",
+        "Fail only when a prominent clearly legible brand or model text is replaced",
         "Physical product text must never be erased to pass a text gate",
     ):
         assert hard_rule in text
@@ -593,7 +593,7 @@ def test_headline_composed_qc_accepts_all_studio_layouts(skeleton) -> None:
     assert "Still reject missing, extra or merged physical parts, changed part counts" in text
     assert "Reject fabricated product lettering or copy obscuring key structure" in text
     assert "headline and labels are readable at listing size" in text
-    assert "Preserve clear legible physical product markings wherever reproducible" in text
+    assert "Preserve clearly visible physical product markings" in text
     assert "Physical product text must never be erased to pass a text gate" in text
 
 
@@ -706,8 +706,8 @@ def test_generate_best_ranks_photo_layers_not_reference_advertising(set_count) -
     assert "never reward a candidate for copying those elements" in text
     assert "ONLY as product placement and empty-space" in text
     assert "must not lose points for missing typography" in text
-    assert "Preserve clear legible physical product markings wherever reproducible" in text
-    assert "never excuse changed spelling when legible" in text
+    assert "Preserve clearly visible physical product markings" in text
+    assert "Fail only when a prominent clearly legible brand or model text is replaced" in text
     assert "clearly wrong or missing functional structures" in text
     assert "not rejection reasons" in text
     if set_count == 1:

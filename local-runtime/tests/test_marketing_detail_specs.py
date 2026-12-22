@@ -26,7 +26,10 @@ from wh_local.modules.product_processing.domain.detail_specs import (
     build_selling_detail_crop_check_messages,
     build_selling_detail_plan_messages,
     build_selling_detail_qc_messages,
+    detail_issues_tolerable,
+    fallback_callout_parts,
     parse_selling_detail_plan,
+    parse_selling_detail_plan_lenient,
     png_data_url,
     crop_reference_data_url,
     detail_crop_usable,
@@ -176,9 +179,11 @@ def test_detail_photo_qc_requires_structure_fidelity_and_preserves_markings(
     assert "Preserve legitimate engravings, printed markings and logos" in text
     assert "must not be erased" in text
     assert "embroidery, lettering and motifs directly against the reference" in text
-    assert "Preserve clear legible physical product markings wherever reproducible" in text
-    assert "Tolerate only microscopic or indistinguishable markings" in text
-    assert "never excuse changed spelling when legible" in text
+    assert "Preserve clearly visible physical product markings" in text
+    assert "tolerate small engraved, printed or embossed markings" in text
+    assert "Fail only when a prominent clearly legible brand or model text is replaced" in text
+    assert "Natural pose, articulation" in text
+    assert "judge at normal listing size" in text
     assert "a visible recognizable face fails" in text
     assert "an obscured face is allowed" in text
     assert "misspelled engraved brand names" not in text
@@ -542,6 +547,30 @@ def test_render_blocks_skips_detail_generation_without_specs_factory() -> None:
     assert blocks["details"] == []
     assert len(seen) == 1  # 只生成了 hero
     assert "Stripping" not in seen[0]
+
+
+def test_fallback_callout_parts_builds_marked_crops_from_real_product_regions() -> None:
+    """视觉彻底无坐标时的保底：真实商品区域裁切 + 中性标签 + 落在主体上的编号点。"""
+    hero = Image.new("RGB", (800, 800), "white")
+    draw = ImageDraw.Draw(hero)
+    draw.rounded_rectangle((300, 90, 500, 720), radius=40, fill=(178, 34, 34))
+    stream = BytesIO()
+    hero.save(stream, format="JPEG")
+    hero_bytes = stream.getvalue()
+
+    parts = fallback_callout_parts(hero_bytes, limit=4)
+    assert len(parts) == 4
+    for part in parts:
+        assert part["label"].startswith("Detail ")
+        assert 0 <= part["x"] <= 1000 and 0 <= part["y"] <= 1000
+        x0, y0, x1, y1 = part["crop"]
+        assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+        assert x0 <= part["x"] / 1000 <= x1
+        assert y0 <= part["y"] / 1000 <= y1
+    specs = specs_from_callout_parts(parts, limit=4)
+    assert len(specs) == 4
+    assert all(spec.crop and spec.marker and spec.marker[0] > 0.36 for spec in specs)
+    assert fallback_callout_parts(_photo_bytes(400, 400), limit=4) == []
 
 
 def test_render_blocks_uses_object_aware_crops_when_vision_returns_no_parts() -> None:
@@ -963,6 +992,61 @@ def test_selling_detail_plan_parser_deduplicates_labels_and_source_boxes_before_
     assert [item["label"] for item in parsed] == ["Edge Seam", "Zip Pull", "Handle"]
     assert [item["image_index"] for item in parsed] == [0, 1, 0]
     assert parse_selling_detail_plan(json.dumps({"items": entries[:2]}), 3) == [_selling_detail_item()]
+
+
+def test_selling_detail_plan_lenient_normalizes_uniform_1000_scale_and_missing_copy_fields() -> None:
+    item = {
+        "label": "Jaw Tip",
+        "selling_point": "Visible narrow jaw tip",
+        "part": "jaw tip",
+        "image_index": 0,
+        "bbox": [100, 200, 500, 800],
+        "evidence": "The jaw tip is visible in the main photo.",
+    }
+    text = "prefix\n```json\n" + json.dumps({"items": [item]}) + "\n```"
+
+    parsed = parse_selling_detail_plan_lenient(text, 1)
+
+    assert len(parsed) == 1
+    assert parsed[0]["bbox"] == [0.1, 0.2, 0.5, 0.8]
+    assert parsed[0]["label"] == "Jaw Tip"
+    assert parsed[0]["prompt"]
+    assert parsed[0]["acceptance"]
+    assert parse_selling_detail_plan(text, 1) == []
+
+
+@pytest.mark.parametrize("invalid", [
+    {"bbox": [0.12, 20, 800, 0.9]},
+    {"bbox": [100, 100, 110, 110]},
+    {"evidence": ""},
+    {"part": ""},
+])
+def test_selling_detail_plan_lenient_never_invents_evidence_or_mixes_units(invalid) -> None:
+    item = {"label": "Edge", "selling_point": "Visible edge", "part": "edge",
+            "image_index": 0, "bbox": [100, 200, 500, 800],
+            "evidence": "Visible in the source photo.", **invalid}
+    assert parse_selling_detail_plan_lenient(json.dumps({"items": [item]}), 1) == []
+
+
+@pytest.mark.parametrize("issues,tolerable", [
+    (["The blades of the scissors are incorrectly separated/open in the generated image"], True),
+    (["Reverse handle loop orientation: the soft grip inserts are on the outer edge"], True),
+    (["Handle structure mismatch: the long relief slot between the handle rings is missing"], True),
+    (["Incorrect size marking: candidate shows 300mm, reference shows 200mm"], True),
+    (["Illegible, mis-reproduced engraved marking on the tool steel body"], True),
+    (["Blade tooth placement mismatches the reference: serrations are only along the outer edge"], True),
+    (["Natural lighting and reflection differ from the reference"], True),
+    (["Wrong product: the candidate shows a completely different tool"], False),
+    (["Missing attached green tassel accessory"], False),
+    (["Extra bead added that is not present on the real reference"], False),
+    (["The scissor handles are merged into a single hole"], False),
+    (["Visible East Asian face in frame"], False),
+    (["Added promotional text appears in the corner"], False),
+    (["The blades are open | Wrong product"], False),
+    (["unclassified problem"], False),
+])
+def test_detail_issues_tolerable_only_allows_minor_differences(issues, tolerable) -> None:
+    assert detail_issues_tolerable(issues) is tolerable
 
 
 def test_selling_detail_crop_check_batches_crops_with_independent_indices() -> None:
