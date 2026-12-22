@@ -867,6 +867,28 @@ def test_single_feature_card_stays_compact_and_keeps_large_hero(width, height) -
     assert 0 <= y <= 800 - tile_height
 
 
+def test_feature_pil_fills_hero_slot_with_blurred_extension() -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import (
+        compose_feature_cards,
+        feature_cards_layout,
+    )
+
+    hero = _photo_bytes(400, 400, (120, 120, 120))
+    parts = [{"label": f"D{index}", "x": 200 + index * 150, "y": 500} for index in range(4)]
+    details = [(_photo_bytes(200, 200, (40 + index * 20, 80, 90)), part["label"])
+               for index, part in enumerate(parts)]
+    with Image.open(BytesIO(hero)) as source:
+        layout = feature_cards_layout(source, parts, 800)
+    assert layout.hero_slot and layout.hero_slot[2] > layout.hero[2]
+    photo = compose_feature_cards(hero, details, MarketingCopy("CUTTER"), parts, canvas_size=800)
+    with Image.open(BytesIO(photo)) as image:
+        sx, sy, sw, sh = layout.hero_slot
+        # 槽位空余处用同源模糊延展铺满，不再是白底孤立方块；页面角落仍为白底。
+        middle = image.getpixel((sx + (layout.hero[0] - sx) // 2, sy + sh // 2))
+        assert max(middle) < 240
+        assert min(image.getpixel((3, 3))) > 245
+
+
 def test_fallback_detail_specs_follow_product_bbox() -> None:
     """竖长商品：裁切只落在商品 x 范围内，沿 y 递增，不切整帧背景。"""
     specs = fallback_detail_specs(

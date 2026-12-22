@@ -412,7 +412,7 @@ _FEATURE_TEMPLATE = """<!doctype html>
                                         outline:none;box-shadow:none;clip-path:polygon(0 0,100% 0,100% calc(100% - .7vw),calc(100% - .7vw) 100%,0 100%); }
   .stage.frame-editorial .detail-card { border:1px solid var(--card-border);border-radius:.2vw;
                                         outline:none;box-shadow:inset 0 0 0 .15vw var(--card-fill),0 .4vw 1vw rgba(32,41,45,.12); }
-  .hero img { position:absolute; image-orientation:none; }
+  .hero-photo { display:block; width:100%; height:100%; object-fit:cover; }
   .thumb { display:block; width:100%; height:calc(100% - var(--caption)); object-fit:cover; }
   .single-detail.side-rail .thumb { object-fit:contain; background:#eeefec; }
   .card-copy { display:grid; height:var(--caption); place-items:center;
@@ -434,7 +434,7 @@ _FEATURE_TEMPLATE = """<!doctype html>
     <h1 data-max-height="@@TITLE_HEIGHT@@" data-min-height="@@TITLE_MIN@@">@@HEADLINE@@</h1>
     @@SUB@@
   </div>
-  <div class="hero" style="@@HERO_BOX@@"><img src="@@HERO@@" alt="" style="@@PHOTO_BOX@@"></div>
+  <div class="hero" style="@@HERO_BOX@@"><img class="hero-photo" src="@@HERO@@" alt=""></div>
   @@CARDS@@
   @@MARKERS@@
 </div></body></html>"""
@@ -492,7 +492,12 @@ def build_feature_cards_html(
 
     from PIL import Image
 
-    from .premium_composer import feature_card_items, feature_cards_layout, filter_copy
+    from .premium_composer import (
+        feature_card_items,
+        feature_cards_layout,
+        feature_hero_slot_image,
+        filter_copy,
+    )
 
     items = feature_card_items(cards, callout_parts)
     lines = [line for raw in str(headline or "").splitlines() if (line := filter_copy(raw))]
@@ -503,8 +508,11 @@ def build_feature_cards_html(
         source, [part for _, _, part in items], size, title_lines=len(lines),
         subline=bool(subline), kicker=bool(kicker),
     )
-    x0, y0, x1, y1 = layout.source_box
-    sx, sy = layout.hero[2] / (x1 - x0), layout.hero[3] / (y1 - y0)
+    slot = layout.hero_slot or layout.hero
+    slot_image = feature_hero_slot_image(source, layout)
+    slot_buffer = BytesIO()
+    slot_image.save(slot_buffer, format="JPEG", quality=92, subsampling=0)
+    hero_data = "data:image/jpeg;base64," + base64.b64encode(slot_buffer.getvalue()).decode()
     cards_html = "".join(
         f'<div class="card detail-card" style="{_feature_box_css(box)}">'
         f'<img class="thumb" src="{_data_url(content)}" alt="">'
@@ -542,9 +550,9 @@ def build_feature_cards_html(
             if background_bytes else ""
         ),
         "BACKGROUND_WASH": '<div class="background-wash"></div>' if background_bytes else "",
-        "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": _data_url(hero),
-        "HEADER_BOX": _feature_box_css(layout.header), "HERO_BOX": _feature_box_css(layout.hero),
-        "PHOTO_BOX": _feature_box_css((-x0 * sx, -y0 * sy, source.width * sx, source.height * sy)),
+        "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": hero_data,
+        "HEADER_BOX": _feature_box_css(layout.header),
+        "HERO_BOX": _feature_box_css(slot),
         "HEADLINE": _headline_html("\n".join(lines[:2])), "TITLE_HEIGHT": round(title_height),
         "TITLE_MIN": max(1, round(size * .019)), "CARDS": cards_html,
         "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import base64
 import re
 
 import pytest
@@ -84,6 +85,33 @@ def test_feature_card_numbers_are_positioned_within_each_card() -> None:
     assert [number for _, _, number in cards] == ["1", "2", "3", "4"]
     assert len({x for x, _, _ in cards}) == 4
     assert len({y for _, y, _ in cards}) == 1
+
+
+def test_feature_cards_square_hero_fills_wide_slot_instead_of_lone_square() -> None:
+    """方形主图 + 4 张底排卡：主图槽位整条铺满（镜像延展 + 柔边），不再只留中间一个方块。"""
+    hero = _jpeg(400, color=(120, 120, 120))
+    parts = [{"label": f"Detail {index}", "x": 200 + index * 150, "y": 500} for index in range(4)]
+    html = build_feature_cards_html(
+        hero=hero,
+        cards=[(_jpeg(), part["label"]) for part in parts],
+        headline="Product Details",
+        callout_parts=parts,
+        size=800,
+    )
+    assert 'class="stage bottom-row"' in html
+    slot = re.search(
+        r'<div class="hero" style="left:[\d.]+px;top:[\d.]+px;width:([\d.]+)px;height:([\d.]+)px">',
+        html,
+    )
+    assert slot
+    slot_w, slot_h = float(slot.group(1)), float(slot.group(2))
+    assert slot_w > slot_h * 1.2
+    photo = re.search(r'<img class="hero-photo" src="data:image/jpeg;base64,([^"]+)"', html)
+    assert photo
+    with Image.open(BytesIO(base64.b64decode(photo.group(1)))) as composed:
+        assert (composed.width, composed.height) == (round(slot_w), round(slot_h))
+        # 槽位四角由同源延展图铺满（纯灰主图），不再是白底孤立方块。
+        assert min(composed.getpixel((2, 2))) < 200
 
 
 def test_feature_cards_requires_one_callout_per_real_crop() -> None:
@@ -364,28 +392,35 @@ def test_skeleton_s2_headline_hero_keeps_rail_numbers_without_fake_photo_markers
 def test_feature_cards_maps_markers_to_displayed_subject_after_trimming(mode: str) -> None:
     from PIL import ImageDraw
 
+    from wh_local.modules.product_processing.domain.premium_composer import feature_cards_layout
+
     subject = Image.new("RGB", (400, 400), "white")
     box = (86, 40, 174, 360) if mode == "side-rail" else (40, 86, 360, 174)
     ImageDraw.Draw(subject).rectangle(box, fill=(70, 70, 70))
     buffer = BytesIO()
     subject.save(buffer, format="JPEG")
+    hero_bytes = buffer.getvalue()
     points = [{"x": 320, "y": 300}, {"x": 350, "y": 390}]
     html = build_feature_cards_html(
-        hero=buffer.getvalue(), cards=[(_jpeg(), "First"), (_jpeg(), "Second")],
+        hero=hero_bytes, cards=[(_jpeg(), "First"), (_jpeg(), "Second")],
         headline="Precise Detail", callout_parts=points, size=800,
     )
 
     assert f'class="stage {mode}"' in html
-    hero = re.search(r'<div class="hero" style="left:([\d.]+)px;top:([\d.]+)px;[^\"]+">'
-                     r'<img[^>]+style="left:([-\d.]+)px;top:([-\d.]+)px;width:([\d.]+)px;height:([\d.]+)px"', html)
-    assert hero
-    left, top, dx, dy, width, height = map(float, hero.groups())
-    assert dx < 0 and dy < 0
+    assert 'class="hero-photo"' in html
+    with Image.open(BytesIO(hero_bytes)) as source:
+        layout = feature_cards_layout(source, points, 800, title_lines=1)
+    slot = re.search(
+        r'<div class="hero" style="left:([\d.]+)px;top:([\d.]+)px;'
+        r'width:([\d.]+)px;height:([\d.]+)px">', html,
+    )
+    assert slot
+    assert tuple(map(float, slot.groups())) == pytest.approx(layout.hero_slot, abs=.1)
     markers = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)"', html)
     assert len(markers) == len(points)
-    for (x, y), point in zip(markers, points, strict=True):
-        assert float(x) == pytest.approx(left + dx + width * point["x"] / 1000, abs=.1)
-        assert float(y) == pytest.approx(top + dy + height * point["y"] / 1000, abs=.1)
+    for (x, y), (_number, mx, my) in zip(markers, layout.markers, strict=True):
+        assert float(x) == pytest.approx(mx, abs=.1)
+        assert float(y) == pytest.approx(my, abs=.1)
     cards = re.findall(r'class="card detail-card" style="left:(\d+)px;top:(\d+)px;', html)
     shared_axis = 0 if mode == "side-rail" else 1
     assert len({card[shared_axis] for card in cards}) == 1

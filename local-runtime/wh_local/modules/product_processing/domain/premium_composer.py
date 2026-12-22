@@ -975,6 +975,9 @@ class FeatureCardsLayout:
     tiles: list[tuple[int, int, int, int]]
     caption_height: int
     markers: list[tuple[int, float, float]]
+    # 主图可用槽位（通常比 hero 画幅宽/高）：槽位空余部分用模糊延展图铺满，
+    # 避免主图缩成居中孤立方块。旧调用方不传时退回 hero 本身。
+    hero_slot: tuple[int, int, int, int] | None = None
 
 
 def feature_card_items(
@@ -1062,6 +1065,10 @@ def feature_cards_layout(
     height = min(hero_height, max(1, round(hero_width / aspect)))
     image_left = margin + (hero_width - width) // 2
     image_top = body_top + (hero_height - height) // 2
+    hero_slot = (
+        (margin, body_top, hero_width, hero_height)
+        if side_rail else (margin, body_top, body_width, hero_height)
+    )
     return FeatureCardsLayout(
         mode="side-rail" if side_rail else "bottom-row",
         header=(margin, margin, body_width, header_height),
@@ -1069,7 +1076,75 @@ def feature_cards_layout(
         tiles=tiles, caption_height=max(1, round(canvas * .042)),
         markers=[(number, image_left + (x - left) * width / (right - left),
                   image_top + (y - top) * height / (bottom - top)) for number, x, y in points],
+        hero_slot=hero_slot,
     )
+
+
+def feature_hero_slot_image(source: Image.Image, layout: FeatureCardsLayout) -> Image.Image:
+    """主图槽位成品：清晰主图居中，空余处用边缘拉伸 + 高斯模糊延展成自然背景。
+
+    与镜像延展不同，边缘拉伸只延续主图最外圈的背景色/渐变，不会把商品本体
+    复制成模糊鬼影；与清晰图交界处像素连续，再叠加透明渐变柔边消除硬边，
+    避免「主图缩成居中孤立方块」。HTML 与 PIL 两个渲染器共用这一张图。
+    """
+    slot = layout.hero_slot or layout.hero
+    slot_left, slot_top, slot_w, slot_h = slot
+    hero_left, hero_top, hero_w, hero_h = layout.hero
+    sharp = source.crop(layout.source_box).resize((hero_w, hero_h), Image.LANCZOS)
+    if (hero_w, hero_h) == (slot_w, slot_h):
+        return sharp
+    rel_left, rel_top = hero_left - slot_left, hero_top - slot_top
+    extended = Image.new("RGB", (slot_w, slot_h))
+    if hero_w < slot_w:
+        if rel_left > 0:
+            edge = max(2, int(hero_w * 0.025))
+            left = sharp.crop((0, 0, edge, hero_h)).resize((rel_left, hero_h), Image.LANCZOS)
+            extended.paste(left, (0, rel_top))
+        right_gap = slot_w - rel_left - hero_w
+        if right_gap > 0:
+            edge = max(2, int(hero_w * 0.025))
+            right = sharp.crop((hero_w - edge, 0, hero_w, hero_h)).resize(
+                (right_gap, hero_h), Image.LANCZOS
+            )
+            extended.paste(right, (rel_left + hero_w, rel_top))
+    else:
+        if rel_top > 0:
+            edge = max(2, int(hero_h * 0.025))
+            top = sharp.crop((0, 0, hero_w, edge)).resize((hero_w, rel_top), Image.LANCZOS)
+            extended.paste(top, (rel_left, 0))
+        bottom_gap = slot_h - rel_top - hero_h
+        if bottom_gap > 0:
+            edge = max(2, int(hero_h * 0.025))
+            bottom = sharp.crop((0, hero_h - edge, hero_w, hero_h)).resize(
+                (hero_w, bottom_gap), Image.LANCZOS
+            )
+            extended.paste(bottom, (rel_left, rel_top + hero_h))
+    extended.paste(sharp, (rel_left, rel_top))
+    backdrop = extended.filter(
+        ImageFilter.GaussianBlur(max(8, int(min(slot_w, slot_h) * 0.03)))
+    )
+    # 沿「与槽位有空隙」的那条轴做透明渐变，边缘 alpha=0，与模糊延展无缝衔接。
+    feather = max(6, int(min(hero_w, hero_h) * 0.05))
+    mask = Image.new("L", (hero_w, hero_h), 255)
+    pixels = mask.load()
+    if hero_w < slot_w:
+        for x in range(feather):
+            alpha = int(255 * x / float(feather))
+            for y in range(hero_h):
+                if pixels[x, y] > alpha:
+                    pixels[x, y] = alpha
+                if pixels[hero_w - 1 - x, y] > alpha:
+                    pixels[hero_w - 1 - x, y] = alpha
+    else:
+        for y in range(feather):
+            alpha = int(255 * y / float(feather))
+            for x in range(hero_w):
+                if pixels[x, y] > alpha:
+                    pixels[x, y] = alpha
+                if pixels[x, hero_h - 1 - y] > alpha:
+                    pixels[x, hero_h - 1 - y] = alpha
+    backdrop.paste(sharp, (rel_left, rel_top), mask)
+    return backdrop
 
 
 def compose_material_macro(
@@ -1265,9 +1340,14 @@ def compose_feature_cards(
         source = opened.convert("RGB")
     layout = feature_cards_layout(source, [part for _, _, part in items], canvas, title_lines=len(title_lines))
     image = Image.new("RGB", (canvas, canvas), "white")
-    left, top, width, height = layout.hero
-    hero = source.crop(layout.source_box).resize((width, height), Image.Resampling.LANCZOS)
-    image.paste(hero, (left, top))
+    # 主图槽位铺满：清晰主图居中，其余用同源镜像延展 + 模糊铺满并柔边融合。
+    slot_left, slot_top, slot_w, slot_h = layout.hero_slot or layout.hero
+    hero_slot = feature_hero_slot_image(source, layout)
+    slot_mask = Image.new("L", (slot_w, slot_h), 0)
+    ImageDraw.Draw(slot_mask).rounded_rectangle(
+        (0, 0, slot_w - 1, slot_h - 1), radius=max(2, round(canvas * .015)), fill=255
+    )
+    image.paste(hero_slot, (slot_left, slot_top), slot_mask)
     draw = ImageDraw.Draw(image)
     accent = (180, 71, 10)
     left, top, width, height = layout.header
