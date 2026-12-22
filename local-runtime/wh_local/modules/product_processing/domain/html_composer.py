@@ -604,29 +604,28 @@ _MATERIAL_TEMPLATE = """<!doctype html>
   .band { position:absolute; left:0; right:0; bottom:0; height:@@BAND_H@@%;
           background:linear-gradient(180deg, #17191d 0%, #0a0b0d 100%);
           border-top:.38vw solid var(--accent);
-          padding:2.6vw 4vw 2.8vw; display:flex; flex-direction:column; overflow:hidden; }
-  .kicker { display:flex; align-items:center; gap:.7vw; font-family:@@BODY_FONT@@;
-            font-size:1.05vw; font-weight:700; letter-spacing:.34vw; text-transform:uppercase;
-            color:var(--accent-light); margin-bottom:1vw; }
-  .kicker::before { content:""; display:block; width:2.2vw; height:.34vw; flex:none;
+          padding:2.4vw 4vw 2.6vw; display:flex; flex-direction:column; overflow:hidden; }
+  .kicker { display:flex; align-items:center; gap:.8vw; font-family:@@BODY_FONT@@;
+            font-size:1.5vw; font-weight:700; letter-spacing:.32vw; text-transform:uppercase;
+            color:var(--accent-light); margin-bottom:1.1vw; }
+  .kicker::before { content:""; display:block; width:2.6vw; height:.4vw; flex:none;
                     background:var(--accent); transform:skewX(-24deg); }
   h1 { font-family:@@HEAD_FONT@@; font-weight:800; font-style:italic;
-       font-size:5.4vw; line-height:.98; letter-spacing:-.1vw; text-transform:uppercase;
+       font-size:6vw; line-height:.98; letter-spacing:-.1vw; text-transform:uppercase;
        color:#fff; overflow-wrap:anywhere; }
   h1 span { color:var(--accent-light); }
-  .footer { margin-top:auto; display:flex; align-items:flex-end; justify-content:space-between;
-            gap:2vw; }
-  .chips { display:flex; flex-wrap:wrap; gap:.8vw; }
-  .chip { display:flex; align-items:center; gap:.55vw; height:3.3vw; padding:0 1.2vw 0 .55vw;
+  .sub { margin-top:.85vw; font-size:1.85vw; line-height:1.28; font-style:italic;
+         color:#b4b8c0; }
+  .footer { margin-top:auto; display:flex; align-items:flex-end; }
+  .chips { display:flex; flex-wrap:wrap; gap:1vw; }
+  .chip { display:flex; align-items:center; gap:.65vw; height:4.8vw; padding:0 1.9vw 0 .7vw;
           border-radius:999px; background:rgba(255,255,255,.07);
           border:1px solid rgba(255,255,255,.18); }
-  .chip-num { width:2.2vw; height:2.2vw; border-radius:50%; display:flex; align-items:center;
+  .chip-num { width:3.2vw; height:3.2vw; border-radius:50%; display:flex; align-items:center;
               justify-content:center; background:var(--accent); color:#fff;
-              font-size:1.1vw; font-weight:800; flex:none; }
-  .chip-label { font-size:1.25vw; font-weight:800; letter-spacing:.12vw;
+              font-size:1.65vw; font-weight:800; flex:none; }
+  .chip-label { font-size:1.95vw; font-weight:800; letter-spacing:.1vw;
                 text-transform:uppercase; white-space:nowrap; }
-  .sub { font-size:1.15vw; line-height:1.3; font-style:italic; color:#a9adb5;
-         text-align:right; max-width:42%; }
 </style></head>
 <body><div class="stage">
   <div class="photo"><img src="@@HERO@@" alt=""></div>
@@ -634,9 +633,9 @@ _MATERIAL_TEMPLATE = """<!doctype html>
   <div class="band">
     <div class="kicker">Material &amp; Craftsmanship</div>
     <h1 data-max-height="@@TITLE_MAX@@" data-min-height="40">@@HEADLINE@@</h1>
+    @@SUB@@
     <div class="footer">
       <div class="chips">@@CHIPS@@</div>
-      @@SUB@@
     </div>
   </div>
 </div></body></html>"""
@@ -672,9 +671,9 @@ def build_material_macro_html(
     )
     fields = {
         "SIZE": int(size),
-        "PHOTO_H": 68,
-        "BAND_H": 32,
-        "TITLE_MAX": max(48, int(size * 0.17)),
+        "PHOTO_H": 66,
+        "BAND_H": 34,
+        "TITLE_MAX": max(48, int(size * 0.19)),
         "HEAD_FONT": head_font,
         "BODY_FONT": body_font,
         "ACCENT": palette["accent"],

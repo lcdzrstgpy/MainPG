@@ -1168,51 +1168,67 @@ def compose_material_macro_poster(
     )
     margin = int(canvas * 0.045)
     content_width = canvas - margin * 2
-    y = photo_height + int(canvas * 0.026)
+    y = photo_height + int(canvas * 0.024)
     # kicker
-    bar_w, bar_h = int(canvas * 0.034), max(2, int(canvas * 0.004))
-    draw.rectangle((margin, y + int(canvas * 0.007), margin + bar_w, y + int(canvas * 0.007) + bar_h), fill=accent)
-    kicker_font = _font(max(1, int(canvas * 0.016)), bold=True)
+    bar_w, bar_h = int(canvas * 0.042), max(2, int(canvas * 0.005))
+    draw.rectangle(
+        (margin, y + int(canvas * 0.011), margin + bar_w, y + int(canvas * 0.011) + bar_h),
+        fill=accent,
+    )
+    kicker_font = _font(max(1, int(canvas * 0.022)), bold=True)
     draw.text(
-        (margin + bar_w + int(canvas * 0.012), y), "MATERIAL & CRAFTSMANSHIP",
+        (margin + bar_w + int(canvas * 0.014), y), "MATERIAL & CRAFTSMANSHIP",
         font=kicker_font, fill=accent_light, anchor="la",
     )
-    y += int(canvas * 0.034)
+    y += int(canvas * 0.047)
     headline = "\n".join(
         line for raw in str(copy.headline or "").splitlines() if (line := filter_copy(raw))
     ).upper()
     lines, head_font = _fit_lines(
-        draw, headline or "BUILT TO LAST", base_size=int(canvas * 0.056), bold=True,
-        max_width=content_width, max_lines=2, min_size=max(1, int(canvas * 0.032)),
+        draw, headline or "BUILT TO LAST", base_size=int(canvas * 0.062), bold=True,
+        max_width=content_width, max_lines=2, min_size=max(1, int(canvas * 0.04)),
     )
-    line_step = int(head_font.size * 1.06) if hasattr(head_font, "size") else int(canvas * 0.06)
+    line_step = int(head_font.size * 1.04) if hasattr(head_font, "size") else int(canvas * 0.064)
     for line in lines:
         draw.text((margin, y), line, font=head_font, fill=(255, 255, 255))
         y += line_step
     subline = filter_copy(str(copy.subline or ""))
     if subline:
-        sub_font = _font(max(1, int(canvas * 0.019)), bold=False)
-        fitted, _font_used = _fit_label_to_cell(
-            draw, subline, base_size=max(1, int(canvas * 0.019)),
-            min_size=max(1, int(canvas * 0.014)), max_width=content_width, bold=False,
+        fitted, sub_font = _fit_label_to_cell(
+            draw, subline, base_size=max(1, int(canvas * 0.024)),
+            min_size=max(1, int(canvas * 0.018)), max_width=content_width, bold=False,
         )
-        draw.text((margin, y + int(canvas * 0.004)), fitted, font=sub_font, fill=(168, 172, 180))
-    # 材质标签胶囊：编号圆点 + 大写标签，最多 3 个。
+        draw.text(
+            (margin, y + int(canvas * 0.004)), fitted, font=sub_font, fill=(180, 184, 192)
+        )
+    # 材质标签胶囊：编号圆点 + 大写标签，最多 3 个；一行放不下时统一缩字号。
     chips = [str(label or "").strip() for label in labels if str(label or "").strip()][:3]
     if chips:
-        chip_h = int(canvas * 0.048)
+        chip_h = int(canvas * 0.056)
         chip_y = canvas - margin - chip_h
-        chip_font = _font(max(1, int(canvas * 0.021)), bold=True)
-        num_font = _font(max(1, int(canvas * 0.017)), bold=True)
-        num_r = int(chip_h * 0.27)
-        gap = int(canvas * 0.012)
+        num_r = int(chip_h * 0.3)
+        pad_left = int(chip_h * 0.22)
+        pad_right = int(chip_h * 0.45)
+        inner_gap = int(chip_h * 0.2)
+        gap = int(canvas * 0.01)
+        chip_font = _font(max(1, int(canvas * 0.026)), bold=True)
+        widths: list[int] = []
+        for ratio in (0.026, 0.024, 0.022, 0.02, 0.018, 0.016):
+            chip_font = _font(max(1, int(canvas * ratio)), bold=True)
+            widths = [
+                pad_left + num_r * 2 + inner_gap
+                + int(draw.textlength(label.upper(), font=chip_font)) + pad_right
+                for label in chips
+            ]
+            if sum(widths) + gap * (len(chips) - 1) <= content_width:
+                break
+        num_font_size = (
+            max(1, int(chip_font.size * 0.78))
+            if hasattr(chip_font, "size") else max(1, int(canvas * 0.02))
+        )
+        num_font = _font(num_font_size, bold=True)
         x = margin
-        for index, label in enumerate(chips, 1):
-            text = label.upper()
-            text_w = int(draw.textlength(text, font=chip_font))
-            pad_left = int(chip_h * 0.26)
-            pad_right = int(chip_h * 0.42)
-            chip_w = pad_left + num_r * 2 + int(chip_h * 0.18) + text_w + pad_right
+        for index, (label, chip_w) in enumerate(zip(chips, widths, strict=True), 1):
             if x + chip_w > canvas - margin:
                 break
             draw.rounded_rectangle(
@@ -1223,7 +1239,7 @@ def compose_material_macro_poster(
             draw.ellipse((cx - num_r, cy - num_r, cx + num_r, cy + num_r), fill=accent)
             draw.text((cx, cy), str(index), font=num_font, fill=(255, 255, 255), anchor="mm")
             draw.text(
-                (cx + num_r + int(chip_h * 0.18), cy), text,
+                (cx + num_r + inner_gap, cy), label.upper(),
                 font=chip_font, fill=(240, 240, 242), anchor="lm",
             )
             x += chip_w + gap
