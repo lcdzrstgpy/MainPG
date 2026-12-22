@@ -1882,6 +1882,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           const item = itemOfDraft(draftId);
           return item ? effectiveExcludedVariants(item) : [];
         },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveVariantImageMode(item) === 'ai' : false;
+        },
       );
       if (redraw.images > 0) {
         const confirmed = window.confirm(

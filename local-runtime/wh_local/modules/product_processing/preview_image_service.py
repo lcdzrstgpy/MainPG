@@ -2921,6 +2921,13 @@ class PreviewImageService:
         )
         if variant_image_urls:
             overrides["variant_image_urls"] = variant_image_urls
+        mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+        draft_for_mode = drafts_by_id.get(draft_id) or {}
+        if not overrides.get("variant_image_mode") and isinstance(draft_for_mode, Mapping):
+            draft_overrides = draft_for_mode.get("preview_overrides")
+            if isinstance(draft_overrides, Mapping) and draft_overrides.get("variant_image_mode"):
+                overrides["variant_image_mode"] = str(draft_overrides["variant_image_mode"]).strip().lower()
+                mode = str(overrides["variant_image_mode"]).strip().lower()
         # 草稿 SKU 结论随行下发（指纹校验需要当前图集，工作簿是纯函数模块拿不到）：
         # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
         # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
@@ -2940,14 +2947,16 @@ class PreviewImageService:
         )
         # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
         # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
-        self._normalize_sku_source_images(
-            records=result.get("source_variant_records") or [],
-            overrides=overrides,
-            sku_state=sku_state,
-            draft=drafts_by_id.get(draft_id) or {},
-            workspace_id=workspace_id,
-            main_image=main,
-        )
+        # ai 模式全部由重绘成品替代，不能再用规格原图规范化结果去覆盖人工/重绘口径。
+        if mode != "ai":
+            self._normalize_sku_source_images(
+                records=result.get("source_variant_records") or [],
+                overrides=overrides,
+                sku_state=sku_state,
+                draft=draft_for_mode,
+                workspace_id=workspace_id,
+                main_image=main,
+            )
         result["preview_overrides"] = overrides
         # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
         # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
@@ -3236,24 +3245,39 @@ class PreviewImageService:
         manual_keys: set[str],
         excluded_keys: set[str] | None = None,
         fallback_image: str = "",
+        mode: str | None = None,
     ) -> sku_redraw_domain.RedrawLink | None:
         """把一条链接里不合格的规格原图整理成重绘槽位（同图只留一个槽位）。
 
         来源链接本身没有 SKU 图（``no_sku_image``）时按「用原 SKU 图重绘」的口径退一步：
         用链接的商品主图当参考图重绘，整条链接只建一个槽位（主图），出图后复用给全部变种。
+
+        ``variant_image_mode == "ai"``：整条链接的非人工、未剔除变种全部作为重绘槽位，
+        不依赖可用性判定结论；没有 SKU 图的变种退到商品主图当参考图。
         """
         stored = sku_availability.load(
             draft.get("sku_availability_raw") if isinstance(draft, Mapping) else None
         )
-        missing_sku_images = bool(stored) and (
-            str(stored.get("reason") or "") == "no_sku_image"
-            or int(stored.get("sku_image_count") or 0) <= 0
+        draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        overrides_map = draft_overrides if isinstance(draft_overrides, Mapping) else {}
+        effective_mode = str(
+            mode if mode is not None
+            else (overrides_map.get("variant_image_mode") or "auto")
+        ).strip().lower()
+        redraw_all = effective_mode == "ai"
+        if redraw_all and overrides_map.get("strict_sku_source"):
+            return None
+        missing_sku_images = redraw_all or (
+            bool(stored) and (
+                str(stored.get("reason") or "") == "no_sku_image"
+                or int(stored.get("sku_image_count") or 0) <= 0
+            )
         )
         targets = self._sku_redraw_targets(draft, sku_state)
-        if not targets and not missing_sku_images:
+        if not redraw_all and not targets and not missing_sku_images:
             return None
         fallback = str(fallback_image or "").strip()
-        if missing_sku_images and not is_safe_external_url(fallback):
+        if not redraw_all and missing_sku_images and not is_safe_external_url(fallback):
             # 连商品主图都拿不到时没有参考图可用，只能回退商品主图。
             return None
         excluded = excluded_keys or set()
@@ -3265,7 +3289,7 @@ class PreviewImageService:
             # 已被剔除的变种不会进表格，重绘它们纯属浪费生图额度。
             if not key or key in manual_keys or key in excluded:
                 continue
-            if not missing_sku_images and key not in targets:
+            if not redraw_all and not missing_sku_images and key not in targets:
                 continue
             image = str(record.get("image_url") or "").strip()
             if not image:
@@ -3273,7 +3297,9 @@ class PreviewImageService:
                     continue
                 image = fallback
             if not is_safe_external_url(image):
-                continue
+                if not (redraw_all and is_safe_external_url(fallback)):
+                    continue
+                image = fallback
             slots.append(
                 sku_redraw_domain.RedrawSlot(
                     draft_id=int(draft_id), variant_key=key, image_url=image,
@@ -3339,6 +3365,7 @@ class PreviewImageService:
             draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
             if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
                 continue
+            mode = str(overrides.get("variant_image_mode") or "").strip().lower() or None
             manual = {
                 str(key).strip()
                 for key in (overrides.get("variant_image_urls") or {})
@@ -3359,6 +3386,7 @@ class PreviewImageService:
                     if str(key or "").strip()
                 },
                 fallback_image=fallback,
+                mode=mode,
             )
             if link is not None:
                 links.append(link)
@@ -3388,12 +3416,18 @@ class PreviewImageService:
             if not isinstance(overrides, dict):
                 continue
             resolved = dict(overrides.get("variant_image_urls") or {})
+            # 人工换图优先：同图变种被重绘时，不能把人工指定的 URL 顶掉。
+            manual_keys = {
+                str(key).strip()
+                for key in (overrides.get("variant_image_urls") or {})
+                if str(key or "").strip()
+            }
             changed = False
             for record in row.get("source_variant_records") or []:
                 if not isinstance(record, Mapping):
                     continue
                 key = variant_export_key(record)
-                if not key:
+                if not key or key in manual_keys:
                     continue
                 record_image = str(record.get("image_url") or "").strip()
                 if not record_image:
@@ -3587,7 +3621,15 @@ class PreviewImageService:
         except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
             task_id = 0
         budget_key = self._sku_redraw_budget_key(workspace_id, task_id, draft_id)
-        cache_key = (str(workspace_id), task_id, int(draft_id))
+        mode = ""
+        try:
+            draft = self.product_repository.get_draft(int(draft_id), workspace_id) or {}
+            draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+            if isinstance(draft_overrides, Mapping):
+                mode = str(draft_overrides.get("variant_image_mode") or "").strip().lower()
+        except Exception:  # noqa: BLE001 - 读不到草稿时按未指定模式缓存
+            mode = ""
+        cache_key = (str(workspace_id), task_id, int(draft_id), mode)
         now = time.monotonic()
         with self._sku_redraw_plan_lock:
             cached = self._sku_redraw_plan_cache.get(cache_key)
@@ -3644,7 +3686,8 @@ class PreviewImageService:
             overrides = draft.get("preview_overrides")
             overrides = overrides if isinstance(overrides, Mapping) else {}
             # 与导出侧同口径：用户主动选「全用主图」或严格只用原图时不重绘，避免白烧额度。
-            if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+            mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+            if mode == "main":
                 continue
             if bool(overrides.get("strict_sku_source")):
                 continue
@@ -3659,7 +3702,13 @@ class PreviewImageService:
                     for key in (overrides.get("variant_image_urls") or {})
                     if str(key or "").strip()
                 },
+                excluded_keys={
+                    str(key).strip()
+                    for key in (overrides.get("excluded_variant_keys") or [])
+                    if str(key or "").strip()
+                },
                 fallback_image=self._sku_redraw_link_fallback(draft),
+                mode=mode,
             )
             if link is not None:
                 links.append(link)
@@ -3701,9 +3750,9 @@ class PreviewImageService:
         draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
         if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
             return
-        # 「全部使用主图」会把变种预览图强制成商品主图；此时若再写入规格原图的
-        # variant_image_urls 覆盖，反而会把用户主动放弃的原图「复活」，必须跳过。
-        if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+        # 「全部使用主图」会把变种预览图强制成商品主图；「AI 生成图」全部由重绘成品替代。
+        # 此时若再写入规格原图规范化结果，反而会把用户主动放弃的原图「复活」，必须跳过。
+        if str(overrides.get("variant_image_mode") or "auto").strip().lower() in {"main", "ai"}:
             return
         if not (bool(sku_state.get("judged")) and bool(sku_state.get("usable_source"))):
             return

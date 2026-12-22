@@ -143,7 +143,7 @@ class DraftProcessRequest(BaseModel):
     # source=该链接每个 SKU 用规格原图；main=统一用商品主图（中文水印/无规格图/规格图过多）；
     # auto=规格图还没同步完、此刻无法定论，显式回落默认策略，待素材同步完成后由后端自动补判。
     # 处理时写入草稿预检覆盖，导出最终版表格按此分流；用户仍可在预检页修改。
-    variant_image_classification: dict[int, Literal["source", "main", "auto"]] = {}
+    variant_image_classification: dict[int, Literal["source", "main", "auto", "ai"]] = {}
     # 「优化链接 SKU」勾选结果：{draft_id: [variant_key, ...]}，命中的来源变种导出时整行剔除。
     # 处理时并入草稿预检覆盖的 excluded_variant_keys（与用户手工排除取并集）。
     variant_image_exclusions: dict[int, list[str]] = {}
@@ -365,9 +365,10 @@ class PreviewDesiredState(BaseModel):
     # main=全部 SKU 统一用商品主图替代；auto=按草稿池「SKU 规格图可用性判断」结论自动
     # 选择——判定干净且结论未失效时用规格原图，其余（不可用/未判定）走商品主图。
     # 默认 auto：保证未人工干预时不会把带中文的来源规格图直接导出；判定干净的 SKU
-    # 仍逐个用规格原图。source / main 为用户显式选择，优先级永远高于 auto。
+    # 仍逐个用规格原图。source / main / ai 为用户显式选择，优先级永远高于 auto。
+    # ai：全部 SKU 规格图用 AI 重新生成（导出写回重绘成品，失败/未生成回退主图）。
     # 仅影响导出时预览图/颜色图列取值。
-    variant_image_mode: Literal["source", "main", "auto"] = "auto"
+    variant_image_mode: Literal["source", "main", "auto", "ai"] = "auto"
     # 被操作员整行剔除的 SKU 规格：导出时该变种不产生任何表格行。
     excluded_variant_keys: list[str] = Field(default_factory=list)
     # 逐个 SKU 指定规格图：key=SKU 变种键，值=预览资产 ID 或 http(s) 图片地址。

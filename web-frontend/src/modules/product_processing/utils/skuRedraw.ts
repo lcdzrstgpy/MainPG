@@ -41,12 +41,16 @@ export function isRedrawTarget(key: string, availability: StoredSkuAvailability 
  *
  * 来源链接本身没有 SKU 图时（所有变种都没有原图），按「用原 SKU 图重绘」退一步用商品
  * 主图（``fallbackImage``）当参考图：整条链接只算 1 张，出图后复用给全部变种。
+ *
+ * ``redrawAll`` 为真（``variant_image_mode === 'ai'``）：全部非人工换图 / 未剔除的变种都
+ * 需要 AI 重绘，不依赖可用性判定结论；缺 SKU 原图的变种退到商品主图当参考图。
  */
 export function planRedraw(
   variants: Array<{ key: string; overrideValue?: string; excluded?: boolean; sourceImage?: string }>,
   availability: StoredSkuAvailability | null,
   enabled: boolean,
   fallbackImage = '',
+  redrawAll = false,
 ): RedrawPlan {
   const keys = new Set<string>();
   const images = new Set<string>();
@@ -55,11 +59,13 @@ export function planRedraw(
   const missingSkuImages = variants.length > 0
     && variants.every((entry) => !String(entry.sourceImage || '').trim());
   const useFallback = missingSkuImages && Boolean(fallback);
-  if (!useFallback && !availability) return { keys, images: 0 };
+  if (!redrawAll && !useFallback && !availability) return { keys, images: 0 };
   for (const entry of variants) {
     if (entry.overrideValue || entry.excluded) continue;
-    if (!useFallback && !isRedrawTarget(entry.key, availability)) continue;
-    const image = entry.sourceImage || (useFallback ? fallback : '') || entry.key;
+    if (!redrawAll && !useFallback && !isRedrawTarget(entry.key, availability)) continue;
+    const image = entry.sourceImage
+      || (redrawAll ? fallback : (useFallback ? fallback : ''))
+      || entry.key;
     if (!images.has(image)) {
       if (images.size >= MAX_REDRAW_VARIANTS_PER_LINK) continue;
       images.add(image);
@@ -87,6 +93,7 @@ export function summarizeItems(
   enabledOf: (draftId: number) => boolean,
   overridesOf: (draftId: number) => Record<string, string>,
   excludedOf: (draftId: number) => string[],
+  redrawAllOf?: (draftId: number) => boolean,
 ): RedrawSummary {
   const plans = items.map((item) => {
     const draftId = item.product_draft_id ?? item.item_id;
@@ -108,6 +115,7 @@ export function summarizeItems(
       item.sku_availability ?? null,
       enabledOf(draftId),
       String(item.main_image ?? '').trim(),
+      Boolean(redrawAllOf?.(draftId)),
     );
   });
   return summarizeRedraw(plans);

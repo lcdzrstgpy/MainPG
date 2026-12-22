@@ -824,6 +824,10 @@ def _dxm_single_export_row(row: dict[str, Any], variant: dict[str, Any] | None) 
         preview_image = override_image
     elif variant_image_mode == "main":
         preview_image = main_image
+    elif variant_image_mode == "ai":
+        # ai：规格图全部用 AI 重绘成品替代（导出时已写入 variant_image_urls）；
+        # 未生成 / 失败 / 被剔除时回退商品主图，绝不直接导出规格原图。
+        preview_image = main_image
     elif variant_image_mode == "auto" and not _variant_source_image_usable(row):
         # 判定不可用 / 未判定 → 回退主图；判定干净 → 沿用下方规格原图分支。
         preview_image = main_image
@@ -1444,7 +1448,7 @@ def _miaoshou_row_values(row: dict[str, Any], kind: str) -> list[dict[int, Any]]
             sku_image = override_image
         else:
             # auto：仅在可用性判断结论干净且未失效时保留规格原图，否则回退商品主图。
-            if variant_image_mode == "main" or (
+            if variant_image_mode in {"main", "ai"} or (
                 variant_image_mode == "auto" and not _variant_source_image_usable(row)
             ):
                 variant_image = ""

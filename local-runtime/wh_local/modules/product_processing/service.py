@@ -15487,7 +15487,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             except (TypeError, ValueError):
                 continue
             mode = str(raw_mode or "").strip().lower()
-            if draft_id not in allowed or mode not in {"source", "main", "auto"}:
+            if draft_id not in allowed or mode not in {"source", "main", "auto", "ai"}:
                 continue
             try:
                 draft = self.get_draft(draft_id, workspace_id)
@@ -15578,7 +15578,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     merged.append(key)
                     merged_set.add(key)
                     changed = True
-            if str(overrides.get("variant_image_mode") or "") != "source":
+            if str(overrides.get("variant_image_mode") or "") not in {"source", "ai"}:
                 overrides["variant_image_mode"] = "source"
                 changed = True
             if not changed:
@@ -15860,6 +15860,20 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             redrawn = None
         if redrawn:
             return redrawn, "image/jpeg"
+
+        mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+        if mode == "ai":
+            # ai 模式：导出时全部 SKU 用 AI 重绘成品替代，未生成 / 生成失败回退商品主图，
+            # 绝不回退规格原图或避让裁剪结果。这里的预览与导出保持一致。
+            main = str(overrides.get("main_image") or "").strip()
+            if not main:
+                main = self.preview_images._source_main_fallback(
+                    draft_id, draft, workspace_id,
+                )
+            if main and is_safe_external_url(main):
+                fetched = self.preview_images.public_image_fetcher(main)
+                return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+            raise ProductProcessingNotFound("variant image unavailable")
 
         # 重绘没成：裁不动的变种（中文铺满的信息图）导出侧本来就改用商品主图，这里照实
         # 返回主图，避免预览显示一张带中文的原图、导出却给主图。
@@ -16689,9 +16703,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 overrides.get(MANIFEST_KEY)
             ).as_dict()
         # SKU 规格图导出策略（source=用规格原图 / main=统一用商品主图 / auto=按可用性
-        # 判断结论自动选）。显式保存，使「使用原图」「自动」可以覆盖此前选择。
+        # 判断结论自动选 / ai=全部用 AI SKU 生成图替代）。显式保存，使「使用原图」「自动」
+        # 「AI 生成图」可以覆盖此前选择。
         variant_image_mode = str(overrides.get("variant_image_mode") or "").strip().lower()
-        if variant_image_mode in {"source", "main", "auto"}:
+        if variant_image_mode in {"source", "main", "auto", "ai"}:
             cleaned["variant_image_mode"] = variant_image_mode
         # 「严格使用原 SKU 原图」开关：仅在显式设置时保存（缺省=宽松）。导出侧据此决定
         # 非 1:1 / 偏小的规格原图是规范化后仍用原图，还是回退商品主图。

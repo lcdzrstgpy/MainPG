@@ -509,8 +509,9 @@ export type PreviewOverrides = {
   core_fields?: PreviewCoreFields;
   shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
   /** SKU 规格图导出策略：source=每个 SKU 用规格原图（缺失回退商品主图）；main=全部用商品主图替代；
-   * auto=按草稿池「SKU 规格图可用性判断」结论自动选择（判定干净且未失效→规格原图，否则→主图）。 */
-  variant_image_mode?: "source" | "main" | "auto";
+   * auto=按草稿池「SKU 规格图可用性判断」结论自动选择（判定干净且未失效→规格原图，否则→主图）；
+   * ai=全部 SKU 用 AI 重绘成品替代（未生成 / 失败回退商品主图）。 */
+  variant_image_mode?: "source" | "main" | "auto" | "ai";
   /** 被整行剔除的 SKU 变种键：导出时该变种不产生任何表格行。 */
   excluded_variant_keys?: string[];
   /** 逐个 SKU 指定的规格图：键=变种键，值=预览资产 ID 或 http(s) 图片地址。 */

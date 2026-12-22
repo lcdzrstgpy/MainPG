@@ -18,7 +18,7 @@ import {
 } from '../utils/skuRedraw';
 import { PrecheckSkuImageCropper } from './PrecheckSkuImageCropper';
 
-export type VariantImageMode = 'source' | 'main' | 'auto';
+export type VariantImageMode = 'source' | 'main' | 'auto' | 'ai';
 
 /** 可用于替换 SKU 规格图的候选图（值写入 variant_image_overrides）。 */
 export type VariantImageOption = {
@@ -209,7 +209,7 @@ export function PrecheckSkuManager({
         /** 草稿池可用性判定结论（后端 task_preview 已带出），用于解释 auto 的实际取值。 */
         availability,
         /** 本链接导出时需要 AI 重绘的变种与张数（同图复用只算 1 张；无 SKU 图按主图算 1 张）。 */
-        redraw: planRedraw(variants, availability, mode !== 'main', mainImageUrl),
+        redraw: planRedraw(variants, availability, mode !== 'main', mainImageUrl, mode === 'ai'),
         /** 变种网格缺口（后端导出前会自动补齐），用于提前告知补齐组数。 */
         variantGrid: item.variant_grid ?? null,
         /** 本商品已换图的 SKU 数，用于对照「单条链接最多修改 6 个」的限制。 */
@@ -275,9 +275,16 @@ export function PrecheckSkuManager({
     entry: { overrideUrl: string; sourceImage: string },
     mainImageUrl: string,
     availability: StoredSkuAvailability | null,
-  ): { url: string; kind: 'manual' | 'main' | 'source'; fallbackReason?: string } => {    if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
+  ): { url: string; kind: 'manual' | 'main' | 'source'; fallbackReason?: string } => {
+    if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
     if (mode === 'main') {
       // 主图缺失时后端仍会写规格原图，此处如实反映。
+      return mainImageUrl
+        ? { url: mainImageUrl, kind: 'main' }
+        : { url: entry.sourceImage, kind: 'source' };
+    }
+    if (mode === 'ai') {
+      // 全部 SKU 用 AI 重绘成品替代；未生成 / 失败 / 被剔除时回退商品主图，不回退规格原图。
       return mainImageUrl
         ? { url: mainImageUrl, kind: 'main' }
         : { url: entry.sourceImage, kind: 'source' };
@@ -316,6 +323,7 @@ export function PrecheckSkuManager({
     source: '使用规格原图（可能含中文）',
     main: '全部使用主图替代',
     auto: '按可用性判断自动选择（默认·推荐）',
+    ai: '使用 AI SKU 生成图替代',
   };
 
   /** 模式短标签：逐商品卡片内空间紧张，用短名。 */
@@ -323,6 +331,7 @@ export function PrecheckSkuManager({
     source: '规格原图',
     main: '全用主图',
     auto: '自动',
+    ai: 'AI 生成图',
   };
 
   /**
@@ -759,6 +768,11 @@ export function PrecheckSkuManager({
                       {'不补齐的话店小秘会以「SKU quantity and specification product do not match」整单拒收。'}
                     </p>
                   )}
+                  {mode === 'ai' && (
+                    <p className="sku-mode-hint">
+                      AI 生成图模式：导出时全部 SKU 规格图用 AI 重绘成品替代（以原 SKU 图为参考，缺图时用商品主图），每条链接最多重绘 4 张（同图复用、四宫格 2 积分/组）；未生成或生成失败时回退商品主图。人工换图与已删除的 SKU 不受影响。
+                    </p>
+                  )}
                   {mode === 'auto' && !row.availability?.usable_source && (
                     <p className="sku-mode-hint is-warn">
                       {row.variants.every((entry) => !String(entry.sourceImage || '').trim())
@@ -956,6 +970,12 @@ export function PrecheckSkuManager({
             disabled={affected.length === 0}
             title="规格图已通过「SKU 可用性判断」的用规格原图，其余回退商品主图"
           >按可用性自动选择（{affected.length}）</button>
+          <button
+            type="button"
+            onClick={() => applyMode('ai')}
+            disabled={affected.length === 0}
+            title="全部 SKU 规格图用 AI 重绘成品替代（未生成或失败回退商品主图）"
+          >使用 AI SKU 生成图替代（{affected.length}）</button>
         </footer>
 
         {picker && currentGroup && (

@@ -443,3 +443,270 @@ def test_budget_limits_generation_per_task(tmp_path) -> None:
 
     assert len(result) == 4
     assert media.calls == 1
+
+
+def test_ai_mode_redraws_every_variant_regardless_of_availability() -> None:
+    """ai 模式：未判定（judged=False）也全部建槽位；缺图/不安全 URL 退到商品主图。"""
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service = object.__new__(PreviewImageService)
+    draft = {"sku_availability_raw": None, "preview_overrides": {"variant_image_mode": "ai"}}
+
+    link = PreviewImageService._sku_redraw_link(
+        service,
+        draft_id=7,
+        records=[
+            {"sku_id": "A", "attributes": {"颜色": "红"}, "image_url": "https://cdn/a.jpg"},
+            {"sku_id": "B", "attributes": {"颜色": "蓝"}, "image_url": None},
+            {"sku_id": "C", "attributes": {"颜色": "绿"}, "image_url": "javascript:alert(1)"},
+            {"sku_id": "D", "attributes": {"颜色": "黑"}, "image_url": "https://cdn/d.jpg"},
+            {"sku_id": "E", "attributes": {"颜色": "白"}, "image_url": "https://cdn/e.jpg"},
+        ],
+        sku_state={"judged": False},
+        draft=draft,
+        manual_keys={"D"},
+        excluded_keys={"E"},
+        fallback_image="https://cdn/main.jpg",
+        mode="ai",
+    )
+
+    assert link is not None
+    assert [(slot.variant_key, slot.image_url) for slot in link.slots] == [
+        ("A", "https://cdn/a.jpg"),
+        ("B", "https://cdn/main.jpg"),
+        ("C", "https://cdn/main.jpg"),
+    ]
+    # 共享主图的两个变种去重成 1 张，其余 3 格留白。
+    groups = sku_redraw.build_groups([link], max_groups=5)
+    assert len(groups) == 1
+    assert [cell.image_url for cell in groups[0].filled_cells] == [
+        "https://cdn/a.jpg",
+        "https://cdn/main.jpg",
+    ]
+    assert [cell.blank for cell in groups[0].cells] == [False, False, True, True]
+
+
+def test_ai_mode_respects_strict_sku_source_and_missing_fallback() -> None:
+    """ai 模式下 strict_sku_source 不重绘；没有可用参考图时也不重绘。"""
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service = object.__new__(PreviewImageService)
+    records = [{"sku_id": "A", "attributes": {}, "image_url": None}]
+    strict_draft = {"preview_overrides": {"variant_image_mode": "ai", "strict_sku_source": True}}
+    assert PreviewImageService._sku_redraw_link(
+        service,
+        draft_id=7,
+        records=records,
+        sku_state={"judged": False},
+        draft=strict_draft,
+        manual_keys=set(),
+        fallback_image="https://cdn/main.jpg",
+        mode="ai",
+    ) is None
+
+    no_fallback_draft = {"preview_overrides": {"variant_image_mode": "ai"}}
+    assert PreviewImageService._sku_redraw_link(
+        service,
+        draft_id=7,
+        records=records,
+        sku_state={"judged": False},
+        draft=no_fallback_draft,
+        manual_keys=set(),
+        fallback_image="",
+        mode="ai",
+    ) is None
+
+
+class _FakeRedraw:
+    def __init__(self, urls: dict[tuple[int, str], str]) -> None:
+        self.urls = urls
+        self.calls: list[dict] = []
+
+    def redraw(self, links, *, workspace_id, budget_key, publish=True, timeout_seconds=None):
+        self.calls.append(
+            {
+                "links": links,
+                "workspace_id": workspace_id,
+                "budget_key": budget_key,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        return dict(self.urls)
+
+
+def _preview_service_with_redraw(redraw_service) -> object:
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service = object.__new__(PreviewImageService)
+    service.sku_redraw = redraw_service
+    service.finalize_export_timeout_seconds = 600
+    return service
+
+
+def _ai_row_and_draft():
+    row = {
+        "preview_overrides": {
+            "variant_image_mode": "ai",
+            "variant_image_urls": {"M": "https://cos/manual-m.jpg"},
+        },
+        "source_variant_records": [
+            {"sku_id": "A", "image_url": "https://cdn/a.jpg"},
+            {"sku_id": "B", "image_url": "https://cdn/a.jpg"},
+            {"sku_id": "M", "image_url": "https://cdn/m.jpg"},
+            {"sku_id": "N", "image_url": ""},
+        ],
+    }
+    draft = {
+        "id": 9,
+        "sku_availability_raw": None,
+        "raw_payload": {"source_image_urls": ["https://cdn/main.jpg"]},
+        "preview_overrides": {"variant_image_mode": "ai"},
+    }
+    return row, draft
+
+
+def test_apply_sku_redraw_rows_ai_mode_writes_redrawn_urls_and_keeps_manual() -> None:
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    row, draft = _ai_row_and_draft()
+    redraw = _FakeRedraw(
+        {
+            (9, "A"): "https://cos/redraw-a.jpg",
+            (9, "B"): "https://cos/redraw-a.jpg",
+            (9, "N"): "https://cos/redraw-main.jpg",
+        }
+    )
+    service = _preview_service_with_redraw(redraw)
+
+    PreviewImageService.apply_sku_redraw_rows(
+        service, [row], [9], {9: draft}, "local", task_id=5,
+    )
+
+    assert len(redraw.calls) == 1
+    call = redraw.calls[0]
+    assert call["workspace_id"] == "local"
+    assert call["budget_key"] == "local:task:5"
+    assert call["timeout_seconds"] == 300.0
+    assert [slot.variant_key for slot in call["links"][0].slots] == ["A", "B", "N"]
+    assert row["preview_overrides"]["variant_image_urls"] == {
+        "M": "https://cos/manual-m.jpg",
+        "A": "https://cos/redraw-a.jpg",
+        "B": "https://cos/redraw-a.jpg",
+        "N": "https://cos/redraw-main.jpg",
+    }
+
+
+def test_apply_sku_redraw_rows_ai_mode_skips_when_redraw_fails_or_mode_disabled() -> None:
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    row, draft = _ai_row_and_draft()
+    empty = _FakeRedraw({})
+    service = _preview_service_with_redraw(empty)
+    PreviewImageService.apply_sku_redraw_rows(service, [row], [9], {9: draft}, "local")
+    assert len(empty.calls) == 1
+    assert row["preview_overrides"]["variant_image_urls"] == {"M": "https://cos/manual-m.jpg"}
+
+    # main 模式不重绘、不烧额度。
+    main_row, main_draft = _ai_row_and_draft()
+    main_row["preview_overrides"]["variant_image_mode"] = "main"
+    main_draft["preview_overrides"]["variant_image_mode"] = "main"
+    main_redraw = _FakeRedraw({(9, "A"): "https://cos/redraw-a.jpg"})
+    PreviewImageService.apply_sku_redraw_rows(
+        _preview_service_with_redraw(main_redraw), [main_row], [9], {9: main_draft}, "local",
+    )
+    assert main_redraw.calls == []
+    assert main_row["preview_overrides"]["variant_image_urls"] == {"M": "https://cos/manual-m.jpg"}
+
+    # 草稿 strict_sku_source 跳过 ai 重绘。
+    strict_row, strict_draft = _ai_row_and_draft()
+    strict_draft["preview_overrides"]["strict_sku_source"] = True
+    strict_redraw = _FakeRedraw({(9, "A"): "https://cos/redraw-a.jpg"})
+    PreviewImageService.apply_sku_redraw_rows(
+        _preview_service_with_redraw(strict_redraw), [strict_row], [9], {9: strict_draft}, "local",
+    )
+    assert strict_redraw.calls == []
+    assert strict_row["preview_overrides"]["variant_image_urls"] == {"M": "https://cos/manual-m.jpg"}
+
+
+def test_cached_sku_redraw_urls_honours_ai_mode() -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    class _Cache:
+        def cached_panels_for_draft(self, draft_id: int) -> dict[str, bytes]:
+            return {"A": b"panel-a", "B": b"panel-b"}
+
+    fake = SimpleNamespace(
+        sku_redraw=_Cache(),
+        _sku_redraw_link_fallback=lambda _draft: "https://img/main.jpg",
+        _publish_bytes_best_effort=lambda content, content_type, workspace_id: (
+            "https://cos/redraw-a.jpg" if content == b"panel-a" else "https://cos/redraw-b.jpg"
+        ),
+    )
+    records = [
+        {"sku_id": "A", "image_url": "https://img/a.jpg"},
+        {"sku_id": "B", "image_url": "https://img/b.jpg"},
+    ]
+    ai_draft = {"id": 7, "preview_overrides": {"variant_image_mode": "ai"}}
+    assert PreviewImageService.cached_sku_redraw_urls(fake, ai_draft, records, "local") == {
+        "A": "https://cos/redraw-a.jpg",
+        "B": "https://cos/redraw-b.jpg",
+    }
+
+
+def test_workbooks_ai_mode_falls_back_to_main_and_prefers_override() -> None:
+    """ai 模式：店小秘规格图/妙手 sku_image 用重绘 URL，缺省回退商品主图，不导出规格原图。"""
+    from wh_local.modules.product_processing.domain.workbooks import (
+        _dxm_export_rows,
+        _miaoshou_row_values,
+    )
+
+    def _row(overrides: dict) -> dict:
+        return {
+            "product_draft_id": 1,
+            "skc": "SKC-1",
+            "sku": "SKU-1",
+            "optimized_title": "Title",
+            "description": "DURABLE MATERIAL - Made of stainless steel.",
+            "image_url": "https://src.example.com/main.jpg",
+            "source_url": "https://src.example.com/product",
+            "source_image_urls": ["https://src.example.com/1.jpg"],
+            "source_detail_image_urls": ["https://src.example.com/d1.jpg"],
+            "source_attributes": [],
+            "variant_value_translations": {},
+            "cost": 40.0,
+            "declared_price": 160.0,
+            "suggested_price": 40.0,
+            "product_dimensions": {"length_cm": 20, "width_cm": 15, "height_cm": 10, "weight_g": 300},
+            "stock": 50,
+            "carousel_image_paths": [
+                f"https://cos.example.com/c{index}.jpg" for index in range(1, 5)
+            ],
+            "detail_image_paths": ["https://cos.example.com/detail.jpg"],
+            "status": "completed",
+            "source_variant_records": [
+                {"sku_id": "A", "attributes": {"Color": "Red"}, "image_url": "https://src.example.com/sku-a.jpg"},
+                {"sku_id": "B", "attributes": {"Color": "Blue"}, "image_url": "https://src.example.com/sku-b.jpg"},
+            ],
+            "preview_overrides": overrides,
+        }
+
+    main_image = "https://cos.example.com/c1.jpg"
+    row = _row({"variant_image_mode": "ai", "variant_image_urls": {"A": "https://cos/redraw-a.jpg"}})
+    dxm_rows = _dxm_export_rows(row)
+    assert [values[8] for values in dxm_rows] == ["https://cos/redraw-a.jpg", main_image]
+
+    general = _miaoshou_row_values(row, "general")
+    apparel = _miaoshou_row_values(row, "apparel")
+    assert general[0][19] == "https://cos/redraw-a.jpg"
+    assert general[1][19] == main_image
+    assert apparel[0][17] == "https://cos/redraw-a.jpg"
+    assert apparel[1][17] == main_image
+
+    # 未生成 / 失败：全部回退主图，绝不导出规格原图。
+    fallback_row = _row({"variant_image_mode": "ai"})
+    assert [values[8] for values in _dxm_export_rows(fallback_row)] == [main_image, main_image]
+    general = _miaoshou_row_values(fallback_row, "general")
+    assert [values[19] for values in general] == [main_image, main_image]
+    assert "sku-a.jpg" not in str(general) and "sku-b.jpg" not in str(general)

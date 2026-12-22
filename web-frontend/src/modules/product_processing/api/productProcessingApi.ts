@@ -87,7 +87,7 @@ export type PreviewSavePayload = {
     core_fields: PreviewCoreFields;
     image_manifest_v2: PreviewImageManifest;
     shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
-    variant_image_mode?: "source" | "main" | "auto";
+    variant_image_mode?: "source" | "main" | "auto" | "ai";
     /** 被整行剔除的 SKU 变种键：导出时该变种不产生表格行。 */
     excluded_variant_keys?: string[];
     /** 逐个 SKU 指定的规格图：键=变种键，值=预览资产 ID 或 http(s) 图片地址。 */
