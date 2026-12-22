@@ -700,7 +700,7 @@ def test_retry_attention_keeps_reacquired_token_only_in_memory(
         "_task_response",
         lambda _task, message="": {"task_id": 7, "message": message},
     )
-    monkeypatch.setattr(service.repository, "reset_failed_items", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(service.repository, "reset_failed_items", lambda *_args, **_kwargs: True)
     launched: list[tuple[int, str, str]] = []
     monkeypatch.setattr(
         service,

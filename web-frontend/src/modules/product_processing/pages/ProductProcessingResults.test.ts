@@ -234,6 +234,26 @@ test("单条与批量重试均明确重做范围和付费，取消确认不会�
   }
 });
 
+test("精选任务重试确认按 40 积分/条计费，不沿用普通处理 35-45 文案", async () => {
+  const marketing = batch("completed", { carousel_image_paths: ["/offline.jpg"] });
+  (marketing.task as any).metadata = { settings: { marketing_images: true } };
+  const { tree } = taskPage(marketing);
+  const previous = (globalThis as any).window;
+  const prompts: string[] = [];
+  (globalThis as any).window = { confirm: (message: string) => { prompts.push(message); return false; } };
+  try {
+    const retry = button(tree, "重新处理");
+    assert.match(retry.props.title, /精选处理按 40 积分\/条计费.*无论最终成功或失败均按全额扣费/);
+    assert.ok(!retry.props.title.includes("35-45"));
+    await retry.props.onClick();
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /精选处理按 40 积分\/条计费/);
+    assert.ok(!prompts[0].includes("35-45"));
+  } finally {
+    (globalThis as any).window = previous;
+  }
+});
+
 test("历史页通过已有 outputs 判图，无图及取消零成功不开放入口", async () => {
   const tasks = [
     { task_id: 1, status: "completed", success_count: 0 },

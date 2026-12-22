@@ -142,3 +142,38 @@ def test_marketing_estimate_is_flat_40_per_product() -> None:
     payload = {"processing_scope": ["title", "details", "product_dimensions", "marketing_images"]}
     assert _billing_points_per_item(payload, {}) == float(MARKETING_LINK_POINTS)
     assert MARKETING_LINK_POINTS == 40
+    assert _billing_points_per_item(
+        {"processing_scope": ["title", "details"], "marketing_images": True}, {},
+    ) == float(MARKETING_LINK_POINTS)
+
+
+def test_normalize_settings_syncs_marketing_scope_and_flag() -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    by_flag = ProductProcessingService._normalize_settings(
+        {"marketing_images": True, "processing_scope": ["title", "details"]}
+    )
+    assert by_flag["marketing_images"] is True
+    assert "marketing_images" in by_flag["processing_scope"]
+
+    by_scope = ProductProcessingService._normalize_settings(
+        {"processing_scope": ["title", "marketing_images"], "marketing_mode": "single"}
+    )
+    assert by_scope["marketing_images"] is True
+    assert "marketing_images" in by_scope["processing_scope"]
+
+    legacy = ProductProcessingService._normalize_settings(
+        {
+            "title_optimize": False, "description": False, "size": False,
+            "grid_image": False, "detail_image": False, "image_rewrite": False,
+            "marketing_images": True,
+        }
+    )
+    assert legacy["processing_scope"] == ["marketing_images"]
+    assert legacy["marketing_images"] is True
+
+    plain = ProductProcessingService._normalize_settings(
+        {"processing_scope": ["title"], "marketing_mode": "set"}
+    )
+    assert plain["marketing_images"] is False
+    assert plain["marketing_mode"] == "single"

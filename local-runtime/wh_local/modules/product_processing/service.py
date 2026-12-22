@@ -12519,13 +12519,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 scope.append("detail_images")
             if s.get("image_rewrite", True):
                 scope.append("sku_images")
+            if _as_bool(s.get("marketing_images"), default=False):
+                scope.append("marketing_images")
             qm = s.get("qualification_mode", False)
             if isinstance(qm, bool) and qm:
                 scope.append("qualification")
             elif isinstance(qm, str) and qm in {"standard", "strict"}:
                 scope.append("qualification")
 
+        # 精选一口价/冻结 scope 以 marketing_images 为准：只传布尔或只传 scope 的
+        # 旧调用方在这里归一成同一口径，避免「实际按精选执行、预估/结算却按普通子项」。
+        marketing_enabled = (
+            "marketing_images" in scope
+            or _as_bool(s.get("marketing_images"), default=False)
+        )
+        if marketing_enabled and "marketing_images" not in scope:
+            scope.append("marketing_images")
         s["processing_scope"] = scope
+        s["marketing_images"] = marketing_enabled
 
         qm = s.get("qualification_mode", False)
         if isinstance(qm, bool):
@@ -12586,11 +12597,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         # 一键随机模板：开启后忽略上面选定的模板，本批次每条链接稳定随机分配生图/描述模板。
         s["random_template"] = _as_bool(s.get("random_template"), default=False)
-        # 精选出图模式：set=套装（多件套）；其它一律 single。历史按 settings_json
-        # LIKE 过滤依赖这里落的是规范值。
+        # 精选出图模式：set=套装（多件套）；其它一律 single（非精选强制 single）。
+        # 历史按 settings_json LIKE 过滤依赖这里落的是规范值。
         s["marketing_mode"] = (
             "set"
-            if str(s.get("marketing_mode") or "").strip().lower() == "set"
+            if marketing_enabled and str(s.get("marketing_mode") or "").strip().lower() == "set"
             else "single"
         )
         # 精选版式列表：字符串按逗号拆（直接迭代字符串会逐字符当版式）；去重、
