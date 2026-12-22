@@ -53,9 +53,62 @@ def test_marketing_settle_reports_single_priced_item() -> None:
         _marketing_settings(),
     )
     assert items == [
-        {"link_idx": 1, "subitems": [{"feature": MARKETING_BILLING_FEATURE, "status": "success"}]},
-        {"link_idx": 2, "subitems": [{"feature": MARKETING_BILLING_FEATURE, "status": "no_return"}]},
+        {
+            "link_idx": 1,
+            "subitems": [{"feature": MARKETING_BILLING_FEATURE, "status": "success"}],
+            "refund_percent": 0,
+        },
+        {
+            "link_idx": 2,
+            "subitems": [{"feature": MARKETING_BILLING_FEATURE, "status": "no_return"}],
+            "refund_percent": 100,
+        },
     ]
+
+
+def _marketing_item(status: str, requested: list[str], completed: list[str]) -> dict:
+    return {
+        "status": status,
+        "result": {
+            "media_integrity": {
+                "marketing": {"requested": list(requested), "completed": list(completed)},
+            },
+        },
+    }
+
+
+def test_marketing_refund_is_25_percent_per_failed_layout_regardless_of_selected() -> None:
+    cases = [
+        # (requested, completed, expected_refund_percent)
+        (["a", "b", "c", "d"], ["a", "b", "c", "d"], 0),
+        (["a", "b", "c", "d"], ["a", "b", "c"], 25),
+        (["a", "b", "c", "d"], ["a", "b"], 50),
+        (["a", "b", "c", "d"], ["a"], 75),
+        (["a", "b", "c", "d"], [], 100),
+        # 只选两个：失败 1 个仍 25%，两个都失败才 50%（不看用户选了几个）
+        (["a", "b"], ["b"], 25),
+        (["a", "b"], [], 50),
+        (["a"], [], 25),
+    ]
+    for requested, completed, expected in cases:
+        items = derive_item_results(
+            [_marketing_item("completed", requested, completed)],
+            _marketing_settings(),
+        )
+        assert items[0]["refund_percent"] == expected, (requested, completed)
+        sub_status = "success" if expected == 0 else ("no_return" if expected == 100 else "intercept")
+        assert items[0]["subitems"] == [{"feature": MARKETING_BILLING_FEATURE, "status": sub_status}]
+
+
+def test_marketing_skipped_layout_counts_as_failed_and_ignores_auto_detail() -> None:
+    # 3/4 版式成功但材质版式被跳过（completed 状态）：仍按 1 个失败版式退 25%。
+    item = _marketing_item("completed", ["a", "b", "c", "material_macro"], ["a", "b", "c"])
+    items = derive_item_results([item], _marketing_settings())
+    assert items[0]["refund_percent"] == 25
+    # 4 个版式全过、只有自动详情/人物图失败（attention_required）：只看版式，不退款。
+    item = _marketing_item("attention_required", ["a", "b", "c", "d"], ["a", "b", "c", "d"])
+    items = derive_item_results([item], _marketing_settings())
+    assert items[0]["refund_percent"] == 0
 
 
 def test_marketing_cancelled_and_paid_retry_semantics() -> None:
