@@ -9,6 +9,8 @@ function readSource(relativePath: string): string {
 const managerSource = readSource("../components/PrecheckImageManager.tsx");
 const sourcePoolSource = readSource("../components/PrecheckSourcePool.tsx");
 const materialLibrarySource = readSource("../components/PrecheckMaterialLibrary.tsx");
+const pageSource = readSource("../pages/ProductProcessingPrecheckPage.tsx");
+const apiSource = readSource("../api/productProcessingApi.ts");
 
 test("precheck renders source pool before processed material library", () => {
   assert.match(sourcePoolSource, /处理前图片池/);
@@ -37,4 +39,27 @@ test("gallery, sku and detail source groups are expanded by default", () => {
 test("main is rendered as carousel item one instead of a separate panel", () => {
   assert.match(managerSource, /轮播图.*第 1 张即主图/s);
   assert.doesNotMatch(managerSource, /precheck-main-section/);
+});
+
+test("QC-failed material requires explicit per-asset confirmation while retaining its warning", () => {
+  assert.match(materialLibrarySource, /asset\.text_review_status === "qc_failed"/);
+  assert.match(materialLibrarySource, /precheck-qc-failed-flag/);
+  assert.match(materialLibrarySource, /质检未通过/);
+  assert.match(materialLibrarySource, /我仍要使用/);
+  assert.match(materialLibrarySource, /已确认使用（点击撤销）/);
+  assert.match(materialLibrarySource, /disabled=\{disabled \|\| !inExport\}/);
+  assert.match(materialLibrarySource, /aria-pressed=\{qcAcceptedAssetIds\.includes\(asset\.id\)\}/);
+  assert.match(materialLibrarySource, /onClick=\{\(\) => onToggleQcAcceptance\(asset\.id\)\}/);
+  assert.match(managerSource, /onToggleQcAcceptance=\{onToggleQcAcceptance\}/);
+});
+
+test("save, finalize and dirty tracking share the effective QC acceptance payload", () => {
+  assert.match(apiSource, /qc_user_accepted_asset_ids\?: string\[\]/);
+  assert.match(pageSource, /qcAcceptedAssetIds\?: string\[\]/);
+  assert.match(pageSource, /qc_user_accepted_asset_ids: effectiveQcAcceptedAssetIds\(item\)/);
+  assert.match(pageSource, /qc_user_accepted_asset_ids: collectQcAcceptedAssetIds\(item\.assets, item\.image_manifest\)/);
+  assert.match(pageSource, /stableStringify\(collectDesiredState\(item\)\.overrides\) !== stableStringify\(initial\.overrides\)/);
+  assert.match(pageSource, /qcAcceptedAssetIds: toggleQcAcceptance\(assets, manifest, effectiveQcAcceptedAssetIds\(item\), assetId\)/);
+  assert.match(pageSource, /\.map\(collectDesiredState\);[\s\S]*?saveProductPreview/);
+  assert.match(pageSource, /exportableItems\.map\(collectDesiredState\)/);
 });

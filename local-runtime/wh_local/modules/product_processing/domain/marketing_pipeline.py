@@ -91,7 +91,7 @@ PLANS: dict[str, BlockPlan] = {
     "infographic_hero": BlockPlan("infographic_hero", hero=True, details=3, label="信息图·卖点场景"),
     "infographic_details": BlockPlan("infographic_details", hero=True, details=0, label="使用场景图"),
     # 可选材质证据版式：只接收服务层提供的真实高清非方形裁切，不走普通细节兜底。
-    "material_macro": BlockPlan("material_macro", hero=True, details=3, label="材质微距 / 工艺特写", candidates=1),
+    "material_macro": BlockPlan("material_macro", hero=False, details=3, label="材质工艺", candidates=1),
     # 套装专属版式：全家福 / 套装清单 / 件件一卡 / 组合价值 / 协同流程，按套装
     # 买家的 5 个问题各司其职。依赖本地合成 hero 的件数据；服务层在合成失败时
     # 会降级成对应的单件孪生版式。
@@ -188,6 +188,7 @@ def render_blocks(
     hero_override: bytes | None = None,
     detail_images: list[tuple[bytes, str]] | None = None,
     verified_detail_images: bool = False,
+    selling_details: bool = False,
     material_cards: list[tuple[bytes, str]] | None = None,
     detail_render: Callable[[bytes, str], bytes] | None = None,
     style_template: str = "auto",
@@ -224,8 +225,10 @@ def render_blocks(
         "variant_seed": int(category_seed or 0),
     }
     if plan.template == "infographic_hero":
-        # 只有显式旧调用可兼容裁切素材；服务层 AI 细节链路只接受真实生成卡片。
-        blocks["strict_details"] = callable(detail_render)
+        # 严格模式接受已验证的独立详情图，否则至少生成一张真实细节图。
+        blocks["strict_details"] = callable(detail_render) or verified_detail_images
+        blocks["generated_detail_count"] = 0
+        blocks["crop_fallback_detail_count"] = 0
     if plan.template == "material_macro":
         # 材质版式只接受已过证据门槛的真实裁切；空列表必须保持为空。
         blocks["details"] = [
@@ -234,7 +237,7 @@ def render_blocks(
             if content and str(label or "").strip()
         ]
         blocks["detail_source"] = "material-source" if blocks["details"] else "material-missing"
-    blocks["hero"] = render_hero_block(
+    blocks["hero"] = b"" if plan.template == "material_macro" else render_hero_block(
         plan,
         copy=copy,
         refs=refs,
@@ -267,8 +270,16 @@ def render_blocks(
             blocks["details"] = confirmed_details[:plan.details]
             if confirmed_details:
                 blocks["detail_source"] = "generated"
+                if plan.template == "infographic_hero":
+                    blocks["generated_detail_count"] = len(blocks["details"])
                 if len(confirmed_details) >= plan.details:
                     return blocks
+            if selling_details:
+                return blocks
+        if selling_details:
+            # 已按卖点独立验收的卡片不再用无对应卖点的主视觉裁片补齐。
+            return blocks
+        confirmed_detail_count = len(confirmed_details)
         if detail_images:
             # 只对套装件卡使用外部细节素材。单件 feature_cards 必须从最终 hero
             # 识别部位、精确裁切并共用坐标画引线，避免外部挑图与引线错配。
@@ -403,14 +414,34 @@ def render_blocks(
                     if not blocks.get("strict_details"):
                         break
         detail_results.sort(key=lambda item: item[0])
-        if mode == "generate" and not detail_results and not callable(detail_render):
-            # 生成全失败才回退真实裁切：卡片宁可糊一点，也不能缺位。
+        generated_detail_count = (
+            confirmed_detail_count
+            + sum(1 for _, _, _, cropped in detail_results if not cropped)
+            if plan.template == "infographic_hero" and blocks.get("strict_details")
+            else 0
+        )
+        if not selling_details and (mode == "generate" or blocks.get("strict_details")) and (
+            not detail_results
+            or (
+                blocks.get("strict_details")
+                and len(detail_results) + len(confirmed_details) < plan.details
+            )
+        ) and (blocks.get("strict_details") or not callable(detail_render)):
+            # 严格信息图：生成卡仍是最低门槛；不足的槽位可用对应真实裁切补齐.
+            # 普通版式只有全部生成失败才回退，避免弱化原有视觉质量。
+            existing_indexes = {index for index, *_rest in detail_results}
+            current_count = len(confirmed_details) + len(detail_results)
             for index, spec in enumerate(specs[: plan.details]):
+                if current_count >= plan.details:
+                    break
+                if index in existing_indexes:
+                    continue
                 cropped = crop_reference_bytes(blocks["hero"], spec.crop) if spec.crop else b""
                 if cropped and detail_crop_usable(cropped):
                     detail_results.append(
                         (index, lift_detail_exposure(cropped), spec.display_label, True)
                     )
+                    current_count += 1
         blocks["details"] = list(confirmed_details)
         for _, content, label, _ in detail_results:
             if not blocks.get("strict_details") or not any(
@@ -437,12 +468,35 @@ def render_blocks(
                 if index < len(specs) and specs[index].crop
             ]
         cropped_count = sum(1 for _, _, _, cropped_flag in detail_results if cropped_flag)
+        crop_fallback_count = (
+            cropped_count
+            if blocks.get("strict_details") and generated_detail_count
+            else 0
+        )
+        if blocks.get("strict_details"):
+            blocks["generated_detail_count"] = generated_detail_count
         if callable(detail_render):
-            blocks["detail_source"] = "generated" if blocks["details"] else "generated-missing"
+            if plan.template == "infographic_hero" and generated_detail_count and crop_fallback_count:
+                blocks["detail_source"] = "generated+crop-fallback"
+            elif plan.template == "infographic_hero" and blocks.get("strict_details") and not generated_detail_count:
+                blocks["detail_source"] = "generated-missing"
+            else:
+                blocks["detail_source"] = "generated" if detail_results or confirmed_details else "generated-missing"
         elif mode == "generate":
-            blocks["detail_source"] = "generated" if detail_results and cropped_count == 0 else (
-                "generated+fallback" if detail_results else "spec"
+            has_generated_detail = bool(blocks.get("strict_details") and generated_detail_count)
+            has_generated_detail = has_generated_detail or bool(
+                detail_results and cropped_count < len(detail_results)
             )
+            if has_generated_detail and crop_fallback_count:
+                blocks["detail_source"] = "generated+crop-fallback"
+            elif has_generated_detail:
+                blocks["detail_source"] = "generated"
+            elif detail_results and blocks.get("strict_details"):
+                blocks["detail_source"] = "generated-missing"
+            elif detail_results:
+                blocks["detail_source"] = "generated+fallback"
+            else:
+                blocks["detail_source"] = "spec"
         elif fallback_used and cropped_count:
             blocks["detail_source"] = "fallback-crop"
         else:
@@ -460,6 +514,8 @@ def compose(
     skeleton: str = "",
     contain: bool = False,
     style_template: str = "auto",
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> bytes | None:
     """拼版：按模板 + 结构选排版函数；缺块时自动降级。
 
@@ -468,6 +524,8 @@ def compose(
     ``render_blocks`` 产出的 ``headline_hero`` 走独立影棚排版。
     ``contain=True``：成图终检发现商品被裁后重排，照片整图完整缩放不裁切。
     """
+    visual_design = visual_design or blocks.get("visual_design")
+    background_bytes = background_bytes or blocks.get("background_bytes")
     hero: bytes = blocks.get("hero") or b""
     details: list[tuple[bytes, str]] = list(blocks.get("details") or [])
     detail_source = str(blocks.get("detail_source") or "")
@@ -491,7 +549,7 @@ def compose(
     )
 
     if plan.template == "material_macro":
-        if not hero or not details:
+        if not details:
             if engine_notes is not None:
                 engine_notes.append("material_macro:skipped:no-material-evidence")
             return None
@@ -526,7 +584,13 @@ def compose(
             strict_details=bool(blocks.get("strict_details", True)),
             required_details=plan.details,
             detail_source=detail_source,
+            generated_detail_count=int(
+                blocks["generated_detail_count"]
+                if "generated_detail_count" in blocks
+                else len(details)
+            ),
             contain=contain,
+            visual_design=visual_design,
         )
 
     if plan.template == "set_scene" and hero:
@@ -536,6 +600,7 @@ def compose(
         safe = MarketingCopy(
             headline=filter_copy(copy.headline),
             subline=filter_copy(copy.subline),
+            bullets=[filter_copy(item) for item in (copy.bullets or [])],
         )
         try:
             from .infographic_composer import render_set_scene  # noqa: PLC0415
@@ -561,6 +626,7 @@ def compose(
         safe = MarketingCopy(
             headline=filter_copy(copy.headline),
             subline=filter_copy(copy.subline),
+            bullets=[filter_copy(item) for item in (copy.bullets or [])],
         )
         try:
             from .infographic_composer import render_set_family  # noqa: PLC0415
@@ -603,6 +669,7 @@ def compose(
             engine_notes=engine_notes,
             style_template=style_template,
             badge=badge,
+            visual_design=visual_design,
         )
 
     if plan.template == "set_cards":
@@ -624,6 +691,7 @@ def compose(
         safe = MarketingCopy(
             headline=filter_copy(copy.headline),
             subline=filter_copy(copy.subline),
+            bullets=[filter_copy(item) for item in (copy.bullets or [])],
         )
         try:
             from .infographic_composer import render_set_value  # noqa: PLC0415
@@ -662,20 +730,22 @@ def compose(
         return rendered
 
     if plan.template == "feature_cards" and not details:
-        if not hero:
-            return None
-        from .premium_composer import filter_copy  # noqa: PLC0415
-
         if engine_notes is not None:
-            engine_notes.append("feature_cards:hero-only")
-        safe = MarketingCopy(headline=filter_copy(copy.headline), subline=filter_copy(copy.subline))
-        return _compose_studio_pil(hero, safe)
+            engine_notes.append("feature_cards:skipped:no-callout-details")
+        return None
 
     if plan.template == "feature_cards" and hero and details:
         # 细节标注的编号引线是版式本体：即使本次分到了 S1-S4 骨架，也优先用
         # 专用 callout 版式（骨架版不会画标注点，用户看到的就是「没有标注」）。
         callouts = list(blocks.get("callout_parts") or [])
-        if len(callouts) != len(details):
+        try:
+            valid_callouts = len(callouts) == len(details) and all(
+                0 <= float(part[axis]) <= 1000
+                for part in callouts for axis in ("x", "y")
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            valid_callouts = False
+        if not valid_callouts:
             if engine_notes is not None:
                 engine_notes.append("feature_cards:skipped:callout-detail-mismatch")
             return None
@@ -685,6 +755,8 @@ def compose(
             copy,
             category_id,
             callouts,
+            **({"visual_design": visual_design} if visual_design else {}),
+            **({"background_bytes": background_bytes} if background_bytes else {}),
         )
         if rendered:
             if engine_notes is not None:
@@ -721,6 +793,7 @@ def compose(
             contain=contain,
             style_template=style_template,
             badge=badge if plan.template == "set_family" else "",
+            visual_design=visual_design,
         )
         if rendered:
             if engine_notes is not None:
@@ -904,21 +977,23 @@ def _compose_infographic(
     strict_details: bool = True,
     required_details: int = 3,
     detail_source: str = "",
+    generated_detail_count: int = 0,
     contain: bool = False,
+    visual_design: dict[str, Any] | None = None,
 ) -> bytes:
-    """严格信息图保留 1 至计划上限张真实生成细节；旧调用和场景图保留原降级路径。"""
+    """Strict hero infographics require at least one quality-passed generated detail."""
 
     strict_hero = kind == "infographic_hero" and strict_details
     if strict_hero and (
         required_details <= 0
         or not 1 <= len(details) <= required_details
         or any(not content or not str(label or "").strip() for content, label in details)
-        or detail_source != "generated"
+        or generated_detail_count < 1
     ):
         if engine_notes is not None:
             engine_notes.append(
                 f"{kind}:skipped:incomplete-generated-details:"
-                f"{len(details)}/{required_details}:{detail_source or 'missing'}"
+                f"{len(details)}/{required_details}:generated{generated_detail_count}"
             )
         return b""
     if not hero:
@@ -929,6 +1004,7 @@ def _compose_infographic(
         headline=filter_copy(copy.headline),
         subline=filter_copy(copy.subline),
         bullets=[filter_copy(item) for item in (copy.bullets or [])],
+        benefits=[(filter_copy(title), filter_copy(description)) for title, description in (copy.benefits or [])],
     )
     rendered = b""
     try:
@@ -945,6 +1021,7 @@ def _compose_infographic(
             badge=badge,
             variant_seed=variant_seed,
             contain=contain,
+            visual_design=visual_design,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题不能阻断整批出图
         rendered = b""
@@ -985,6 +1062,7 @@ def _compose_skeleton_html(
     contain: bool = False,
     style_template: str = "auto",
     badge: str = "",
+    visual_design: dict[str, Any] | None = None,
 ) -> bytes:
     """HTML/CSS 版多结构骨架；任何失败返回空 bytes 让调用方回退 PIL。"""
     try:
@@ -1019,6 +1097,8 @@ def _compose_feature_cards_html(
     copy: MarketingCopy,
     category_id: str = "",
     callout_parts: list[dict] | None = None,
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> bytes:
     """HTML/CSS 版合并细节标注；浏览器失败回退 PIL。"""
     try:
@@ -1031,6 +1111,8 @@ def _compose_feature_cards_html(
             headline=str(copy.headline or ""),
             subline=str(copy.subline or ""),
             category_id=category_id,
+            visual_design=visual_design,
+            background_bytes=background_bytes,
         )
     except Exception:  # noqa: BLE001 - 排版引擎问题绝不能阻断出图
         return b""

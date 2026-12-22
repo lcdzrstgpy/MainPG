@@ -967,10 +967,10 @@ def test_restarted_billed_queue_is_resumed_only_by_authenticated_owner(
     monkeypatch.setattr(
         restarted,
         "_launch_background_execute",
-        lambda task_id, _workspace: launched.append(
+        lambda task_id, _workspace, *, preserve_image_budget: launched.append(
             (task_id, restarted._task_remote_token(task_id))
         )
-        or True,
+        or preserve_image_budget,
     )
     assert restarted.recover_background_work()["billing_auth_required"] == 1
     assert restarted.repository.get_task(task["id"])["status"] == "paused"

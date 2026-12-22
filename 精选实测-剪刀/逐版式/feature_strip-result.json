@@ -1,0 +1,13 @@
+{
+  "template": "feature_strip",
+  "label": "功能横条",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 3,
+  "notes": [
+    "feature_strip:S1:html"
+  ]
+}

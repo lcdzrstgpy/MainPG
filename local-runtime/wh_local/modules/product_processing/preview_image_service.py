@@ -5,10 +5,12 @@ import hashlib
 import hmac
 import logging
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +52,7 @@ from .domain.preview_images import (
     MANIFEST_KEY,
     SLOT_INDEX,
     PreviewImageManifest,
+    snapshot_hash,
     task_item_result_version,
 )
 from .domain.workbooks import (
@@ -69,6 +72,7 @@ from .infrastructure.preview_image_repository import (
     PreviewImageRepository,
     PreviewPublicationConflict,
     PreviewSourceNotReady,
+    frozen_export_row_is_valid,
 )
 from .infrastructure.repository import ProductProcessingRepository
 from .media_asset_service import MediaAssetService
@@ -920,6 +924,15 @@ class PreviewImageService:
         # 质检未过但保留的候选：打「质检未通过」标记，前端红字提醒人工复核
         # （用户口径 2026-12-04：质检可能误判，两次不过两张都保留）。
         review_status = str(getattr(media, "review_status", "") or "").strip()
+        if bool(getattr(media, "library_only", False)):
+            self.media_assets.bind_asset(
+                workspace_id=workspace_id,
+                asset_id=media_asset_id,
+                product_draft_id=product_draft_id,
+                role="library",
+                task_id=task_id,
+                slot_id="",
+            )
         if review_status:
             updated = self.repository.update_asset_text_review(
                 str(row.get("id") or ""),
@@ -1211,9 +1224,13 @@ class PreviewImageService:
         )
         grid_fallback = grid_status == "source_fallback"
         if processing_failed:
-            blockers.append(
-                AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
-            )
+            if isinstance(media_integrity, Mapping) and isinstance(media_integrity.get("marketing"), Mapping):
+                marketing_blockers = [str(value) for value in (media_integrity.get("blockers") or []) if str(value or "").strip()]
+                blockers.extend(marketing_blockers or [str(result.get("operator_hint") or "精选图片尚未补齐或通过质检，请查看已有图片和缺失版式")])
+            else:
+                blockers.append(
+                    AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
+                )
         if grid_fallback:
             blockers.append("轮播图仍是来源原图，尚未经过 AI 处理")
         return {
@@ -1266,9 +1283,13 @@ class PreviewImageService:
         )
         grid_fallback = grid_status == "source_fallback"
         if processing_failed:
-            blockers.append(
-                AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
-            )
+            if isinstance(media_integrity, Mapping) and isinstance(media_integrity.get("marketing"), Mapping):
+                marketing_blockers = [str(value) for value in (media_integrity.get("blockers") or []) if str(value or "").strip()]
+                blockers.extend(marketing_blockers or [str(result.get("operator_hint") or "精选图片尚未补齐或通过质检，请查看已有图片和缺失版式")])
+            else:
+                blockers.append(
+                    AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
+                )
         if "four_grid" in scope:
             # 至少 4 张；允许追加原尺寸图改版等额外图（第 5 张起）。
             if len(carousel_ids) < 4:
@@ -1354,6 +1375,23 @@ class PreviewImageService:
             for binding in bindings
             if int(binding.get("task_id") or 0) in {0, current_task_id}
         ]
+        bound_media_ids = {
+            str(binding.get("asset_id") or "")
+            for binding in bindings
+            if str(binding.get("asset_id") or "")
+        }
+        library_only_media_ids = {
+            str(asset.get("media_asset_id") or "")
+            for asset in existing_assets
+            if str(asset.get("media_asset_id") or "")
+            and str(asset.get("text_review_status") or "") == "qc_failed"
+        }
+        for media_id in library_only_media_ids:
+            if media_id not in bound_media_ids:
+                bindings.append({
+                    "asset_id": media_id, "role": "library", "slot_id": "",
+                    "sort_order": 0, "sku_id": "", "task_id": current_task_id,
+                })
         binding_media_ids = {
             str(binding.get("asset_id") or "")
             for binding in bindings
@@ -1685,12 +1723,19 @@ class PreviewImageService:
         # only appear when the operator explicitly added them (persisted as
         # library_asset_ids). This keeps the source pool read-only.
         processed_ids = [
-            str(entry["proxy"]["id"]) for entry in entries if entry["bucket"] == "processed"
+            str(entry["proxy"]["id"])
+            for entry in entries
+            if entry["bucket"] == "processed" and entry["role"] != "library"
         ]
         source_id_set = {
             str(entry["proxy"]["id"]) for entry in entries if entry["bucket"] == "source"
         }
-        library_ids = processed_ids + [
+        library_only_ids = [
+            str(entry["proxy"]["id"])
+            for entry in entries
+            if entry["bucket"] == "processed" and entry["role"] == "library"
+        ]
+        library_ids = processed_ids + library_only_ids + [
             asset_id for asset_id in manifest.library_asset_ids if asset_id in source_id_set
         ]
         for asset_id in fallback_carousel_source_ids:
@@ -1717,6 +1762,12 @@ class PreviewImageService:
                 status,
                 str(asset.get("text_review_reason") or ""),
             )
+        confirmed_by_media = {
+            str(acceptance.get("media_asset_id") or ""): str(acceptance["confirmed_at"])
+            for acceptance in (saved.get("qc_user_acceptances") or [])
+            if isinstance(acceptance, Mapping) and acceptance.get("confirmed_at")
+        } if saved_manifest_task_id == current_task_id else {}
+        live_ids = set(manifest.live_asset_ids())
         public_assets: list[dict[str, Any]] = []
         for entry in entries:
             asset_view = self.public_asset(
@@ -1727,6 +1778,13 @@ class PreviewImageService:
             if review:
                 asset_view["text_review_status"] = review[0]
                 asset_view["text_review_reason"] = review[1]
+            confirmed_at = confirmed_by_media.get(str(entry["media_id"]), "")
+            accepted = bool(
+                confirmed_at and review and review[0] == "qc_failed"
+                and str(asset_view["id"]) in live_ids
+            )
+            asset_view["qc_user_accepted"] = accepted
+            asset_view["qc_user_accepted_at"] = confirmed_at if accepted else ""
             public_assets.append(asset_view)
         preview_by_id = {asset["id"]: asset["preview_url"] for asset in public_assets}
         readiness = self._preview_export_readiness(result, manifest, public_assets)
@@ -1998,11 +2056,16 @@ class PreviewImageService:
                 raise ValueError("finalization snapshot contains a missing image asset")
             materialized = [self._materialize(asset, workspace_id) for asset in assets]
             by_hash: dict[str, dict[str, Any]] = {}
+            affected_by_hash: dict[str, list[dict[str, Any]]] = {}
             for asset in materialized:
                 digest = str(asset.get("content_hash") or "")
                 if not digest:
                     raise ValueError("finalization image has no content hash")
                 by_hash.setdefault(digest, asset)
+                affected_by_hash.setdefault(digest, []).append({
+                    "asset_id": asset["id"],
+                    "product_draft_id": asset["product_draft_id"],
+                })
 
             logger.info(
                 "preview finalize run=%s: publishing %d unique image hash(es) for task_id=%s",
@@ -2039,10 +2102,9 @@ class PreviewImageService:
                             errors.append(
                                 {
                                     "content_hash": digest,
-                                    "asset_id": str(failed_asset.get("id") or ""),
-                                    "product_draft_id": (
-                                        int(failed_asset.get("product_draft_id") or 0) or None
-                                    ),
+                                    "asset_id": by_hash[digest]["id"],
+                                    "product_draft_id": by_hash[digest]["product_draft_id"],
+                                    "affected_assets": affected_by_hash[digest],
                                     "code": "preview_publish_failed",
                                     "message": self._bounded_error(exc),
                                 }
@@ -2118,6 +2180,8 @@ class PreviewImageService:
                 for asset in materialized
             }
             rows = self._export_rows(int(claimed["task_id"]), snapshot, asset_urls, workspace_id)
+            if len(rows) != len(snapshot):
+                raise ValueError("finalization export rows do not match its snapshot")
             # _export_rows 只返回全部商品都合格时的行，顺序与 snapshot 一一对应；
             # 这里按商品归因工作簿阶段（如轮播图数量不足）的失败。
             row_draft_ids = [
@@ -2138,6 +2202,10 @@ class PreviewImageService:
                     )
             if export_errors:
                 raise PreviewExportInvalid(export_errors)
+            snapshot = [
+                {**entry, "_export_row_version": 1, "export_row": deepcopy(row)}
+                for entry, row in zip(snapshot, rows)
+            ]
             if not exports:
                 raise ValueError("task has no exportable rows")
             logger.info(
@@ -2284,7 +2352,11 @@ class PreviewImageService:
         if run is None or int(run.get("task_id") or 0) != int(task_id):
             raise LookupError("preview finalization run not found")
         path = self._miaoshou_destination(run, task_id, kind)
+        if run.get("status") != "completed":
+            raise FileNotFoundError("preview finalization has not completed")
         if not path.is_file():
+            if str(run.get("workbook_format") or "dxm") == kind:
+                return self.finalize_download_path(run_id, task_id, workspace_id=workspace_id)
             raise FileNotFoundError("miaoshou workbook has not been generated")
         return self.assets.require_managed_file(str(path))
 
@@ -2296,13 +2368,7 @@ class PreviewImageService:
         *,
         workspace_id: str = "local",
     ) -> dict[str, Any]:
-        """基于已完成预检的快照再次生成妙手导入模板。
-
-        优先复用店小秘 finalize 发布时已持久化的图片公网地址；对尚未回写
-        public_url 的资产（如媒体支持的生成图），按预检相同的「物化 + 发布」
-        流程补齐地址（已发布的会命中 publication 记录，不重复上传），再套用
-        妙手官方模板（服饰类/非服饰类）生成工作簿文件。
-        """
+        """只消费本次历史导出冻结的业务行，不再查询或发布当前素材。"""
         if kind not in {MS_KIND_APPAREL, MS_KIND_GENERAL}:
             raise ValueError("miaoshou export kind must be apparel or general")
         run = self.repository.get_finalize_run(run_id, workspace_id)
@@ -2310,117 +2376,58 @@ class PreviewImageService:
             raise LookupError("preview finalization run not found")
         if run.get("status") != "completed":
             raise FileNotFoundError("preview finalization has not completed")
-        snapshot = list(run.get("snapshot") or [])
-        if not snapshot:
-            raise ValueError("preview finalization snapshot is unavailable for export")
-
-        manifests = [PreviewImageManifest.from_value(entry.get("manifest")) for entry in snapshot]
-        # 逐个 SKU 换图引用的预览资产不在 manifest 里，单独收集后并入解析集合。
-        variant_override_ids = list(
-            dict.fromkeys(
-                asset_id
-                for entry in snapshot
-                for asset_id in self._variant_override_asset_ids(entry.get("overrides"))
-            )
-        )
-        needed_ids = list(
-            dict.fromkeys(
-                [
-                    asset_id
-                    for manifest in manifests
-                    for asset_id in (*manifest.live_asset_ids(), *manifest.library_asset_ids)
-                    if asset_id
-                ]
-                + variant_override_ids
-            )
-        )
-        assets = (
-            self.repository.get_assets(needed_ids, workspace_id) if needed_ids else []
-        )
-        by_id = {str(asset["id"]): asset for asset in assets}
-        live_ids = list(
-            dict.fromkeys(
-                [
-                    asset_id
-                    for manifest in manifests
-                    for asset_id in manifest.live_asset_ids()
-                    if asset_id
-                ]
-                + variant_override_ids
-            )
-        )
-        asset_urls: dict[str, str] = {}
-        # 优先使用库里已持久化的公网地址。
-        for asset_id in live_ids:
-            url = self._safe_public_value(
-                (by_id.get(asset_id) or {}).get("public_url")
-            )
-            if url:
-                asset_urls[asset_id] = url
-        # 对尚未回写 public_url 的资产（例如媒体支持的生成图，其预览记录不落
-        # content_hash/public_url），复用预检发布同样的「物化 + 发布」流程补齐地址；
-        # 已发布的图片会命中 publication 记录，不会重复上传。
-        #
-        # 性能：这些补齐动作包含逐张读盘/校验与 COS 公开性网络往返，串行会随图片数
-        # 线性放大（实测数十张即数十秒）。这里与 finalize 发布保持一致：用线程池并发，
-        # 并把解析结果回写资产行，使同一任务的后续导出退化为纯数据库读取。
-        missing_ids = [asset_id for asset_id in live_ids if not asset_urls.get(asset_id)]
-        for asset_id in missing_ids:
-            if by_id.get(asset_id) is None:
-                raise ValueError(
-                    f"image asset {asset_id} is missing for 妙手 export"
-                )
-        if missing_ids:
-            def _resolve_missing(asset_id: str) -> tuple[str, str]:
-                asset = by_id[asset_id]
-                materialized = self._materialize(asset, workspace_id)
-                digest = str(materialized.get("content_hash") or "")
-                if not digest:
-                    raise ValueError("image asset has no content hash")
-                published_url = self._safe_public_value(
-                    self._publish_hash(digest, materialized, workspace_id)
-                )
-                if not published_url:
-                    raise ValueError("publisher returned an empty URL")
-                # 回写：该资产确实已是公网可访问状态，后续导出不再重复物化/发布。
-                self.repository.mark_asset_reused_public_url(
-                    asset_id,
-                    workspace_id,
-                    published_url,
-                    content_hash=digest,
-                )
-                return asset_id, published_url
-
-            failures: dict[str, Exception] = {}
-            with ThreadPoolExecutor(
-                max_workers=min(self.max_publish_workers, len(missing_ids))
-            ) as pool:
-                futures = {
-                    pool.submit(_resolve_missing, asset_id): asset_id
-                    for asset_id in missing_ids
-                }
-                for future, asset_id in futures.items():
-                    try:
-                        resolved_id, url = future.result()
-                        asset_urls[resolved_id] = url
-                    except Exception as exc:  # noqa: BLE001 - 统一转成导出错误
-                        failures[asset_id] = exc
-            if failures:
-                first_id, first_exc = next(iter(failures.items()))
-                raise ValueError(
-                    f"published image {first_id} is unavailable for 妙手 export"
-                ) from first_exc
-
-        rows = self._export_rows(task_id, snapshot, asset_urls, workspace_id)
         destination = self._miaoshou_destination(run, task_id, kind)
-        spreadsheet_rows = create_miaoshou_workbook(rows, kind, destination)
+        snapshot = list(run.get("snapshot") or [])
+        complete = (
+            bool(snapshot)
+            and len(snapshot) == int(run.get("product_count") or 0)
+            and all(frozen_export_row_is_valid(entry) for entry in snapshot)
+            and snapshot_hash([
+                {key: value for key, value in entry.items()
+                 if key not in {"_export_row_version", "export_row"}}
+                for entry in snapshot
+            ]) == str(run.get("snapshot_hash") or "")
+        )
+        if not complete:
+            if destination.is_file():
+                self.assets.require_managed_file(str(destination))
+                return self._miaoshou_export_result(
+                    task_id, run_id, kind, destination, run.get("row_count") or 0,
+                    run.get("product_count") or 0,
+                )
+            if str(run.get("workbook_format") or "dxm") == kind:
+                original = self.finalize_download_path(run_id, task_id, workspace_id=workspace_id)
+                return self._miaoshou_export_result(
+                    task_id, run_id, kind, original, run.get("row_count") or 0,
+                    run.get("product_count") or 0,
+                )
+            raise ValueError("该历史未保存完整业务快照，无法转换新模板；请重新预检创建新导出")
+        rows = [deepcopy(dict(entry["export_row"])) for entry in snapshot]
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent, prefix=f".{destination.stem}.", suffix=".xlsx", delete=False
+        ) as staging:
+            temporary = Path(staging.name)
+        try:
+            spreadsheet_rows = create_miaoshou_workbook(rows, kind, temporary)
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return self._miaoshou_export_result(
+            task_id, run_id, kind, destination, spreadsheet_rows, len(rows)
+        )
+
+    @staticmethod
+    def _miaoshou_export_result(
+        task_id: int, run_id: str, kind: str, destination: Path,
+        spreadsheet_rows: int, product_count: int,
+    ) -> dict[str, Any]:
         return {
             "task_id": task_id,
             "run_id": run_id,
             "kind": kind,
             "file": destination.name,
             "row_count": int(spreadsheet_rows),
-            "product_count": len(rows),
+            "product_count": int(product_count),
             "download": (
                 f"/api/product-processing/tasks/{task_id}/preview/finalize/"
                 f"{run_id}/miaoshou-download?kind={kind}"
@@ -2944,13 +2951,20 @@ class PreviewImageService:
         result["preview_overrides"] = overrides
         # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
         # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
-        if not result.get("source_variant_records"):
+        if "source_variant_records" not in result:
             draft = drafts_by_id.get(draft_id) or {}
             raw_payload = draft.get("raw_payload")
             if isinstance(raw_payload, Mapping):
                 variants = raw_payload.get("source_variant_records")
+                if not variants and (
+                    raw_payload.get("source_variant_records_all")
+                    or raw_payload.get("sku_name_deletes")
+                ):
+                    raise ValueError("没有保留的 SKU，请先恢复规格或重新采集")
                 if variants:
                     result["source_variant_records"] = variants
+                    if "source_variant_deleted_records" in raw_payload:
+                        result["source_variant_deleted_records"] = raw_payload["source_variant_deleted_records"]
         # auto 策略：原图是否可用（口径与 service.mark_row_sku_availability 一致）。
         result["sku_source_usable"] = bool(sku_state.get("usable_source"))
         return result
@@ -4060,15 +4074,24 @@ class PreviewImageService:
             "total_count": int(run.get("total_count") or 0),
             "published_count": int(run.get("published_count") or 0),
             "failed_count": int(run.get("failed_count") or 0),
+            "saved_items": [
+                {
+                    "product_draft_id": int(entry.get("product_draft_id") or 0),
+                    "preview_revision": int(entry.get("preview_revision") or 0),
+                    "result_version": str(entry.get("result_version") or ""),
+                    "overrides": deepcopy(entry.get("overrides") or {}),
+                    "manifest": deepcopy(entry.get("manifest") or {}),
+                }
+                for entry in run.get("snapshot") or []
+            ],
             "errors": [
                 {
                     "content_hash": str(error.get("content_hash") or ""),
-                    "asset_id": str(error.get("asset_id") or ""),
-                    "product_draft_id": (
-                        int(error["product_draft_id"])
-                        if str(error.get("product_draft_id") or "").strip().isdigit()
-                        else None
-                    ),
+                    **{
+                        key: deepcopy(error[key])
+                        for key in ("asset_id", "product_draft_id", "affected_assets")
+                        if key in error
+                    },
                     "code": str(error.get("code") or "preview_finalize_failed"),
                     "message": str(error.get("message") or "")[:240],
                 }

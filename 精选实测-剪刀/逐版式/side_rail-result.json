@@ -1,0 +1,13 @@
+{
+  "template": "side_rail",
+  "label": "侧栏卖点",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "side_rail:S1:html"
+  ]
+}

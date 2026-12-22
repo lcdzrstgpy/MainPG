@@ -22,6 +22,7 @@ export type MarketingSkuDraft = {
     main_image_url?: string;
     source_image_urls?: string[];
     source_variant_records?: DraftVariant[];
+    source_variant_records_all?: DraftVariant[];
     sku_name_edits?: Record<string, string>;
     sku_name_deletes?: string[];
   } | null;
@@ -51,7 +52,9 @@ function variantKey(variant: DraftVariant, index: number): string {
  */
 export function MarketingSkuDrawer({ draft, onClose, onSaved }: Props) {
   const raw = draft.raw_payload || {};
-  const variants = Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
+  const variants = Array.isArray(raw.source_variant_records_all)
+    ? raw.source_variant_records_all
+    : Array.isArray(raw.source_variant_records) ? raw.source_variant_records : [];
   const [skuEdits, setSkuEdits] = useState<Record<string, string>>(() => ({
     ...(raw.sku_name_edits || {}),
   }));
@@ -79,6 +82,11 @@ export function MarketingSkuDrawer({ draft, onClose, onSaved }: Props) {
 
   const toggleDelete = (variant: DraftVariant, index: number) => {
     const key = variantKey(variant, index);
+    if (!isDeleted(variant, index) && variants.length - deletedCount <= 1) {
+      setError('每个商品至少保留 1 个 SKU，不能全部删除');
+      return;
+    }
+    setError('');
     setSkuDeletes((current) => {
       const next = new Set(current);
       if (next.has(key) || next.has(variantLabel(variant))) {
@@ -112,13 +120,22 @@ export function MarketingSkuDrawer({ draft, onClose, onSaved }: Props) {
     const keys = orderedVariants
       .slice(start - 1, end)
       .map((variant) => variantKey(variant, variants.indexOf(variant)));
-    setSkuDeletes((current) => Array.from(new Set([...current, ...keys])));
+    const next = new Set([...skuDeletes, ...keys]);
+    if (variants.length > 0 && variants.every((variant, index) => next.has(variantKey(variant, index)) || next.has(variantLabel(variant)))) {
+      setRangeTip('每个商品至少保留 1 个 SKU，不能全部删除');
+      return;
+    }
+    setSkuDeletes(Array.from(next));
     setRangeStart('');
     setRangeEnd('');
     setRangeTip('');
   };
 
   const save = async () => {
+    if (variants.length > 0 && deletedCount >= variants.length) {
+      setError('每个商品至少保留 1 个 SKU，不能全部删除');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -209,7 +226,7 @@ export function MarketingSkuDrawer({ draft, onClose, onSaved }: Props) {
                     <small>{variant.source_sku_id ?? '无货号'}</small>
                     {isRemoved && <em>已删除 · 已移至队尾</em>}
                   </div>
-                  <button type="button" onClick={() => toggleDelete(variant, originalIndex)}>
+                  <button type="button" onClick={() => toggleDelete(variant, originalIndex)} disabled={!isRemoved && variants.length - deletedCount <= 1} title={!isRemoved && variants.length - deletedCount <= 1 ? '每个商品至少保留 1 个 SKU' : undefined}>
                     {isRemoved ? '恢复' : '删除'}
                   </button>
                 </header>
@@ -258,7 +275,7 @@ export function MarketingSkuDrawer({ draft, onClose, onSaved }: Props) {
           <span>
             已删除 {deletedCount} / {variants.length} 个 SKU
           </span>
-          <button type="button" className="is-primary" onClick={() => void save()} disabled={saving || !variants.length}>
+          <button type="button" className="is-primary" onClick={() => void save()} disabled={saving || !variants.length || deletedCount >= variants.length} title={variants.length > 0 && deletedCount >= variants.length ? '每个商品至少保留 1 个 SKU，请先恢复一个' : undefined}>
             {saving ? '保存中…' : '保存'}
           </button>
         </footer>

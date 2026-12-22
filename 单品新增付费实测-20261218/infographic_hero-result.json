@@ -1,0 +1,14 @@
+{
+  "template": "infographic_hero",
+  "notes": [
+    "marketing:detail-parts:4",
+    "infographic_hero:html"
+  ],
+  "rendered": true,
+  "details": 3,
+  "qc": {
+    "passed": true,
+    "issues": [],
+    "raw": "{\"pass\": true, \"issues\": []}"
+  }
+}

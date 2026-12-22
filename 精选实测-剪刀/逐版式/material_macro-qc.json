@@ -1,0 +1,8 @@
+{
+  "passed": false,
+  "issues": [
+    "two separate scissors products are shown, but single-product mode requires showing exactly one product",
+    "two scissor products are truncated by the photo frame and their structural details are incomplete"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"two separate scissors products are shown, but single-product mode requires showing exactly one product\", \"two scissor products are truncated by the photo frame and their structural details are incomplete\"]}"
+}

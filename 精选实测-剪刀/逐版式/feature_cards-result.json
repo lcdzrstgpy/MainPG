@@ -1,0 +1,9 @@
+{
+  "template": "feature_cards",
+  "label": "细节标注",
+  "rendered": false,
+  "notes": [
+    "marketing:callout:skipped:no-precise-coords",
+    "feature_cards:skipped:no-callout-details"
+  ]
+}

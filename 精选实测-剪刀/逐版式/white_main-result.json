@@ -1,0 +1,13 @@
+{
+  "template": "white_main",
+  "label": "白底主图",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "white_main:cutout"
+  ]
+}

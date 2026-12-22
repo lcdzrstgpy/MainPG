@@ -403,6 +403,7 @@ class GeneratedMedia:
     # 登记预览资产时写入 text_review_*，前端出「质检未通过」红标。空串=质检通过。
     review_status: str = ""
     review_reason: str = ""
+    library_only: bool = False
 
 
 class ProductImageProcessor:
@@ -497,7 +498,7 @@ class ProductImageProcessor:
         image_size: str | None = None,
         model_override: str | None = None,
     ) -> GeneratedMedia:
-        reference_limit = _resolve_reference_limit(config, stage)
+        reference_limit = 3 if stage == "marketing_studio_fusion" else _resolve_reference_limit(config, stage)
         # 统一先把参考图 URL 归一化：Temu 等平台保存的 imageView2 缩略图地址
         # 只有 180px/AVIF，上游生图服务无法使用；提升为高清 JPEG 版本后再转发/下载。
         reference_values = [
@@ -547,7 +548,9 @@ class ProductImageProcessor:
         # 「provider 数 × 每 provider 2 次」，其余 stage 沿用 image_retry_attempts。
         # 总时长预算 IMAGE_GENERATION_TOTAL_TIMEOUT_SECONDS 仍为硬上限。
         ordered_providers = self._provider_order(providers, config)
-        per_provider_attempts = 2 if stage == "grid_image" else retries
+        if stage == "marketing_studio_fusion":
+            ordered_providers = ordered_providers[:1]
+        per_provider_attempts = 1 if stage == "marketing_studio_fusion" else (2 if stage == "grid_image" else retries)
         max_total_attempts = per_provider_attempts * max(1, len(ordered_providers))
         # 四宫格生图对冲（hedge）：命中停滞阈值时不再直接丢弃原任务，而是「保持对原任务的
         # 轮询 + 向不同链路 provider 追发一个任务」并行推进，任一条先出图即采用。

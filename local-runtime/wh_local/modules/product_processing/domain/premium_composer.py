@@ -1028,7 +1028,9 @@ def feature_cards_layout(
     body_top = margin + header_height + gap
     body_height = canvas - margin - body_top
     if side_rail:
-        rail_width = round(max(body_width * .34, min(body_width * .60, body_width - gap - body_height * aspect)))
+        rail_min = .48 if len(parts) == 1 else .34
+        rail_max = .68 if len(parts) == 1 else .60
+        rail_width = round(max(body_width * rail_min, min(body_width * rail_max, body_width - gap - body_height * aspect)))
         hero_width, hero_height = body_width - rail_width - gap, body_height
         tile_left, tile_top = margin + hero_width + gap, body_top
         stack_length = body_height
@@ -1045,12 +1047,16 @@ def feature_cards_layout(
         length = available * (index + 1) // len(parts) - offset
         if side_rail:
             if len(parts) == 1:
-                height = min(length, rail_width + round(canvas * .042))
-                tiles.append((tile_left, tile_top + (length - height) // 2, rail_width, height))
+                width = rail_width
+                height = min(length, width + round(canvas * .042))
+                tiles.append((tile_left + (rail_width - width) // 2, tile_top + (length - height) // 2, width, height))
             else:
                 tiles.append((tile_left, tile_top + offset + gap * index, rail_width, length))
         else:
-            tiles.append((tile_left + offset + gap * index, tile_top, length, body_height - hero_height - gap))
+            if len(parts) == 1:
+                tiles.append((tile_left, tile_top, body_width, body_height - hero_height - gap))
+            else:
+                tiles.append((tile_left + offset + gap * index, tile_top, length, body_height - hero_height - gap))
 
     width = min(hero_width, max(1, round(hero_height * aspect)))
     height = min(hero_height, max(1, round(hero_width / aspect)))
@@ -1074,12 +1080,18 @@ def compose_material_macro(
     canvas_size: int = CANVAS_SIZE,
     closeup: bool = False,
 ) -> bytes:
-    """用一至三张可信材质裁片铺满画布，普通证据标为近景。"""
-    if not hero_bytes or not cards:
-        raise ValueError("material macro needs hero and evidence cards")
-    canvas = int(canvas_size)
-    image = Image.new("RGB", (canvas, canvas), (255, 255, 255))
+    """排版一至三张真实材质裁片，不裁切或放大证据；普通证据标为近景。"""
+    if not cards:
+        raise ValueError("material macro needs evidence cards")
     shown = list(cards)[:3]
+    decoded = []
+    for content, label in shown:
+        try:
+            with Image.open(BytesIO(content)) as opened:
+                decoded.append((opened.convert("RGB"), str(label or "").strip()))
+        except OSError as exc:
+            raise ValueError("material evidence cannot be decoded") from exc
+    canvas = int(canvas_size)
     margin = max(1, int(canvas * 0.003))
     gap = max(1, int(canvas * 0.003))
     top, right = margin, canvas - margin
@@ -1093,19 +1105,19 @@ def compose_material_macro(
         mid = top + (bottom - top - gap) * 3 // 5
         boxes = [(margin, top, right, mid), (margin, mid + gap, split, bottom),
                  (split + gap, mid + gap, right, bottom)]
+    image = Image.new("RGB", (canvas, canvas), (255, 255, 255))
     draw = ImageDraw.Draw(image)
-    for (content, label), (left, y, x_end, y_end) in zip(shown, boxes, strict=True):
-        try:
-            with Image.open(BytesIO(content)) as opened:
-                crop = opened.convert("RGB")
-        except OSError as exc:
-            raise ValueError("material evidence cannot be decoded") from exc
+    for (crop, label), (left, y, x_end, y_end) in zip(decoded, boxes, strict=True):
         card_width = x_end - left
-        label = str(label or "").strip()
         caption_height = int(canvas * 0.05) if len(shown) > 1 and label else 0
         photo_bottom = y_end - caption_height
-        fitted = _cover_resize(crop, card_width, photo_bottom - y)
-        image.paste(fitted, (left, y))
+        target_width, target_height = card_width, photo_bottom - y
+        scale = min(1.0, target_width / crop.width, target_height / crop.height)
+        if scale < 1:
+            crop.thumbnail((int(crop.width * scale), int(crop.height * scale)), Image.Resampling.LANCZOS)
+        paste_left = left + (target_width - crop.width) // 2
+        paste_top = y + (target_height - crop.height) // 2
+        image.paste(crop, (paste_left, paste_top))
         if caption_height:
             label, font = _fit_label_to_cell(
                 draw, label, base_size=max(1, int(canvas * 0.025)),
@@ -1230,6 +1242,7 @@ def compose_set_cards(
     copy = MarketingCopy(
         headline=filter_copy(copy.headline),
         subline=filter_copy(copy.subline),
+        bullets=[filter_copy(item) for item in (copy.bullets or [])],
     )
     title_lines, title_font = _fit_lines(
         draw,
@@ -1385,6 +1398,7 @@ def compose_set_value(
     copy = MarketingCopy(
         headline=filter_copy(copy.headline),
         subline=filter_copy(copy.subline),
+        bullets=[filter_copy(item) for item in (copy.bullets or [])],
     )
     title_lines, title_font = _fit_lines(
         draw,
@@ -1565,6 +1579,7 @@ def compose_set_flow(
     copy = MarketingCopy(
         headline=filter_copy(copy.headline),
         subline=filter_copy(copy.subline),
+        bullets=[filter_copy(item) for item in (copy.bullets or [])],
     )
     title_lines, title_font = _fit_lines(
         draw,

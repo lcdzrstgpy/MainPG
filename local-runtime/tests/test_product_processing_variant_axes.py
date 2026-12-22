@@ -6,6 +6,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
+import pytest
+
+from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
+from wh_local.modules.product_processing.infrastructure.database import create_database
+from wh_local.modules.product_processing.infrastructure.repository import ProductProcessingRepository
+from wh_local.modules.product_processing.service import ProductProcessingValidationError
 from wh_local.modules.product_processing.domain.variant_axes import (
     normalize_variant_attributes,
     split_color_size,
@@ -106,3 +114,121 @@ def test_variant_grid_skips_axis_that_is_really_measurements() -> None:
         ]
     }
     assert variant_grid_gaps(row) == {}
+
+
+def test_sku_delete_can_be_restored_without_mutating_baseline() -> None:
+    original = [
+        {"sku_id": "1", "attributes": {"颜色": "蓝色 S"}, "image_url": "https://img.test/one.jpg"},
+        {"sku_id": "2", "attributes": {"颜色": "红色 M"}},
+    ]
+    raw = {"source_variant_records": deepcopy(original)}
+    expected_baseline = deepcopy(original)
+    for record in expected_baseline:
+        record["attributes"] = normalize_variant_attributes(record["attributes"])
+    ProductProcessingService._apply_sku_changes(raw, {"2": "Red / M"}, ["蓝色 S"])
+    assert raw["source_variant_records_all"] == expected_baseline
+    assert raw["sku_name_deletes"] == ["1"]
+    assert [r["sku_id"] for r in raw["source_variant_records"]] == ["2"]
+    assert ProductProcessingService._unique_variant_values(raw) == ["红色", "M"]
+    ProductProcessingService._apply_sku_changes(raw, {}, [])
+    assert len(raw["source_variant_records"]) == 2
+    assert "display_name" not in raw["source_variant_records"][1]
+    raw["source_variant_records"][0]["attributes"]["颜色"] = "changed"
+    assert raw["source_variant_records_all"] == expected_baseline
+    assert original[0]["attributes"] == {"颜色": "蓝色 S"}
+
+
+def test_sku_without_id_uses_same_normalized_keys_after_patch_and_summary(tmp_path) -> None:
+    service = _sku_service(tmp_path)
+    draft = service.create_draft({"source_type": "manual", "title": "No ID", "source_variant_records": [
+        {"attributes": {"颜色": "蓝色 S"}}, {"attributes": {"颜色": "红色 M"}},
+    ]})[0]
+    saved = service.update_draft(draft["id"], {
+        "sku_name_deletes": ["蓝色 S"], "sku_name_edits": {"蓝色 S": "Blue / S", "红色 M": "Red / M"},
+    })
+    raw = saved["raw_payload"]
+    assert raw["source_variant_records_all"][0]["attributes"] == {"颜色": "蓝色", "尺码": "S"}
+    assert raw["sku_name_deletes"] == ["蓝色/S"]
+    assert raw["sku_name_edits"] == {"蓝色/S": "Blue / S", "红色/M": "Red / M"}
+    summary = service._draft_summary(saved)["raw_payload"]
+    for key in ("source_variant_records_all", "sku_name_deletes", "sku_name_edits"):
+        assert summary[key] == raw[key]
+    restored = service.update_draft(draft["id"], {"sku_name_deletes": []})
+    assert len(restored["raw_payload"]["source_variant_records"]) == 2
+    assert restored["raw_payload"]["source_variant_records"][0]["display_name"] == "Blue / S"
+    service.repository.database.dispose()
+
+
+def _sku_service(tmp_path):
+    return ProductProcessingService(
+        ProductProcessingRepository(create_database("sqlite:///:memory:")),
+        ProductProcessingAssets(tmp_path / "assets"),
+    )
+
+
+def _sku_draft(service):
+    return service.create_draft({
+        "source_type": "manual", "title": "SKU product", "source_variant_records": [
+            {"sku_id": "1", "attributes": {"Color": "Blue"}},
+            {"sku_id": "2", "attributes": {"Color": "Red"}},
+        ],
+    })[0]
+
+
+def test_sku_patch_omitted_fields_preserve_saved_state_and_summary(tmp_path) -> None:
+    service = _sku_service(tmp_path)
+    draft = _sku_draft(service)
+    saved = service.update_draft(draft["id"], {"sku_name_edits": {"2": "Scarlet"}, "sku_name_deletes": ["1"]})
+    saved_raw = deepcopy(saved["raw_payload"])
+    renamed = service.update_draft(draft["id"], {"title": "Renamed", "precision_annotation": "precision"})
+    for key in ("source_variant_records", "source_variant_records_all", "sku_name_edits", "sku_name_deletes"):
+        assert renamed["raw_payload"][key] == saved_raw[key]
+    restored = service.update_draft(draft["id"], {"sku_name_deletes": []})
+    assert len(restored["raw_payload"]["source_variant_records"]) == 2
+    assert restored["raw_payload"]["source_variant_records"][1]["display_name"] == "Scarlet"
+    summary = service._draft_summary(restored)["raw_payload"]
+    assert len(summary["source_variant_records_all"]) == 2
+    assert summary["sku_name_edits"] == {"2": "Scarlet"}
+    assert summary["sku_name_deletes"] == []
+    service.repository.database.dispose()
+
+
+@pytest.mark.parametrize("payload", [
+    {"sku_name_deletes": ["1", "2"]}, {"sku_name_deletes": None},
+    {"sku_name_edits": None}, {"source_variant_records_all": []},
+    {"source_variant_records": []},
+])
+def test_invalid_sku_patch_rolls_back_all_changes(tmp_path, payload) -> None:
+    service = _sku_service(tmp_path)
+    draft = _sku_draft(service)
+    with pytest.raises(ProductProcessingValidationError):
+        service.update_draft(draft["id"], {"title": "Should not persist", **payload})
+    assert service.get_draft(draft["id"]) == draft
+    service.repository.database.dispose()
+
+
+def test_sku_without_original_variants_keeps_natural_single_product(tmp_path) -> None:
+    service = _sku_service(tmp_path)
+    draft = service.create_draft({"source_type": "manual", "title": "Single"})[0]
+    saved = service.update_draft(draft["id"], {"sku_name_edits": {}, "sku_name_deletes": []})
+    assert not saved["raw_payload"].get("source_variant_records")
+    service.repository.database.dispose()
+
+
+def test_legacy_deleted_all_sku_is_not_recreated_as_natural_single(tmp_path, monkeypatch) -> None:
+    service = _sku_service(tmp_path)
+    draft = _sku_draft(service)
+    raw = {**draft["raw_payload"], "source_variant_records": [], "sku_name_deletes": ["1", "2"]}
+    service.repository.update_draft(draft["id"], {}, raw)
+    with pytest.raises(ProductProcessingValidationError, match="历史 SKU"):
+        service.update_draft(draft["id"], {"sku_name_deletes": []})
+    with pytest.raises(ProductProcessingValidationError, match="没有保留"):
+        service.process_drafts({"draft_ids": [draft["id"]], "preflight_only": True})
+    processed = service._process_one(
+        {"item_id": 1}, service.get_draft(draft["id"]), {}, False, task_id=1,
+    )
+    assert processed["status"] == "attention_required"
+    assert processed["result"]["error_type"] == "sku_variants_deleted_all"
+    assert processed["result"]["source_variants_deleted_all"] is True
+    assert service.get_draft(draft["id"])["raw_payload"]["sku_name_deletes"] == ["1", "2"]
+    service.repository.database.dispose()

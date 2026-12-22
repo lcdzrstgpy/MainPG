@@ -390,6 +390,7 @@ def create_product_processing_router(
                 body.template,
                 workspace_id=_workspace(workspace_id),
                 mode=body.mode,
+                style_template=body.marketing_style_template,
             ),
         )
 
@@ -1025,7 +1026,7 @@ def create_product_processing_router(
         return _call(
             service.save_task_preview,
             task_id,
-            [item.model_dump() for item in body.items],
+            [item.model_dump(exclude_unset=True) for item in body.items],
             workspace_id=_workspace(workspace_id),
         )
 
@@ -1226,7 +1227,7 @@ def create_product_processing_router(
         return _call(
             service.begin_preview_finalize,
             task_id,
-            [item.model_dump() for item in body.items],
+            [item.model_dump(exclude_unset=True) for item in body.items],
             workspace_id=_workspace(workspace_id),
             idempotency_key=str(idempotency_key or "").strip(),
             export_format=body.export_format,

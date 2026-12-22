@@ -1,0 +1,483 @@
+{
+  "id": 396,
+  "product_draft_id": 461,
+  "status": "attention_required",
+  "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+  "result": {
+    "product_draft_id": 461,
+    "candidate_id": "1688:842674986010",
+    "skc": "PP-000461",
+    "sku": "PP-000461",
+    "category": "",
+    "category_path": "",
+    "category_id": "1829",
+    "optimized_title": "Women's Winter Fleece-Lined Lei Feng Ear-Flap Hat, Corduroy Exterior Plush Lining Cold Weather Headgear, Adjustable Ear Flap Buckles Windproof Cap for Outdoor Riding Daily Wear",
+    "description": "- PLUSH EAR COVERAGE: The thick fleece-lined ear flaps wrap fully around the ears to block cold wind on winter commutes, keeping ears warm through routine outdoor travel.\n- POLYESTER CORDUROY OUTER: The ribbed corduroy polyester outer shell resists light wind exposure on cold residential roads, holding shape through repeated daily wear for seasonal use.\n- HAT CIRCUMFERENCE 54-60 CM - The adjustable head opening accommodates head circumferences from 54cm to 60cm, with plastic adjustment buckles on ear flap ends for a customized fit.\n- THREE SOLID COLOR OPTIONS: The smooth corduroy surface comes in khaki, black and gray solid colorways, matching casual cold-weather outerwear for daily errands and travel.\n- OUTDOOR RIDING USE: The wide attached brim sits above the forehead to block bright winter glare during low-speed commutes, suited for routine cold-weather head coverage.",
+    "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01Rbz1Av2GzReUm8Ode_!!2214093099086-0-cib.jpg",
+    "source_url": "https://detail.1688.com/offer/842674986010.html",
+    "source_platform": "1688",
+    "source_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01Rbz1Av2GzReUm8Ode_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01xmnW5l2GzReXB55a6_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01idKWJR2GzReS2ij2Z_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01RWJu402GzReVBRfcv_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01HUKED92GzReVBQb82_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ll8aQw2GzReWeBXnE_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01x3blSj2GzReVCGxWM_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01suiigd2GzReVCIlp7_!!2214093099086-0-cib.jpg"
+    ],
+    "image_generation_count": 4,
+    "source_detail_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01HtG8Gu2GzReUBaXJI_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01tyuzoC2GzReTcmh76_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01DfJgTe2GzReXBSiuo_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01RRgzoC2GzReW6jxio_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ZE0aKS2GzReTYTMu9_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01naiWSe2GzReUBv46P_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01xKqtsn2GzReMvzmO7_!!2214093099086-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01k6zo2w2GzReMvzAwJ_!!2214093099086-0-cib.jpg"
+    ],
+    "source_attributes": {
+      "产品类别": "雷锋帽",
+      "功能": "保暖",
+      "面料名称": "100%聚酯纤维",
+      "处理工艺": "车缝",
+      "品牌": "富士蕉",
+      "货号": "SY278721-1",
+      "流行元素": "双环",
+      "图案": "纯色",
+      "适合季节": "冬季",
+      "产地": "义乌",
+      "帽顶款式": "圆顶",
+      "帽檐款式": "大檐",
+      "颜色": "卡其色,黑色,灰色",
+      "尺码": "头围（54cm-60cm）",
+      "是否跨境出口专供货源": "是",
+      "主要下游平台": "淘宝,京东,快手,天猫,拼多多,抖音",
+      "主要销售地区": "日韩,非洲,欧洲,南美,东南亚,北美,东北亚,中东",
+      "上市年份/季节": "2026年春季",
+      "是否可调节": "可调节",
+      "是否可折叠": "可折叠",
+      "风格分类": "休闲风",
+      "适用人群": "男女通用",
+      "是否IP授权": "否",
+      "流行元素分类": "形状/图案"
+    },
+    "source_variant_records": [
+      {
+        "sku_id": "5615366244918",
+        "source_sku_id": null,
+        "attributes": {
+          "颜色": "卡其色",
+          "尺码": "头围（54cm-60cm）"
+        },
+        "spec_text": "0:0:颜色:卡其色;1:0:尺码:头围（54cm-60cm）",
+        "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01ll8aQw2GzReWeBXnE_!!2214093099086-0-cib.jpg",
+        "price_cny": "13.95",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 993362,
+        "sales": 0
+      },
+      {
+        "sku_id": "5615366244919",
+        "source_sku_id": null,
+        "attributes": {
+          "颜色": "黑色",
+          "尺码": "头围（54cm-60cm）"
+        },
+        "spec_text": "0:1:颜色:黑色;1:0:尺码:头围（54cm-60cm）",
+        "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01x3blSj2GzReVCGxWM_!!2214093099086-0-cib.jpg",
+        "price_cny": "13.95",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 997149,
+        "sales": 0
+      },
+      {
+        "sku_id": "5615366244920",
+        "source_sku_id": null,
+        "attributes": {
+          "颜色": "灰色",
+          "尺码": "头围（54cm-60cm）"
+        },
+        "spec_text": "0:2:颜色:灰色;1:0:尺码:头围（54cm-60cm）",
+        "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01suiigd2GzReVCIlp7_!!2214093099086-0-cib.jpg",
+        "price_cny": "13.95",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 997685,
+        "sales": 0
+      }
+    ],
+    "shipping_package_records": [],
+    "variant_value_translations": {
+      "卡其色": "Khaki",
+      "头围（54cm-60cm）": "Head circumference 54cm-60cm",
+      "黑色": "Black",
+      "灰色": "Gray"
+    },
+    "variant_translation_review_values": [],
+    "variant_translation_sources": {
+      "ai": 4,
+      "builtin": 0,
+      "original": 0
+    },
+    "cost": 13.95,
+    "declared_price": null,
+    "suggested_price": 13.95,
+    "product_dimensions": {
+      "length_cm": 28.0,
+      "width_cm": 20.0,
+      "height_cm": 15.0,
+      "weight_g": 120.0,
+      "confidence": "medium",
+      "field_confidence": {
+        "length_cm": "medium",
+        "width_cm": "medium",
+        "height_cm": "medium",
+        "weight_g": "medium"
+      },
+      "field_provenance": {
+        "length_cm": "package_estimate",
+        "width_cm": "package_estimate",
+        "height_cm": "package_estimate",
+        "weight_g": "package_estimate"
+      },
+      "resolution_method": {
+        "length_cm": "ai",
+        "width_cm": "ai",
+        "height_cm": "ai",
+        "weight_g": "ai"
+      },
+      "raw_estimate": {
+        "length_cm": 28.0,
+        "width_cm": 20.0,
+        "height_cm": 15.0,
+        "weight_g": 120.0
+      },
+      "clamped_fields": [],
+      "package_profile": "generic",
+      "reason": "",
+      "source": "dimension_template_resolved",
+      "template_key": "fallback",
+      "template_version": "8565d52bd461077c2d9db794e50f14a7972dc4a9b53b35bdf2e1918db80e9a90"
+    },
+    "physical_dimensions": {
+      "length": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "width": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "height": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "conflict": false
+    },
+    "stock": 0,
+    "ship_days": 2,
+    "target_site": "US",
+    "target_language": "en",
+    "target_language_label": "英语",
+    "carousel_image_paths": [
+      "/api/product-processing/preview/assets/0a083ca7-6fd4-5852-ac9e-1cca2bcd852c/content?workspace_id=default&expires=1797663600&signature=a7cc6b9889d521646f4dc9f578341fc0f8508d0bcb92a9f170336ad7ddd81d68",
+      "/api/product-processing/preview/assets/d05c4a70-f311-5802-9688-dd0f749b5759/content?workspace_id=default&expires=1797663600&signature=208dfd21f55373861345dada3dfe9c957d20a7f15b8ea48becc1c59d6ab7050a",
+      "/api/product-processing/preview/assets/630611e1-0c3a-52c2-8462-865edf2eb339/content?workspace_id=default&expires=1797663600&signature=bc51b64128aea6dba7d8a1f3c14d84b46c11857fa167f32c613924b18f275634",
+      "/api/product-processing/preview/assets/a3e3e28d-0c7e-57d9-9a72-51793e90f95d/content?workspace_id=default&expires=1797663600&signature=9cafdf4347b45d507351e5f1a04cc4a10565a0a58439ee1c13bad54141af5ed2"
+    ],
+    "image_manifest": [
+      {
+        "slot_id": "carousel.hero",
+        "role": "hero",
+        "value": "/api/product-processing/preview/assets/0a083ca7-6fd4-5852-ac9e-1cca2bcd852c/content?workspace_id=default&expires=1797663600&signature=a7cc6b9889d521646f4dc9f578341fc0f8508d0bcb92a9f170336ad7ddd81d68"
+      },
+      {
+        "slot_id": "carousel.detail",
+        "role": "detail",
+        "value": "/api/product-processing/preview/assets/d05c4a70-f311-5802-9688-dd0f749b5759/content?workspace_id=default&expires=1797663600&signature=208dfd21f55373861345dada3dfe9c957d20a7f15b8ea48becc1c59d6ab7050a"
+      },
+      {
+        "slot_id": "carousel.lifestyle",
+        "role": "lifestyle",
+        "value": "/api/product-processing/preview/assets/630611e1-0c3a-52c2-8462-865edf2eb339/content?workspace_id=default&expires=1797663600&signature=bc51b64128aea6dba7d8a1f3c14d84b46c11857fa167f32c613924b18f275634"
+      },
+      {
+        "slot_id": "carousel.dimension_background",
+        "role": "dimension_background",
+        "value": "/api/product-processing/preview/assets/a3e3e28d-0c7e-57d9-9a72-51793e90f95d/content?workspace_id=default&expires=1797663600&signature=9cafdf4347b45d507351e5f1a04cc4a10565a0a58439ee1c13bad54141af5ed2"
+      }
+    ],
+    "image_manifest_v2": {
+      "main_asset_id": "1f2cf997564e41519c3b639ed217c4cb",
+      "carousel_asset_ids": [
+        "1f2cf997564e41519c3b639ed217c4cb",
+        "16214848cb674bfb9065eb7991b3203a",
+        "c0d14f2b37e6472e91f2015522e9fb67",
+        "8d1a2acd6dab4d5f92e27e3c9555d024"
+      ],
+      "detail_asset_ids": [
+        "e322b2618a224e76af330beb0b653c3f",
+        "09b5cb3c696541f180bc20f60aefc75e",
+        "6f0f6bd7533844d4b72ebe7a0b5544cd",
+        "83f85af814d343e3b832bfacdc98bc7d"
+      ],
+      "semantic_asset_ids": {
+        "carousel.hero": "1f2cf997564e41519c3b639ed217c4cb",
+        "carousel.detail": "16214848cb674bfb9065eb7991b3203a",
+        "carousel.lifestyle": "c0d14f2b37e6472e91f2015522e9fb67",
+        "carousel.dimension_background": "8d1a2acd6dab4d5f92e27e3c9555d024"
+      }
+    },
+    "media_contract_version": 2,
+    "grid_image_summary_path": "",
+    "detail_image_paths": [
+      "/api/product-processing/preview/assets/082760cc-7772-57be-995b-b1a5bf8e2b07/content?workspace_id=default&expires=1797663600&signature=811cdc22c69eb3c3eafa051ffe62fa042bb41f9f727337b12e04189ddcaa3596",
+      "/api/product-processing/preview/assets/a744095e-5387-5199-97e6-12a632ce0970/content?workspace_id=default&expires=1797663600&signature=12f1253604e5294c96e7b3243bea39b2017c3762be3e8c73b6cf487bab15bb48",
+      "/api/product-processing/preview/assets/248d2372-36cd-5c8c-b3d7-1812b7c30d5e/content?workspace_id=default&expires=1797663600&signature=a085ef344d0c0915b25c23d550d2bde1c4da833205ded875b106e0b9e1183401",
+      "/api/product-processing/preview/assets/c7e06d02-f062-50ca-996f-7c4dfd0949dc/content?workspace_id=default&expires=1797663600&signature=3e21335e310d140f497af8ef4017b0dc81037ed8932a10883e216046ad75db2d"
+    ],
+    "provider_original_image_paths": [],
+    "vision_identity": {
+      "sellable_subject": "Women's winter fleece-lined Lei Feng ear-flap hat",
+      "subject_explanation": "The only tangible sellable item in the frame is the thick, insulated winter hat worn on the person's head. The rider, tiled rooftop, vegetation and distant building are all background and do not form part of the product for sale.",
+      "visible_attributes": [
+        "Main body is light brown corduroy fabric",
+        "Thick light beige plush lining on ear flaps and top brim",
+        "Brown leather-like decorative patch on hat side",
+        "Orange rectangular printed tag on the patch, text appears reversed",
+        "Black 'S' graphic printed on the patch",
+        "Silver metal chain strung through the patch tag, ending with a colorful round badge with pink and yellow edges",
+        "Black plastic adjustment buckles on the bottom ends of ear flaps"
+      ],
+      "excluded_elements": [
+        "the person wearing the hat",
+        "dark curved tiled rooftop",
+        "distant trees and foliage",
+        "background stone house structure",
+        "the beige puffer jacket the person wears"
+      ],
+      "confidence": "high",
+      "uncertainty_reason": "",
+      "explicit_measurements": {},
+      "usage_scene": {
+        "place": "outdoor residential roadside during cold winter commutes",
+        "action": "putting the warm ear-flap hat on one's head for wind protection",
+        "on_person": "worn on the head, with plush ear flaps covering the ears"
+      },
+      "precision_profile": {
+        "is_small_or_intricate": false,
+        "has_legible_text": false,
+        "is_flat": false,
+        "part_count": 5,
+        "dominant_shape": "square",
+        "reason": "The hat is a structured winter headwear item with plush lining and attached decorative chain charm."
+      },
+      "visual_design_profile": {
+        "category_id": "apparel_accessories",
+        "product_type": "accessory",
+        "style_mood": "cozy",
+        "product_color": "beige",
+        "palette_direction": "earthy",
+        "background_material": "fabric",
+        "icon_mood": "playful",
+        "card_mood": "soft"
+      },
+      "provider": "doubao",
+      "model": "doubao-seed-2-1-lite-260915",
+      "prompt_version": "doubao-subject-v8",
+      "status": "accepted"
+    },
+    "text_generation": {
+      "provider": "platform_text",
+      "model": "managed-text",
+      "prompt_version": "doubao-text-v1",
+      "status": "success"
+    },
+    "ai_notes": [
+      "image_references:remote-fallback",
+      "subject_identity:managed-service",
+      "subject_identity:confidence:high",
+      "title_reference:general/t4",
+      "text:managed-service",
+      "text:managed-service-combined",
+      "variant_values:managed-service",
+      "product_dimensions:combined",
+      "marketing:reference:background:anchor-fallback",
+      "marketing:reference:identity-locked:1/9",
+      "marketing:reference:sha256:2a189a15d15a",
+      "marketing:category:apparel_accessories:visual-profile",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:background:generated",
+      "marketing:layout:S3:reference-plan",
+      "marketing:layout-prompt-fragment:available",
+      "marketing:hero-candidates:2x0+1x4",
+      "marketing:budget-plan:essential17+spare3/cap20",
+      "marketing:sku-showcase:pool:3/3",
+      "marketing:sku-showcase:rejected:same_design=2",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2805268:pass",
+      "marketing:hero-prefetch:infographic_hero:ok",
+      "marketing:qc:hero-failed:All physical product markings are reversed (mirrored), including the reversed 'Ashan' text on the label and incorrectly placed letter 'S' from the adjacent sued",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:Visible East Asian female face present, which violates the applicable market appearance rule.|No additional text, collage or product structure defects detected.",
+      "marketing:qc-retry:skipped:budget-exhausted:remaining:0",
+      "marketing:hard-reject:hero-qc",
+      "marketing:hero-prefetch:infographic_details:empty",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2601106:pass",
+      "marketing:hero-prefetch:headline_hero:ok",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc-retry:attempt:1:correction:yes:issues:All physical product markings are reversed (mirrored), including the reversed 'Ashan' text on the label and incorrectly placed letter 'S' from the adjacent sued",
+      "marketing:qc-retry:result:pass:bytes:2737610:correction:yes:budget:2",
+      "marketing:hero-render:2737610:pass",
+      "marketing:hero-prefetch:feature_cards:ok",
+      "marketing:parallel:heroes3",
+      "marketing:hero-missing-fallback-unavailable:infographic_details",
+      "marketing:callout:refined:4/7",
+      "marketing:callout:usable:3/4",
+      "marketing:callout:dropped-coarse:5",
+      "marketing:detail-specs:3/4",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:feature_cards:blocks:hero1+detail3:generated",
+      "marketing:feature_cards:skeleton:S3:callout-html",
+      "marketing:headline_hero:blocks:hero1+detail0:label",
+      "marketing:headline_hero:skeleton:S4:studio:headline_above:lavender_arc:html",
+      "marketing:infographic_hero:blocks:hero1+detail0:label",
+      "marketing:infographic_hero:skeleton:S1:skipped:incomplete-generated-details:0/3:generated0",
+      "marketing:infographic_hero:empty",
+      "marketing:white-main:local-cutout",
+      "marketing:sku-showcase:no-verified-alternate",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2619623:pass",
+      "marketing:infographic_details:qc-failed:Physical product tag lettering is reversed (mirrored) versus the clear reference text, misspelled physical marking.",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2497717:pass",
+      "marketing:infographic_details:qc-repair:hero-generated",
+      "marketing:infographic_details:qc-failed:Text printed on the orange woven label is misspelled: reference shows 'Aishan', reviewed image shows 'Fashion'",
+      "marketing:infographic_details:qc-repair:rejected:Text printed on the orange woven label is misspelled: reference shows 'Aishan', reviewed image shows 'Fashion'",
+      "marketing:infographic_details:hard-reject:composed-qc",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2554803:pass",
+      "detail_images:person-usage:reference:has-person",
+      "detail_images:person-usage:ethnicity:white",
+      "image_reference:general/i7-s2",
+      "detail_images:person-usage:reference:sha256:2a189a15d15a",
+      "detail_images:person-usage:attempt:1:candidate:1:correction:no:prompt-sha256:dc354fd5f248423e:budget:13",
+      "detail_images:qc-failed:Visible East Asian facial features from the reference are retained in the generated photo, which violates the White/Blac",
+      "detail_images:person-usage:attempt:1:qc:fail:issues:Visible East Asian facial features from the reference are retained in the generated photo, which violates the White/Blac:budget:13",
+      "detail_images:person-usage:attempt:1:carousel:no:review:pending",
+      "detail_images:person-usage:attempt:2:correction:added:Visible East Asian facial features from the reference are retained in the generated photo, which violates the White/Blac",
+      "detail_images:person-usage:attempt:2:candidate:2:correction:yes:prompt-sha256:31659a963437b254:budget:14",
+      "detail_images:person-usage:attempt:2:qc:pass:issues:none:budget:14",
+      "detail_images:reference:sha256:2a189a15d15a",
+      "detail_images:attempt:1:candidate:1:correction:no:prompt-sha256:bba514b4f9384a9f:budget:15",
+      "detail_images:qc-failed:A clear, visible East Asian woman's face appears in the generated image.",
+      "detail_images:attempt:1:qc:fail:issues:A clear, visible East Asian woman's face appears in the generated image.:budget:15",
+      "detail_images:attempt:1:carousel:no:review:pending",
+      "detail_images:attempt:2:correction:added:A clear, visible East Asian woman's face appears in the generated image.",
+      "detail_images:attempt:2:candidate:2:correction:yes:prompt-sha256:0329ec61c6d0fb87:budget:16",
+      "detail_images:qc-failed:Generated image product has incorrect fur trim on top edge: top fluffy trim uses darker yellow-toned fur while ear side ",
+      "detail_images:attempt:2:qc:fail:issues:Generated image product has incorrect fur trim on top edge: top fluffy trim uses darker yellow-toned fur while ear side :budget:16",
+      "detail_images:attempt:2:carousel:no:review:pending",
+      "detail_images:qc-failed-kept:2",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2424964:pass",
+      "marketing:topup:infographic_details:repaired",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:2531461:pass",
+      "marketing:topup:carousel-incomplete:infographic_hero",
+      "marketing:topup:stop:target:18/14",
+      "detail_images:ai",
+      "marketing:budget:18/20≈0.27",
+      "marketing:result:3/4",
+      "marketing:incomplete:infographic_hero"
+    ],
+    "provider_attempts": {
+      "doubao_vision": 1,
+      "doubao_text": 2
+    },
+    "provider_status_classes": {
+      "doubao_vision": "success",
+      "doubao_text": "success"
+    },
+    "billing_skipped_kinds": [],
+    "stage_timings_ms": {
+      "doubao_subject_ms": 9189,
+      "doubao_text_ms": 13523,
+      "marketing_images_ms": 192598,
+      "total_processing_ms": 549356
+    },
+    "preview_overrides": {},
+    "selection_run_id": "bec6b426-0b52-4956-98d2-8c575f47c321",
+    "selection_keyword": "",
+    "selection_score": "77.69",
+    "risk_tags": [],
+    "preflight_only": false,
+    "status": "attention_required",
+    "processing_scope": [
+      "details",
+      "marketing_images",
+      "product_dimensions",
+      "title"
+    ],
+    "qualification_mode": "standard",
+    "failure_class": "technical_retryable",
+    "error_type": "marketing_images_incomplete",
+    "operator_hint": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+    "debug_hint": "精选版式未齐：infographic_hero；精选普通详情图未生成",
+    "text_failure_detail": "",
+    "retryable": true,
+    "partial_result": true,
+    "pending_stage": "marketing_images",
+    "media_integrity": {
+      "ok": false,
+      "carousel_count": 4,
+      "detail_count": 4,
+      "required_carousel": 0,
+      "required_detail": 0,
+      "blockers": [
+        "精选版式未齐：infographic_hero",
+        "精选普通详情图未生成"
+      ],
+      "grid_status": "",
+      "marketing": {
+        "requested": [
+          "infographic_details",
+          "feature_cards",
+          "headline_hero",
+          "infographic_hero"
+        ],
+        "completed": [
+          "feature_cards",
+          "headline_hero",
+          "infographic_details"
+        ],
+        "skipped": {},
+        "warnings": [],
+        "auto_detail": false,
+        "auto_detail_approved_count": 0,
+        "auto_person": true
+      }
+    },
+    "exchange_contract": "daily-selection-product-processing-v1"
+  }
+}

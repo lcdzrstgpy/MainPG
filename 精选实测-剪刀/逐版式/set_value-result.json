@@ -1,0 +1,13 @@
+{
+  "template": "set_value",
+  "label": "组合价值",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 3,
+  "notes": [
+    "set_value:html"
+  ]
+}

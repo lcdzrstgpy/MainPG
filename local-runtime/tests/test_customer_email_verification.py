@@ -207,3 +207,28 @@ def test_forgot_password_unknown_email_is_silent(tmp_path: Path) -> None:
     result = service.forgot_password({"email": "nobody@example.com"})
     assert result.ok is True
     assert sender.sent == []
+
+
+def test_register_existing_email_reports_already_exists_without_sending(tmp_path: Path) -> None:
+    database_path = tmp_path / "auth.sqlite3"
+    sender = RecordingSender()
+    service = _service(database_path, sender)
+    _seed_invitation(database_path)
+
+    service.email_code({"email": "user@example.com", "purpose": "register"})
+    code = sender.sent[-1][1]
+    service.register(
+        {
+            "username": "new-user",
+            "email": "user@example.com",
+            "email_code": code,
+            "password": "strong-password",
+            "invitation_code": "INVITE-TEST",
+            "workspace_code": "default",
+        }
+    )
+    sender.sent.clear()
+
+    with pytest.raises(ValueError, match="username or email already exists"):
+        service.email_code({"email": "USER@example.com", "purpose": "register"})
+    assert sender.sent == []

@@ -1,0 +1,24 @@
+{
+  "new_image_submissions": 0,
+  "copy_source": "生产_marketing_copy_set真实生成文案",
+  "results": [
+    {
+      "layout": "scene",
+      "passed": true,
+      "issues": [],
+      "design": "{\"diagonal_background_stripes_visible\": true, \"stripes_obscure_product\": false, \"benefit_sentences_readable\": true, \"any_benefit_text_visibly_truncated\": true, \"title_readable\": true, \"product_complete\": true, \"issue\": \"SPEC label has truncated visible text: 'CENTRAL METAL PIVOT...' ends in ellipsis.\"}"
+    },
+    {
+      "layout": "studio",
+      "passed": true,
+      "issues": [],
+      "design": "{\"diagonal_background_stripes_visible\": true, \"stripes_obscure_product\": false, \"benefit_sentences_readable\": true, \"any_benefit_text_visibly_truncated\": false, \"title_readable\": true, \"product_complete\": true, \"issue\": \"No defect; layout is clean and all primary text is legible.\"}"
+    },
+    {
+      "layout": "stack",
+      "passed": true,
+      "issues": [],
+      "design": "{\"diagonal_background_stripes_visible\": true, \"stripes_obscure_product\": false, \"benefit_sentences_readable\": true, \"any_benefit_text_visibly_truncated\": false, \"title_readable\": true, \"product_complete\": true, \"issue\": \"No significant defects; diagonal background stripes are subtle and do not obscure the product, all visible marketing text and the scissor product are fully legible and complete.\"}"
+    }
+  ]
+}

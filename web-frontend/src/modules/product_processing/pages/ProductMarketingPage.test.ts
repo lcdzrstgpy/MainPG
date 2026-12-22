@@ -61,7 +61,6 @@ test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", ()
     assert.ok(page.includes(key), `${key} 应保留`);
   }
   assert.match(page, /细节标注/);
-  // 精选页标签已收敛成「材质工艺」；AI 处理页仍用旧长标签，两处各自核对。
   assert.match(page, /label: '材质工艺'/);
   assert.ok(!page.includes("callout_ring"), "编号标注应并入细节标注，不能单独出现");
   // AI 处理页的精选版式与默认值必须同步，不能还能选到已下架版式
@@ -70,8 +69,23 @@ test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", ()
   assert.ok(!task.includes("'material_strip'"));
   assert.ok(!task.includes("'icon_grid'"));
   assert.ok(task.includes("['infographic_hero', 'infographic_details', 'headline_hero']"));
-  assert.ok(task.includes("'material_macro', '材质微距 / 工艺特写'"));
+  for (const [key, label] of [
+    ["infographic_hero", "卖点焦点"],
+    ["infographic_details", "真实使用"],
+    ["headline_hero", "影棚主视觉"],
+    ["feature_cards", "细节标注"],
+    ["material_macro", "材质工艺"],
+  ]) {
+    assert.ok(page.includes(`key: '${key}', label: '${label}'`));
+    assert.ok(task.includes(`['${key}', '${label}']`));
+  }
   assert.ok(task.includes("current.length >= 4"), "单件可选择第 4 个可选版式");
+});
+
+test("精选版式说明与标题、场景说明和材质证据数量一致", () => {
+  const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /key: 'infographic_details'.*hint: '满幅真实使用照片，配简短标题和一句场景说明'/);
+  assert.match(page, /key: 'material_macro'.*hint: '展示 1–3 张真实材质证据，保持原始纹理、不放大低清裁片；无可靠纹理时不出图'/);
 });
 
 test("套装专属版式只在套装模式提供（6 个各司其职）", () => {
@@ -194,7 +208,11 @@ test("单件精选支持管理 SKU（改名/删除/恢复/批量删除，保存�
   assert.match(drawer, /method: 'PATCH'/);
   assert.match(drawer, /删除该范围/);
   assert.match(drawer, /不会进入本次精选处理/);
-  assert.match(drawer, /source_variant_records/);
+  assert.match(drawer, /Array\.isArray\(raw\.source_variant_records_all\)/);
+  assert.match(drawer, /source_variant_records_all\?: DraftVariant\[\]/);
+  assert.match(drawer, /每个商品至少保留 1 个 SKU/);
+  // 卡片/开工计数仍使用 active，不能将管理恢复基准用于处理计数。
+  assert.doesNotMatch(page, /source_variant_records_all/);
 });
 
 test("单件精选卡片提供可点击的原链接", () => {

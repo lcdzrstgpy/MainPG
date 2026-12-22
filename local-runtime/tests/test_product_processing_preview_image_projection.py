@@ -92,6 +92,24 @@ def test_preview_export_readiness_blocks_failed_link_even_with_complete_manifest
     assert any("上游厂家" in item for item in readiness["export_blockers"])
 
 
+def test_marketing_preview_keeps_actual_blocker_instead_of_supplier_blame() -> None:
+    result = {
+        "optimized_title": "Winter hat", "processing_scope": ["marketing_images"],
+        "status": "attention_required", "partial_result": True,
+        "media_integrity": {
+            "ok": False, "marketing": {"completed": ["feature_cards"]},
+            "blockers": ["精选版式未齐：infographic_hero"],
+        },
+    }
+    readiness = PreviewImageService._preview_export_readiness(result, PreviewImageManifest(), [])
+    assert readiness["exportable"] is False
+    assert "精选版式未齐：infographic_hero" in readiness["export_blockers"]
+    assert not any("上游厂家" in item for item in readiness["export_blockers"])
+    lazy = PreviewImageService.lazy_export_readiness(result)
+    assert lazy["exportable"] is False
+    assert lazy["export_blockers"] == readiness["export_blockers"]
+
+
 def test_preview_export_readiness_blocks_unprocessed_source_carousel() -> None:
     result = {
         "optimized_title": "Test Product",
@@ -288,6 +306,34 @@ def test_v2_projection_keeps_qc_failed_review_flag(tmp_path: Path) -> None:
         )
         == ""
     )
+
+
+def test_marketing_rejected_candidates_project_to_library_only(tmp_path: Path) -> None:
+    service, task_id, draft_id = _seeded_v2_product(tmp_path, materialize=True)
+    asset = service.preview_images.register_generated(
+        task_id=task_id,
+        product_draft_id=draft_id,
+        workspace_id="ws",
+        media=GeneratedMedia(
+            stage="marketing_rejected",
+            content=_jpeg("orange"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="ai-photo",
+            model="test-model",
+            reference_count=1,
+            review_status="qc_failed",
+            review_reason="handle structure mismatch",
+            library_only=True,
+        ),
+    )
+    preview = service.task_preview(task_id, workspace_id="ws")["items"][0]
+    manifest = preview["image_manifest"]
+    proxy = next(item for item in preview["assets"] if item["media_asset_id"] == asset["media_asset_id"])
+    assert proxy["id"] in manifest["library_asset_ids"]
+    assert proxy["id"] not in manifest["carousel_asset_ids"]
+    assert proxy["text_review_status"] == "qc_failed"
+    assert proxy["text_review_reason"] == "handle structure mismatch"
 
 
 def test_same_image_passed_recheck_clears_previous_qc_failure(tmp_path: Path) -> None:

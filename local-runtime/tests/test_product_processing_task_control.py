@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import csv
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from threading import Event
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import event, update
 
+from wh_local.modules.product_processing.infrastructure.orm import ProcessingTaskRow
 from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
 from wh_local.modules.product_processing.infrastructure.database import create_database
 from wh_local.modules.product_processing.infrastructure.repository import ProductProcessingRepository
@@ -217,6 +221,88 @@ def test_cancelled_task_rejects_late_item_progress(tmp_path: Path) -> None:
     assert final is not None and final["status"] == "cancelled"
     items = {int(item["item_id"]): item for item in final["items"]}
     assert items[int(item_a["item_id"])]["status"] == "failed"
+
+
+@pytest.mark.parametrize("include_late_results", [False, True])
+def test_cancelled_task_rejects_late_finish_without_changing_outputs(
+    tmp_path: Path, include_late_results: bool
+) -> None:
+    service = _service(tmp_path)
+    task, item_a, item_b = _task_with_two_items(service)
+    service.repository.finish_task(
+        task["id"],
+        [{"item_id": item_a["item_id"], "status": "completed", "result": {"marker": "kept"}}],
+        output_file="original.xlsx",
+        error_report_file="original.csv",
+        video_manifest_file="original.json",
+    )
+    service.repository.update_item_progress(task["id"], item_b["item_id"], status="running")
+    cancelled = service.repository.mark_task_cancelled(task["id"])
+    late_results = [
+        {
+            "item_id": item["item_id"],
+            "status": "completed",
+            "reason": "late completion",
+            "title": "late title",
+            "skc": "late skc",
+            "spu": "late spu",
+            "image_url": "https://example.test/late.jpg",
+            "result": {"optimized_title": "late result"},
+        }
+        for item in (item_a, item_b)
+    ] if include_late_results else []
+
+    finished = service.repository.finish_task(
+        task["id"],
+        late_results,
+        output_file="late.xlsx",
+        error_report_file="late.csv",
+        video_manifest_file="late.json",
+    )
+
+    assert finished == cancelled
+    assert service.repository.get_task(task["id"]) == cancelled
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["success_count"] == 1
+    assert cancelled["failed_count"] == 1
+
+
+def test_finish_waits_for_cancellation_transaction_before_reading_task(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    task, item_a, _item_b = _task_with_two_items(service)
+    database = service.repository.database
+    finish_write = Event()
+
+    def before_execute(_connection, _cursor, statement, _parameters, _context, _many) -> None:
+        if statement.lstrip().upper().startswith("UPDATE PRODUCT_PROCESSING_TASKS"):
+            finish_write.set()
+
+    def finish() -> dict[str, Any]:
+        return service.repository.finish_task(
+            task["id"],
+            [{"item_id": item_a["item_id"], "status": "completed", "result": {"late": True}}],
+            output_file="late.xlsx",
+            error_report_file="late.csv",
+            video_manifest_file="late.json",
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with database.sessions.begin() as session:
+                session.execute(
+                    update(ProcessingTaskRow)
+                    .where(ProcessingTaskRow.id == task["id"])
+                    .values(status="cancelled", updated_at="cancelled-at")
+                )
+                event.listen(database.engine, "before_cursor_execute", before_execute)
+                future = pool.submit(finish)
+                assert finish_write.wait(timeout=10)
+            finished = future.result(timeout=10)
+        finally:
+            event.remove(database.engine, "before_cursor_execute", before_execute)
+
+    assert finished == {**task, "status": "cancelled", "updated_at": "cancelled-at"}
+    assert service.repository.get_task(task["id"]) == finished
 
 
 def test_pause_does_not_mark_items_failed(tmp_path: Path) -> None:

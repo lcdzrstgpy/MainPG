@@ -97,7 +97,7 @@ def test_text_request_uses_direct_ark_and_contains_no_image(monkeypatch) -> None
     assert result.as_dict() == VALID_TEXT
     request = session.requests[0]
     assert request["url"] == doubao_ark.API_URL
-    assert request["json"]["model"] == doubao_ark.MODEL_ID
+    assert request["json"]["model"] == doubao_ark.TEXT_MODEL_ID
     assert "usage_id" not in request["json"]
     assert request["json"]["messages"] == [
         {"role": "user", "content": "STRICT LISTING PROMPT"}

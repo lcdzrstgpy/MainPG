@@ -1,4 +1,19 @@
-import type { PreviewImageAsset, PreviewImageManifest } from "../types/index.ts";
+import type { PreviewImageAsset, PreviewImageManifest, PreviewItem } from "../types/index.ts";
+
+export type PrecheckEditBaseline = {
+  basePreviewRevision?: PreviewItem["preview_revision"];
+  baseResultVersion?: PreviewItem["result_version"];
+};
+
+export function capturePrecheckEditBaseline(
+  item: Pick<PreviewItem, "preview_revision" | "result_version">,
+  edit: PrecheckEditBaseline | undefined,
+): Required<PrecheckEditBaseline> {
+  return {
+    basePreviewRevision: edit?.basePreviewRevision ?? item.preview_revision,
+    baseResultVersion: edit?.baseResultVersion ?? item.result_version,
+  };
+}
 
 /** 本机素材服务的内容地址；只有它能按 w 参数返回缩放后的缩略图。 */
 const MEDIA_CONTENT_PATH = "/api/product-processing/media-assets/";
@@ -15,6 +30,32 @@ export function assetThumbUrl(asset: PreviewImageAsset | undefined | null): stri
 export function assetFullUrl(asset: PreviewImageAsset | undefined | null): string {
   if (!asset) return "";
   return asset.preview_url || asset.public_url || "";
+}
+
+export function collectQcAcceptedAssetIds(
+  assets: PreviewImageAsset[],
+  manifest: PreviewImageManifest,
+  acceptedIds: string[] = assets.filter((asset) => asset.qc_user_accepted).map((asset) => asset.id),
+): string[] {
+  const selected = new Set([
+    manifest.main_asset_id,
+    ...manifest.carousel_asset_ids,
+    ...manifest.detail_asset_ids,
+  ]);
+  const qcFailed = new Set(assets.filter((asset) => asset.text_review_status === "qc_failed").map((asset) => asset.id));
+  return [...new Set(acceptedIds)].filter((id) => selected.has(id) && qcFailed.has(id)).sort();
+}
+
+export function toggleQcAcceptance(
+  assets: PreviewImageAsset[],
+  manifest: PreviewImageManifest,
+  acceptedIds: string[],
+  assetId: string,
+): string[] {
+  const next = new Set(acceptedIds);
+  if (next.has(assetId)) next.delete(assetId);
+  else next.add(assetId);
+  return collectQcAcceptedAssetIds(assets, manifest, [...next]);
 }
 
 export type PrecheckImageTarget = "main" | "carousel" | "detail";

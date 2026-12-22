@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from PIL import Image
+from openpyxl import load_workbook
 from sqlalchemy import inspect
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,15 +20,18 @@ from wh_local.modules.product_processing.domain.preview_images import (
     replace_carousel_slot,
 )
 from wh_local.data_collection.public_image_fetch import FetchedPublicImage
+from wh_local.modules.product_processing import preview_image_service as preview_module
 from wh_local.modules.product_processing.preview_image_service import (
     PreviewExportInvalid,
     PreviewImageService,
 )
+from wh_local.modules.product_processing.infrastructure.orm import ProductDraftRow
 from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
 from wh_local.modules.product_processing.infrastructure.database import create_database
 from wh_local.modules.product_processing.infrastructure.media import GeneratedMedia
 from wh_local.modules.product_processing.infrastructure.preview_image_orm import (
     PreviewFinalizeRunRow,
+    PreviewImageAssetRow,
     PreviewImagePublicationRow,
 )
 from wh_local.modules.product_processing.infrastructure.preview_image_repository import (
@@ -296,6 +304,185 @@ def test_finalize_snapshot_replay_tolerates_request_metadata_drift(tmp_path: Pat
     assert repeated["id"] == first["id"]
 
 
+def test_user_acceptance_persists_for_selected_qc_failed_library_asset(tmp_path: Path) -> None:
+    from wh_local.modules.product_processing.infrastructure.orm import ProductDraftRow
+
+    service, task, draft_id = _finished_service(tmp_path)
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft_id).media_contract_version = 2
+    rejected = service.preview_images.register_generated(
+        task_id=task["id"],
+        product_draft_id=draft_id,
+        workspace_id="workspace-a",
+        media=GeneratedMedia(
+            stage="marketing_rejected",
+            content=_jpeg("orange"),
+            content_type="image/jpeg",
+            suffix=".jpg",
+            provider="ai-photo",
+            model="studio-fusion",
+            reference_count=1,
+            review_status="qc_failed",
+            review_reason="product part mismatch",
+            library_only=True,
+        ),
+    )
+    item = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    rejected_asset = next(
+        asset for asset in item["assets"]
+        if asset["text_review_status"] == "qc_failed"
+    )
+    manifest = {
+        **item["image_manifest"],
+        "main_asset_id": rejected_asset["id"],
+        "carousel_asset_ids": [rejected_asset["id"]],
+        "semantic_asset_ids": {"carousel.hero": rejected_asset["id"]},
+    }
+    saved = service.save_task_preview(
+        task["id"],
+        [{
+            "product_draft_id": draft_id,
+            "expected_preview_revision": item["preview_revision"],
+            "expected_result_version": item["result_version"],
+            "overrides": {
+                "title": item["title"],
+                "description": item["description"],
+                "core_fields": item["core_fields"],
+                "image_manifest_v2": manifest,
+                "qc_user_accepted_asset_ids": [rejected_asset["id"]],
+            },
+        }],
+        workspace_id="workspace-a",
+    )
+
+    assert saved["saved_count"] == 1
+    refreshed = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    accepted = next(asset for asset in refreshed["assets"] if asset["id"] == rejected_asset["id"])
+    assert accepted["qc_user_accepted"] is True
+    assert accepted["qc_user_accepted_at"]
+    assert accepted["text_review_status"] == "qc_failed"
+    assert accepted["text_review_reason"] == "product part mismatch"
+
+
+@pytest.mark.parametrize("operation", ["save", "finalize"])
+@pytest.mark.parametrize(
+    ("acceptance_mode", "expected_media_ids"),
+    [
+        ("revoke", []),
+        ("subset", ["kept"]),
+        ("repeat", ["kept", "other"]),
+        ("omitted", ["kept", "other"]),
+        ("unselected", []),
+        ("omitted_after_qc_clear", ["kept"]),
+    ],
+)
+def test_qc_acceptance_desired_set_for_save_and_finalize(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    acceptance_mode: str,
+    expected_media_ids: list[str],
+) -> None:
+    service, task, draft_id = _finished_service(tmp_path)
+    item = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    repository = service.preview_images.repository
+    assets = repository.register_assets([
+        {
+            "workspace_id": "workspace-a",
+            "task_id": task["id"],
+            "product_draft_id": draft_id,
+            "origin": "generated",
+            "identity_hash": hashlib.sha256(name.encode()).hexdigest(),
+            "media_asset_id": media_id,
+        }
+        for name, media_id in [
+            ("original", "kept"),
+            ("proxy", "kept"),
+            ("other", "other"),
+            ("unselected", "unselected"),
+            ("clear", "clear"),
+        ]
+    ])
+    original, proxy, other, unselected, clear = assets
+    with service.repository.database.sessions.begin() as session:
+        for asset in (original, other, unselected):
+            session.get(PreviewImageAssetRow, asset["id"]).text_review_status = "qc_failed"
+
+    first_time = "2026-12-20T10:00:00+00:00"
+    monkeypatch.setattr(
+        "wh_local.modules.product_processing.infrastructure.preview_image_repository.utc_now",
+        lambda: first_time,
+    )
+    entry = {
+        "product_draft_id": draft_id,
+        "expected_preview_revision": item["preview_revision"],
+        "expected_result_version": item["result_version"],
+        "overrides": {
+            "image_manifest_v2": {
+                "carousel_asset_ids": [original["id"], other["id"], unselected["id"]],
+                "library_asset_ids": [asset["id"] for asset in assets],
+            },
+            "qc_user_accepted_asset_ids": [original["id"], other["id"], unselected["id"]],
+        },
+    }
+    initial = repository.save_preview_manifests(
+        task["id"], [entry], workspace_id="workspace-a"
+    )[0]
+    assert initial["overrides"]["qc_user_acceptances"] == [
+        {"media_asset_id": media_id, "confirmed_at": first_time}
+        for media_id in ("kept", "other", "unselected")
+    ]
+    entry["expected_preview_revision"] = initial["preview_revision"]
+    entry["overrides"]["image_manifest_v2"]["carousel_asset_ids"] = [
+        proxy["id"], other["id"], clear["id"]
+    ]
+    if acceptance_mode.startswith("omitted"):
+        entry["overrides"].pop("qc_user_accepted_asset_ids")
+    else:
+        entry["overrides"]["qc_user_accepted_asset_ids"] = {
+            "revoke": [],
+            "subset": [proxy["id"]],
+            "repeat": [proxy["id"], other["id"]],
+            "unselected": [unselected["id"], original["id"], clear["id"], "unknown"],
+        }[acceptance_mode]
+    if acceptance_mode == "omitted_after_qc_clear":
+        with service.repository.database.sessions.begin() as session:
+            session.get(PreviewImageAssetRow, other["id"]).text_review_status = "clear"
+    monkeypatch.setattr(
+        "wh_local.modules.product_processing.infrastructure.preview_image_repository.utc_now",
+        lambda: "2026-12-21T10:00:00+00:00",
+    )
+
+    if operation == "save":
+        saved = repository.save_preview_manifests(
+            task["id"], [entry], workspace_id="workspace-a"
+        )[0]
+    else:
+        run = service.preview_images.begin_finalize(
+            task["id"], [entry], workspace_id="workspace-a", launch=False
+        )
+        saved = run["saved_items"][0]
+        snapshot = repository.get_finalize_run(run["id"], "workspace-a")["snapshot"][0]
+        assert saved == {
+            key: snapshot[key]
+            for key in ("product_draft_id", "preview_revision", "result_version", "overrides", "manifest")
+        }
+        replayed = service.preview_images.begin_finalize(
+            task["id"], [entry], workspace_id="workspace-a", launch=False
+        )
+        assert replayed == run
+        assert service.preview_images.get_finalize(run["id"], workspace_id="workspace-a") == run
+    expected = [
+        {"media_asset_id": media_id, "confirmed_at": first_time}
+        for media_id in expected_media_ids
+    ]
+    assert saved["overrides"]["qc_user_acceptances"] == expected
+    assert "qc_user_accepted_asset_ids" not in saved["overrides"]
+    with service.repository.database.sessions() as session:
+        persisted = json.loads(session.get(ProductDraftRow, draft_id).preview_overrides_json)
+    assert persisted["qc_user_acceptances"] == expected
+
+
 def test_finalize_publishes_only_retained_assets_and_replays_idempotently(tmp_path: Path) -> None:
     service, task, draft_id = _finished_service(tmp_path)
     retained = service.register_preview_upload(
@@ -338,7 +525,20 @@ def test_finalize_publishes_only_retained_assets_and_replays_idempotently(tmp_pa
     repeated = service.preview_images.begin_finalize(
         task["id"], items, workspace_id="workspace-a", idempotency_key="finalize-1", launch=False
     )
-    assert repeated["id"] == started["id"]
+    assert repeated == started
+    saved = started["saved_items"][0]
+    snapshot = service.preview_images.repository.get_finalize_run(started["id"], "workspace-a")["snapshot"][0]
+    assert saved == {
+        key: snapshot[key]
+        for key in ("product_draft_id", "preview_revision", "result_version", "overrides", "manifest")
+    }
+    assert saved["product_draft_id"] == draft_id
+    assert saved["preview_revision"] == preview["preview_revision"] + 1
+    assert saved["result_version"] == preview["result_version"]
+    assert saved["overrides"]["image_manifest_v2"]["task_id"] == task["id"]
+    assert saved["manifest"] == PreviewImageManifest.from_value(items[0]["overrides"]["image_manifest_v2"]).as_dict()
+    assert "task_id" not in items[0]["overrides"]["image_manifest_v2"]
+    assert service.preview_images.get_finalize(started["id"], workspace_id="workspace-a") == started
     completed = service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")
     assert completed["status"] == "completed", completed["errors"]
     assert completed["workbook_ready"] is True
@@ -350,6 +550,21 @@ def test_finalize_publishes_only_retained_assets_and_replays_idempotently(tmp_pa
     )
     assert workbook.is_file()
     assert workbook.name != f"dxm_import_task_{task['id']}_final.xlsx"
+    assert completed["saved_items"] == started["saved_items"]
+    service.preview_images.save_preview(
+        task["id"], [{
+            "product_draft_id": draft_id,
+            "expected_preview_revision": saved["preview_revision"],
+            "overrides": {**saved["overrides"], "title": "Edited after finalization"},
+        }], workspace_id="workspace-a",
+    )
+    for _ in range(2):
+        assert service.preview_images.get_finalize(started["id"], workspace_id="workspace-a") == completed
+    replayed = service.preview_images.begin_finalize(
+        task["id"], items, workspace_id="workspace-a", idempotency_key="finalize-1", launch=False
+    )
+    assert replayed == completed
+    assert len(calls) == 1
 
 
 def test_finalize_uses_existing_static_image_host_when_cos_is_not_configured(
@@ -631,6 +846,36 @@ def test_startup_requeues_interrupted_finalize_and_releases_publication_lease(
     assert recovered_asset["availability"] == "local"
 
 
+@pytest.mark.parametrize("operation", ["save", "finalize"])
+@pytest.mark.parametrize("acceptances", [None, [], ["selected"]])
+def test_preview_api_preserves_omitted_and_explicit_qc_acceptances(tmp_path, monkeypatch, operation, acceptances):
+    service, task, draft_id = _finished_service(tmp_path)
+    captured = []
+
+    def capture(_task_id, items, **_kwargs):
+        captured.extend(items)
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "save_task_preview" if operation == "save" else "begin_preview_finalize", capture)
+    app = FastAPI()
+    app.include_router(create_product_processing_router(service))
+    client = TestClient(app)
+    overrides = {"title": "Product", "description": "Description", "image_manifest_v2": {}}
+    if acceptances is not None:
+        overrides["qc_user_accepted_asset_ids"] = acceptances
+    payload = {"items": [{"product_draft_id": draft_id, "expected_preview_revision": 0, "overrides": overrides}]}
+    path = f"/product-processing/tasks/{task['id']}/preview"
+    if operation == "finalize":
+        response = client.post(f"{path}/finalize", json=payload, headers={"X-Workspace-ID": "workspace-a"})
+    else:
+        response = client.patch(path, json=payload, headers={"X-Workspace-ID": "workspace-a"})
+    assert response.status_code == (202 if operation == "finalize" else 200), response.text
+    assert len(captured) == 1
+    assert ("qc_user_accepted_asset_ids" in captured[0]["overrides"]) == (acceptances is not None)
+    if acceptances is not None:
+        assert captured[0]["overrides"]["qc_user_accepted_asset_ids"] == acceptances
+
+
 def test_asset_and_finalize_api_are_workspace_scoped_and_never_use_old_upload_route(tmp_path: Path) -> None:
     service, task, draft_id = _finished_service(tmp_path)
     calls: list[str] = []
@@ -853,6 +1098,126 @@ def test_preview_exclude_removes_item_from_finalize_eligibility(tmp_path: Path) 
     restored = service.set_preview_item_excluded(task["id"], excluded, excluded=False, workspace_id="workspace-a")
     assert restored["excluded_draft_ids"] == []
     assert {int(item["product_draft_id"]) for item in restored["items"]} == set(draft_ids)
+
+
+@pytest.mark.parametrize("sku_override", [False, True])
+def test_finalize_shared_content_failure_reports_all_assets_and_retry_excludes_products(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sku_override: bool,
+) -> None:
+    service = ProductProcessingService(
+        ProductProcessingRepository(create_database("sqlite:///:memory:")),
+        ProductProcessingAssets(tmp_path / "assets"),
+    )
+    drafts = []
+    for index in range(3):
+        draft, _ = service.create_draft(
+            {"source_type": "manual", "title": f"Source {index}", "skc": f"SHARED-{index}"},
+            workspace_id="workspace-a",
+        )
+        drafts.append(draft)
+    task = service.repository.create_task(
+        title="shared content", preflight_only=False, settings={}, drafts=drafts,
+        idempotency_key=None, workspace_id="workspace-a",
+    )
+    service.repository.finish_task(
+        task["id"], [{
+            "item_id": item["id"], "status": "completed", "reason": "",
+            "result": {
+                "product_draft_id": item["product_draft_id"],
+                "optimized_title": f"Final {item['product_draft_id']}",
+                "description": "DURABLE - Product description.",
+                "skc": f"SHARED-{item['product_draft_id']}",
+                "sku": f"SKU-{item['product_draft_id']}",
+                "category_path": "Home", "source_image_urls": [],
+                "carousel_image_paths": [], "detail_image_paths": [], "stock": 1,
+                "product_dimensions": {"length_cm": 10, "width_cm": 8, "height_cm": 6, "weight_g": 100},
+            },
+        } for item in task["items"]],
+        output_file="", error_report_file="", video_manifest_file="", workspace_id="workspace-a",
+    )
+    first, second, kept = [int(draft["id"]) for draft in drafts]
+    failed_assets = [
+        service.register_preview_upload(
+            task["id"], draft_id, _jpeg("red"), "failed.jpg", "image/jpeg", workspace_id="workspace-a",
+        )
+        for draft_id in (first, second)
+    ]
+    retained = service.register_preview_upload(
+        task["id"], kept, _jpeg("green"), "kept.jpg", "image/jpeg", workspace_id="workspace-a",
+    )
+    failure_hash = service.preview_images.repository.get_asset(failed_assets[0]["id"], "workspace-a")["content_hash"]
+    retained_hash = service.preview_images.repository.get_asset(retained["id"], "workspace-a")["content_hash"]
+    calls = []
+
+    def publisher(content, _content_type, _suffix, digest, _workspace):
+        assert hashlib.sha256(content).hexdigest() == digest
+        calls.append(digest)
+        if digest == failure_hash:
+            raise ValueError("image publication rejected")
+        return f"https://bucket.cos.test/preview/{digest}.jpg"
+
+    monkeypatch.setattr(preview_module.time, "sleep", lambda _seconds: None)
+    service.preview_images.publisher = publisher
+    service.preview_images.max_publish_workers = 1
+    service.preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    preview = service.task_preview(task["id"], workspace_id="workspace-a")
+    asset_by_draft = {first: failed_assets[0], second: failed_assets[1], kept: retained}
+    items = []
+    for item in preview["items"]:
+        draft_id = int(item["product_draft_id"])
+        asset_id = asset_by_draft[draft_id]["id"]
+        overrides = {
+            "title": item["title"], "description": item["description"], "core_fields": item["core_fields"],
+            "image_manifest_v2": {"carousel_asset_ids": [asset_id]},
+        }
+        if sku_override and draft_id == second:
+            overrides["image_manifest_v2"] = {"carousel_asset_ids": []}
+            overrides["variant_image_overrides"] = {f"SKU-{second}": asset_id}
+        items.append({
+            "product_draft_id": draft_id, "expected_preview_revision": item["preview_revision"],
+            "expected_result_version": item["result_version"], "overrides": overrides,
+        })
+    started = service.preview_images.begin_finalize(
+        task["id"], items, workspace_id="workspace-a", launch=False,
+    )
+    if sku_override:
+        snapshot = service.preview_images.repository.get_finalize_run(started["id"], "workspace-a")["snapshot"]
+        assert failed_assets[1]["id"] not in next(
+            entry for entry in snapshot if entry["product_draft_id"] == second
+        )["live_asset_ids"]
+    failed = service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")
+    assert failed["status"] == "publish_failed"
+    assert failed["failed_count"] == 1
+    assert failed["published_count"] == 1
+    assert len(failed["errors"]) == 1
+    error = failed["errors"][0]
+    assert error["content_hash"] == failure_hash
+    assert error["code"] == "preview_publish_failed"
+    assert error["message"] == "image publication rejected"
+    expected_affected = {(asset["id"], draft_id) for asset, draft_id in zip(failed_assets, (first, second))}
+    assert len(error["affected_assets"]) == 2
+    assert {(asset["asset_id"], asset["product_draft_id"]) for asset in error["affected_assets"]} == expected_affected
+    assert (error["asset_id"], error["product_draft_id"]) in expected_affected
+    assert calls.count(failure_hash) == preview_module._PUBLISH_FAST_MAX_ATTEMPTS
+    assert calls.count(retained_hash) == 1
+    persisted = service.preview_images.repository.get_finalize_run(started["id"], "workspace-a")
+    assert persisted["errors"] == failed["errors"]
+    for _ in range(2):
+        assert service.preview_images.get_finalize(started["id"], workspace_id="workspace-a") == failed
+
+    for draft_id in (first, second):
+        service.set_preview_item_excluded(task["id"], draft_id, workspace_id="workspace-a")
+    retried = service.preview_images.retry_finalize(started["id"], workspace_id="workspace-a", launch=False)
+    assert retried["status"] == "queued"
+    assert [entry["product_draft_id"] for entry in retried["saved_items"]] == [kept]
+    calls_before_retry = list(calls)
+    completed = service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")
+    assert completed["status"] == "completed", completed["errors"]
+    assert completed["failed_count"] == 0
+    assert completed["product_count"] == 1
+    assert completed["errors"] == []
+    assert calls == calls_before_retry
+    assert [entry["product_draft_id"] for entry in completed["saved_items"]] == [kept]
 
 
 def _retry_service() -> PreviewImageService:
@@ -1216,3 +1581,360 @@ def test_infer_failed_draft_id_only_matches_snapshot(tmp_path: Path) -> None:
     assert service.preview_images._infer_failed_draft_id(RuntimeError("boom"), snapshot) is None
     assert service.preview_images._infer_failed_draft_id(KeyError("999999"), snapshot) is None
 
+
+def _pending_frozen_run(service, task, draft_id, export_format="dxm"):
+    asset = service.register_preview_upload(
+        task["id"], draft_id, _jpeg("purple"), "frozen.jpg", "image/jpeg", workspace_id="workspace-a"
+    )
+    service.preview_images.publisher = lambda _content, _kind, _suffix, digest, _ws: (
+        f"https://bucket.cos.test/{digest}.jpg"
+    )
+    service.preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    preview = service.task_preview(task["id"], workspace_id="workspace-a")["items"][0]
+    items = [{
+        "product_draft_id": draft_id,
+        "expected_preview_revision": preview["preview_revision"],
+        "expected_result_version": preview["result_version"],
+        "overrides": {
+            "title": preview["title"], "description": preview["description"],
+            "core_fields": preview["core_fields"],
+            "image_manifest_v2": {"main_asset_id": asset["id"], "carousel_asset_ids": [asset["id"]]},
+        },
+    }]
+    started = service.preview_images.begin_finalize(
+        task["id"], items, workspace_id="workspace-a", idempotency_key="frozen-run",
+        launch=False, export_format=export_format,
+    )
+    return started, items
+
+
+def _workbook_values(path):
+    workbook = load_workbook(path, read_only=True, data_only=False)
+    try:
+        return {sheet.title: list(sheet.values) for sheet in workbook.worksheets}
+    finally:
+        workbook.close()
+
+
+def _forbid_live_reads(monkeypatch, service):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("历史转换不得读取 live 商品、SKU 或图片，也不得发布")
+    for target, names in (
+        (service.repository, ("get_task", "get_draft", "get_drafts")),
+        (service.preview_images.repository, ("get_assets", "get_asset", "get_publication")),
+        (service.preview_images, ("_export_rows", "_row_sku_availability", "_source_main_fallback", "_materialize", "_publish_hash")),
+        (service.preview_images.media_assets, ("list_draft_media",)),
+    ):
+        if target is not None:
+            for name in names:
+                monkeypatch.setattr(target, name, forbidden)
+
+
+@pytest.mark.parametrize("export_format", ["dxm", "apparel", "general"])
+def test_finalize_freezes_business_rows_and_history_never_reads_live(
+    tmp_path, monkeypatch, export_format,
+):
+    service, task, draft_id = _finished_service(tmp_path)
+    variants = [
+        {"sku_id": "blue", "attributes": {"Color": "Blue"}, "image_url": "https://img.example.test/blue.jpg"},
+        {"sku_id": "red", "attributes": {"Color": "Red"}, "image_url": "https://img.example.test/red.jpg"},
+    ]
+    with service.repository.database.sessions.begin() as session:
+        draft = session.get(ProductDraftRow, draft_id)
+        draft.raw_payload_json = json.dumps({"source_variant_records": variants})
+    started, items = _pending_frozen_run(service, task, draft_id, export_format)
+    repository = service.preview_images.repository
+    before = repository.get_finalize_run(started["id"], "workspace-a")
+    written = []
+    name = "create_result_workbook" if export_format == "dxm" else "create_miaoshou_workbook"
+    original_writer = getattr(preview_module, name)
+    def capture(rows, *args, **kwargs):
+        written.extend(deepcopy(rows))
+        return original_writer(rows, *args, **kwargs)
+    monkeypatch.setattr(preview_module, name, capture)
+    completed = service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")
+    assert completed["status"] == "completed", completed["errors"]
+    stored = repository.get_finalize_run(started["id"], "workspace-a")
+    frozen = [entry["export_row"] for entry in stored["snapshot"]]
+    assert frozen == written
+    assert frozen[0]["source_variant_records"] == variants
+    assert stored["snapshot"][0]["_export_row_version"] == 1
+    assert stored["snapshot_hash"] == before["snapshot_hash"]
+    assert stored["request_hash"] == before["request_hash"]
+    assert service.preview_images.begin_finalize(
+        task["id"], items, workspace_id="workspace-a", idempotency_key="frozen-run",
+        launch=False, export_format=export_format,
+    )["id"] == started["id"]
+    assert service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")["status"] == "completed"
+    with service.repository.database.sessions.begin() as session:
+        draft = session.get(ProductDraftRow, draft_id)
+        draft.raw_payload_json = json.dumps({
+            "source_variant_records": [], "source_variant_records_all": variants,
+            "sku_name_deletes": ["Blue", "Red"], "source_image_urls": ["https://img.example.test/changed.jpg"],
+        })
+        draft.image_url = "https://img.example.test/new-main.jpg"
+        draft.sku_availability_json = json.dumps({"status": "unavailable", "chinese_variant_keys": ["Blue"]})
+        draft.preview_revision += 1
+    item = task["items"][0]
+    service.repository.update_item_progress(
+        task["id"], item["id"], status="completed", workspace_id="workspace-a",
+        result={**item["result"], "optimized_title": "Changed", "source_variant_records": []},
+    )
+    _forbid_live_reads(monkeypatch, service)
+    for kind in ("apparel", "general"):
+        expected = tmp_path / f"expected-{kind}.xlsx"
+        preview_module.create_miaoshou_workbook(deepcopy(frozen), kind, expected)
+        outcome = service.preview_images.export_miaoshou_workbook(
+            task["id"], started["id"], kind, workspace_id="workspace-a",
+        )
+        actual = service.preview_images.miaoshou_download_path(
+            task["id"], started["id"], kind, workspace_id="workspace-a",
+        )
+        assert outcome["product_count"] == 1
+        assert _workbook_values(actual) == _workbook_values(expected)
+    assert repository.get_finalize_run(started["id"], "workspace-a")["snapshot"] == stored["snapshot"]
+
+
+@pytest.mark.parametrize("damage", ["legacy", "missing_row", "empty_row", "missing_fields", "version", "wrong_identity", "missing_entry"])
+def test_history_rejects_incomplete_frozen_rows_without_live_fallback(tmp_path, monkeypatch, damage):
+    service, task, draft_id = _finished_service(tmp_path)
+    started, _ = _pending_frozen_run(service, task, draft_id)
+    assert service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")["status"] == "completed"
+    repository = service.preview_images.repository
+    stored = repository.get_finalize_run(started["id"], "workspace-a")
+    snapshot = deepcopy(stored["snapshot"])
+    if damage == "legacy":
+        snapshot[0].pop("_export_row_version")
+        snapshot[0].pop("export_row")
+    elif damage == "missing_row":
+        snapshot[0].pop("export_row")
+    elif damage == "empty_row":
+        snapshot[0]["export_row"] = {}
+    elif damage == "missing_fields":
+        snapshot[0]["export_row"].pop("sku_source_usable")
+    elif damage == "version":
+        snapshot[0]["_export_row_version"] = 2
+    elif damage == "wrong_identity":
+        snapshot[0]["export_row"]["product_draft_id"] = draft_id + 1
+    else:
+        snapshot = []
+    with repository.database.sessions.begin() as session:
+        session.get(PreviewFinalizeRunRow, started["id"]).snapshot_json = json.dumps(snapshot)
+    _forbid_live_reads(monkeypatch, service)
+    assert service.preview_images.finalize_download_path(
+        started["id"], task["id"], workspace_id="workspace-a",
+    ).is_file()
+    for kind in ("apparel", "general"):
+        with pytest.raises(ValueError, match="该历史未保存完整业务快照.*请重新预检创建新导出"):
+            service.preview_images.export_miaoshou_workbook(task["id"], started["id"], kind, workspace_id="workspace-a")
+    assert repository.get_finalize_run(started["id"], "workspace-a")["snapshot"] == snapshot
+
+
+@pytest.mark.parametrize("first_format", ["dxm", "apparel", "general"])
+def test_legacy_keeps_existing_original_and_miaoshou_files(tmp_path, monkeypatch, first_format):
+    service, task, draft_id = _finished_service(tmp_path)
+    started, _ = _pending_frozen_run(service, task, draft_id, first_format)
+    assert service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")["status"] == "completed"
+    repository = service.preview_images.repository
+    run = repository.get_finalize_run(started["id"], "workspace-a")
+    original = Path(run["workbook_path"])
+    existing = service.preview_images._miaoshou_destination(run, task["id"], "apparel")
+    preview_module.create_miaoshou_workbook([run["snapshot"][0]["export_row"]], "apparel", existing)
+    snapshot = [{key: value for key, value in entry.items() if key not in {"export_row", "_export_row_version"}}
+                for entry in run["snapshot"]]
+    with repository.database.sessions.begin() as session:
+        session.get(PreviewFinalizeRunRow, started["id"]).snapshot_json = json.dumps(snapshot)
+    expected_bytes = existing.read_bytes()
+    _forbid_live_reads(monkeypatch, service)
+    monkeypatch.setattr(preview_module, "create_miaoshou_workbook", lambda *_a, **_kw: pytest.fail("旧文件不应重建"))
+    assert service.preview_images.finalize_download_path(started["id"], task["id"], workspace_id="workspace-a") == original
+    service.preview_images.export_miaoshou_workbook(task["id"], started["id"], "apparel", workspace_id="workspace-a")
+    assert service.preview_images.miaoshou_download_path(task["id"], started["id"], "apparel", workspace_id="workspace-a").read_bytes() == expected_bytes
+    if first_format == "general":
+        outcome = service.preview_images.export_miaoshou_workbook(task["id"], started["id"], "general", workspace_id="workspace-a")
+        assert outcome["file"] == original.name
+        assert service.preview_images.miaoshou_download_path(task["id"], started["id"], "general", workspace_id="workspace-a") == original
+    else:
+        with pytest.raises(ValueError, match="该历史未保存完整业务快照"):
+            service.preview_images.export_miaoshou_workbook(task["id"], started["id"], "general", workspace_id="workspace-a")
+
+
+@pytest.mark.parametrize("failure", ["publish", "writer", "stale_result", "stale_revision"])
+def test_failed_or_stale_finalize_never_persists_frozen_rows(tmp_path, monkeypatch, failure):
+    service, task, draft_id = _finished_service(tmp_path)
+    started, _ = _pending_frozen_run(service, task, draft_id)
+    repository = service.preview_images.repository
+    before = repository.get_finalize_run(started["id"], "workspace-a")
+    writer = preview_module.create_result_workbook
+    if failure == "publish":
+        def failed_publish(*_args):
+            raise ValueError("test publication failure")
+        monkeypatch.setattr(service.preview_images, "_publish_hash", failed_publish)
+    def change_after_writing(rows, destination):
+        writer(rows, destination)
+        if failure == "writer":
+            raise ValueError("test workbook failure")
+        if failure == "stale_revision":
+            with repository.database.sessions.begin() as session:
+                session.get(ProductDraftRow, draft_id).preview_revision += 1
+        else:
+            item = task["items"][0]
+            service.repository.update_item_progress(
+                task["id"], item["id"], status="completed", workspace_id="workspace-a",
+                result={**item["result"], "optimized_title": "late edit"},
+            )
+    monkeypatch.setattr(preview_module, "create_result_workbook", change_after_writing)
+    # Force the final transactional checks to catch changes after staging.
+    monkeypatch.setattr(service.preview_images, "_snapshot_current", lambda *_a: True)
+    completed = service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")
+    assert completed["status"] == ("publish_failed" if failure in {"publish", "writer"} else "stale")
+    if failure == "writer":
+        assert completed["errors"] == [{
+            "content_hash": "",
+            "product_draft_id": None,
+            "code": "preview_finalize_failed",
+            "message": "test workbook failure",
+        }]
+    after = repository.get_finalize_run(started["id"], "workspace-a")
+    assert after["snapshot"] == before["snapshot"]
+    assert after["snapshot_hash"] == before["snapshot_hash"]
+    assert not after["workbook_path"]
+
+
+@pytest.mark.parametrize("mutation", ["identity", "empty", "reorder", "late_token", "workspace", "incomplete"])
+def test_completion_fences_identity_and_token_before_saving_rows(tmp_path, mutation):
+    service, task, draft_id = _finished_service(tmp_path)
+    started, _ = _pending_frozen_run(service, task, draft_id)
+    repository = service.preview_images.repository
+    claimed = repository.claim_finalize_run(started["id"], "workspace-a")
+    original = deepcopy(claimed["snapshot"])
+    if mutation == "reorder":
+        with repository.database.sessions.begin() as session:
+            row = session.get(PreviewFinalizeRunRow, started["id"])
+            second = {**original[0], "product_draft_id": draft_id + 1}
+            row.snapshot_json = json.dumps([*original, second])
+        original.append(second)
+    enhanced = [{**entry, "_export_row_version": 1, "export_row": {
+        "product_draft_id": entry["product_draft_id"], "sku_source_usable": False,
+        "preview_overrides": {"main_image": "https://img.example.test/main.jpg", "carousel_images": [], "detail_images": []},
+    }} for entry in original]
+    token = str(claimed["claim_token"])
+    workspace = "workspace-a"
+    expected = ValueError
+    if mutation == "identity":
+        enhanced[0]["overrides"] = {"title": "not the selected snapshot"}
+    elif mutation == "empty":
+        enhanced = []
+    elif mutation == "reorder":
+        enhanced.reverse()
+    elif mutation == "late_token":
+        with repository.database.sessions.begin() as session:
+            session.get(PreviewFinalizeRunRow, started["id"]).claimed_at = "2000-01-01T00:00:00+00:00"
+        repository.claim_finalize_run(started["id"], "workspace-a")
+        expected = PreviewPublicationConflict
+    elif mutation == "workspace":
+        workspace = "workspace-b"
+        expected = PreviewPublicationConflict
+    else:
+        enhanced[0]["export_row"].pop("sku_source_usable")
+    with pytest.raises(expected):
+        repository.mark_finalize_completed(
+            started["id"], workspace, token, workbook_path=str(tmp_path / "invalid.xlsx"),
+            row_count=1, product_count=len(enhanced), snapshot=enhanced,
+        )
+    after = repository.get_finalize_run(started["id"], "workspace-a")
+    assert after["snapshot"] == original
+    assert after["status"] == "publishing"
+
+
+@pytest.mark.parametrize("has_result_variants", [False, True])
+@pytest.mark.parametrize("deletion_evidence", ["source_variant_records_all", "sku_name_deletes"])
+def test_legacy_deleted_all_skus_blocks_only_missing_result_variants(
+    tmp_path, has_result_variants, deletion_evidence,
+):
+    service, task, draft_id = _finished_service(tmp_path)
+    variants = [{"sku_id": "kept-old", "attributes": {"Color": "Blue"}}]
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft_id).raw_payload_json = json.dumps({
+            "source_variant_records": [], deletion_evidence: variants,
+        })
+    if has_result_variants:
+        item = task["items"][0]
+        service.repository.update_item_progress(
+            task["id"], item["id"], status="completed", workspace_id="workspace-a",
+            result={**item["result"], "source_variant_records": variants},
+        )
+    entry = {"product_draft_id": draft_id, "manifest": {"main_asset_id": "a", "carousel_asset_ids": ["a"]}, "overrides": {}}
+    if has_result_variants:
+        rows = service.preview_images._export_rows(task["id"], [entry], {"a": "https://img.example.test/main.jpg"}, "workspace-a")
+        assert rows[0]["source_variant_records"] == variants
+    else:
+        with pytest.raises(ValueError, match="没有保留的 SKU，请先恢复规格或重新采集"):
+            service.preview_images._export_rows(task["id"], [entry], {"a": "https://img.example.test/main.jpg"}, "workspace-a")
+
+
+def test_explicit_empty_sku_result_does_not_backfill_new_draft_variants(tmp_path):
+    service, task, draft_id = _finished_service(tmp_path)
+    item = task["items"][0]
+    service.repository.update_item_progress(
+        task["id"], item["id"], status="completed", workspace_id="workspace-a",
+        result={**item["result"], "source_variant_records": []},
+    )
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft_id).raw_payload_json = json.dumps({
+            "source_variant_records": [{"sku_id": "new-sku", "attributes": {"Color": "Blue"}}],
+        })
+    rows = service.preview_images._export_rows(task["id"], [{"product_draft_id": draft_id,
+        "manifest": {"main_asset_id": "a", "carousel_asset_ids": ["a"]}, "overrides": {}}],
+        {"a": "https://img.example.test/main.jpg"}, "workspace-a")
+    assert rows[0]["source_variant_records"] == []
+    assert "new-sku" not in str(rows)
+    service.repository.database.dispose()
+
+
+def test_legacy_backfill_keeps_deleted_variant_records(tmp_path):
+    service, task, draft_id = _finished_service(tmp_path)
+    active = [{"sku_id": "blue", "attributes": {"Color": "Blue", "Size": "M"}}]
+    deleted = [{"sku_id": "red", "attributes": {"Color": "Red", "Size": "M"}}]
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft_id).raw_payload_json = json.dumps({
+            "source_variant_records": active, "source_variant_deleted_records": deleted,
+        })
+    rows = service.preview_images._export_rows(task["id"], [{"product_draft_id": draft_id,
+        "manifest": {"main_asset_id": "a", "carousel_asset_ids": ["a"]}, "overrides": {}}],
+        {"a": "https://img.example.test/main.jpg"}, "workspace-a")
+    assert rows[0]["source_variant_records"] == active
+    assert rows[0]["source_variant_deleted_records"] == deleted
+
+
+def test_history_concurrent_writers_use_distinct_atomic_staging_files(tmp_path, monkeypatch):
+    service, task, draft_id = _finished_service(tmp_path)
+    started, _ = _pending_frozen_run(service, task, draft_id)
+    assert service.preview_images.run_finalize(started["id"], workspace_id="workspace-a")["status"] == "completed"
+    run = service.preview_images.repository.get_finalize_run(started["id"], "workspace-a")
+    monkeypatch.setattr(service.preview_images.repository, "get_finalize_run", lambda *_a: deepcopy(run))
+    writer = preview_module.create_miaoshou_workbook
+    barrier = threading.Barrier(2)
+    staged = []
+    def concurrent_writer(rows, kind, destination):
+        staged.append(destination)
+        barrier.wait(timeout=10)
+        return writer(rows, kind, destination)
+    monkeypatch.setattr(preview_module, "create_miaoshou_workbook", concurrent_writer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(service.preview_images.export_miaoshou_workbook,
+            task["id"], started["id"], "general", workspace_id="workspace-a") for _ in range(2)]
+        assert all(future.result()["row_count"] > 0 for future in futures)
+    destination = service.preview_images._miaoshou_destination(run, task["id"], "general")
+    assert len(set(staged)) == 2
+    assert all(path.parent == destination.parent and path != destination and not path.exists() for path in staged)
+    assert _workbook_values(destination)
+    original = destination.read_bytes()
+    def failed_writer(_rows, _kind, temporary):
+        temporary.write_bytes(b"partial xlsx")
+        raise ValueError("test interrupted write")
+    monkeypatch.setattr(preview_module, "create_miaoshou_workbook", failed_writer)
+    with pytest.raises(ValueError, match="interrupted write"):
+        service.preview_images.export_miaoshou_workbook(task["id"], started["id"], "general", workspace_id="workspace-a")
+    assert destination.read_bytes() == original
+    assert not list(destination.parent.glob(".*.xlsx"))

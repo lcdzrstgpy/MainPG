@@ -1,15 +1,12 @@
-"""把 AI 出图里的商品合成到用户上传的背景底板上。
+"""把 AI 出图里的商品合成到用户上传或生成的背景底板上。
 
 为什么不直接把底图当参考图交给生图模型：模型看到「现成背景 + 商品」的参考组合时，
 会重绘商品（比例、材质、印花都会漂），Temu 白底/场景图要求商品与实物一致。
 所以这里走确定性像素路径：
 
 1. rembg 取出商品前景蒙版（复用 ``dimension_source_reuse._subject_mask``）；
-2. 底板按 1:1 铺满，商品等比缩放到画面 ~72% 高（给背景留出空间，比例才不像贴纸），
-   落在画面下沿的「台面」上；
-3. 加一层模糊椭圆接触阴影，避免商品像贴纸浮在背景上；
-4. 蒙版边缘羽化，并按底板整体亮度做轻微曝光匹配（只动 6% 以内，
-   不改色相、不改商品本身颜色，保证商品保真优先）。
+2. 依调用方式将背景裁切为方形并缩放，或保留商品原有位置；
+3. 缩放合成时添加接触阴影；仅旧的文件底板路径保留整体曝光匹配。
 
 失败（rembg 不可用、蒙版不可信、底板读不出来）一律返回 None，由调用方保留原图。
 """
@@ -17,9 +14,10 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from .dimension_source_reuse import _subject_mask
 
@@ -27,6 +25,7 @@ _SUBJECT_FILL_RATIO = 0.72
 _BASELINE_RATIO = 0.88
 _MIN_FOREGROUND_RATIO = 0.02
 _MAX_FOREGROUND_RATIO = 0.98
+_MAX_IMAGE_PIXELS = 40_000_000
 
 
 def compose_on_background(
@@ -41,6 +40,63 @@ def compose_on_background(
     这里跟着原图走，保证同一批轮播图的尺寸仍然一致（不额外放大或缩小成品）。
     """
 
+    return _compose_square(
+        product_bytes, lambda size: _load_background(background_path, size),
+        side=side, match_exposure=True,
+    )
+
+
+def compose_on_generated_background(
+    product_bytes: bytes,
+    background_bytes: bytes,
+    *,
+    side: int | None = None,
+) -> bytes | None:
+    """将生成底图居中裁成方形，合成带接触阴影的商品，不做曝光匹配。"""
+
+    background = _decode_rgb(background_bytes)
+    if background is None:
+        return None
+    return _compose_square(
+        product_bytes, lambda size: _center_square(background, size),
+        side=side, match_exposure=False,
+    )
+
+
+def overlay_subject_on_background(
+    product_bytes: bytes,
+    background_bytes: bytes,
+    side: int | None = None,
+) -> bytes | None:
+    """换背景但保留原画布尺寸和商品像素坐标，返回 JPEG 或 None。
+
+    ``side`` 如提供，仅用于校验原画布已经是该边长的正方形。
+    不裁切或缩放商品原图，以免已有的标注坐标失效。
+    """
+
+    product = _decode_rgb(product_bytes)
+    if product is None or (side is not None and product.size != (side, side)):
+        return None
+    background = _decode_rgb(background_bytes)
+    if background is None:
+        return None
+    cutout = _extract_subject(product)
+    if cutout is None:
+        return None
+
+    subject, position = cutout
+    canvas = ImageOps.fit(background, product.size, Image.Resampling.LANCZOS)
+    canvas.paste(subject, position, subject)
+    return _encode_jpeg(canvas)
+
+
+def _compose_square(
+    product_bytes: bytes,
+    load_background: Callable[[int], Image.Image | None],
+    *,
+    side: int | None,
+    match_exposure: bool,
+) -> bytes | None:
     product = _load_product(product_bytes)
     if product is None:
         return None
@@ -48,30 +104,35 @@ def compose_on_background(
         side = min(product.size)
     if side <= 0:
         return None
-    mask = _subject_mask(product)
-    if mask is None:
-        return None
-    mask = mask.convert("L")
-    foreground_ratio = sum(mask.histogram()[128:]) / max(1, product.size[0] * product.size[1])
-    if not (_MIN_FOREGROUND_RATIO <= foreground_ratio <= _MAX_FOREGROUND_RATIO):
-        return None
-
-    cutout = _cutout(product, mask)
+    cutout = _extract_subject(product)
     if cutout is None:
         return None
-
-    background = _load_background(background_path, side)
+    background = load_background(side)
     if background is None:
         return None
 
-    subject = _fit_subject(cutout, side)
+    subject = _fit_subject(cutout[0], side)
     canvas = background.convert("RGB")
     _paste_with_shadow(canvas, subject, side)
-    rgb = _match_exposure(canvas, product)
+    if match_exposure:
+        canvas = _match_exposure(canvas, product)
+    return _encode_jpeg(canvas)
 
+
+def _encode_jpeg(image: Image.Image) -> bytes:
     buffer = io.BytesIO()
-    rgb.save(buffer, format="JPEG", quality=92, subsampling=0)
+    image.save(buffer, format="JPEG", quality=92, subsampling=0)
     return buffer.getvalue()
+
+
+def _decode_rgb(content: bytes) -> Image.Image | None:
+    try:
+        with Image.open(io.BytesIO(content)) as opened:
+            if opened.width * opened.height > _MAX_IMAGE_PIXELS:
+                return None
+            return opened.convert("RGB")
+    except Exception:
+        return None
 
 
 def _load_product(content: bytes) -> Image.Image | None:
@@ -109,7 +170,18 @@ def _center_square(image: Image.Image, side: int) -> Image.Image:
     return cropped
 
 
-def _cutout(product: Image.Image, mask: Image.Image) -> Image.Image | None:
+def _extract_subject(product: Image.Image) -> tuple[Image.Image, tuple[int, int]] | None:
+    mask = _subject_mask(product)
+    if mask is None:
+        return None
+    mask = mask.convert("L")
+    foreground_ratio = sum(mask.histogram()[128:]) / max(1, product.size[0] * product.size[1])
+    if not (_MIN_FOREGROUND_RATIO <= foreground_ratio <= _MAX_FOREGROUND_RATIO):
+        return None
+    return _cutout(product, mask)
+
+
+def _cutout(product: Image.Image, mask: Image.Image) -> tuple[Image.Image, tuple[int, int]] | None:
     binary = mask.point(lambda value: 255 if value >= 128 else 0)
     bbox = binary.getbbox()
     if not bbox:
@@ -119,7 +191,7 @@ def _cutout(product: Image.Image, mask: Image.Image) -> Image.Image | None:
     alpha = mask.filter(ImageFilter.GaussianBlur(feather))
     rgba = product.convert("RGBA")
     rgba.putalpha(alpha)
-    return rgba.crop(bbox)
+    return rgba.crop(bbox), (bbox[0], bbox[1])
 
 
 def _fit_subject(cutout: Image.Image, side: int) -> Image.Image:

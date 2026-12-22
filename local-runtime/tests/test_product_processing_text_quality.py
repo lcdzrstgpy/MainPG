@@ -434,6 +434,49 @@ def test_persistent_vision_cache_uses_actual_image_content_and_workspace() -> No
     assert provider_calls == 3
 
 
+def test_recognize_doubao_subject_switches_model_only_for_marketing() -> None:
+    from wh_local.modules.product_processing.doubao_ark import (
+        MARKETING_VISION_MODEL_ID,
+    )
+
+    service = object.__new__(ProductProcessingService)
+    service.repository = _PersistentCacheRepository()
+    service._source_data_url_cache = {}
+    service._source_data_url_lock = threading.Lock()
+    service._doubao_subject_cache = {}
+    service._doubao_subject_cache_lock = threading.Lock()
+    service._image_to_data_url = lambda _url: "data:image/jpeg;base64,AA"
+    service._attempt_state().workspace_id = "local"
+    requested_models: list[str | None] = []
+
+    class _Client:
+        last_attempt_count = 0
+
+        def recognize_subject(self, _data_urls, _source_title):
+            self.last_attempt_count = 1
+            return SubjectAnalysis(
+                sellable_subject="travel mug",
+                subject_explanation="The mug is the complete foreground product.",
+                visible_attributes=(),
+                excluded_elements=(),
+                confidence="high",
+                uncertainty_reason="",
+            )
+
+    def factory(model_id=None):
+        requested_models.append(model_id)
+        return _Client()
+
+    service._doubao_vision_client = factory
+    service._recognize_doubao_subject("https://example.com/source.jpg", "普通模式")
+    service._recognize_doubao_subject(
+        "https://example.com/source.jpg", "精选模式",
+        vision_model_id=MARKETING_VISION_MODEL_ID,
+    )
+
+    assert requested_models == [None, MARKETING_VISION_MODEL_ID]
+
+
 def _raw() -> dict:
     return {
         "source_url": "https://example.com/product",
@@ -1263,6 +1306,72 @@ def test_doubao_identity_receipt_avoids_repeat_recognition_on_task_retry(monkeyp
     assert second["result"]["provider_status_classes"]["doubao_vision"] == "receipt_hit"
 
 
+@pytest.mark.parametrize("review_values", [[], ["  定制纹样  ", "", " "]])
+def test_text_receipt_retains_combined_metadata_and_review_on_reuse(monkeypatch, review_values) -> None:
+    service = _process_service(monkeypatch)
+    service.repository = _ReceiptRepository()
+    text_calls = 0
+    translations = {"蓝色": "Blue", "红色": "Red", "定制纹样": "定制纹样"}
+    generated = {
+        "title": "  Insulated Stainless Steel Travel Mug, 500 ml Portable Drink Cup  ",
+        "description": VALID_DESCRIPTION,
+        "variant_translations": translations,
+        "variant_translation_review_values": review_values,
+        "variant_translation_sources": {"ai": "1", "builtin": "1", "original": len(review_values) > 0, "other": 3},
+        "vision_subject": "wrong generated subject",
+        "vision_preliminary_title": "Travel Mug",
+        "product_dimensions": {},
+    }
+
+    def generate_text(*_args, **_kwargs):
+        nonlocal text_calls
+        text_calls += 1
+        service._attempt_state().doubao_text = 1
+        return generated
+
+    monkeypatch.setattr(service, "_generate_doubao_text", generate_text)
+    monkeypatch.setattr(service, "_generate_grid_images", lambda *_, **__: GridImageOutput(
+        carousel_urls=tuple(f"https://example.com/grid-{index}.jpg" for index in range(4)),
+        attempt_count=1, provider_status_class="success",
+    ))
+    draft = {**_draft(), "raw_payload": {
+        **_raw(), "source_variant_records": [
+            {"attributes": [{"name": "Color", "value": value}]}
+            for value in translations
+        ],
+    }}
+    item = {"id": 1, "item_id": 101}
+    first = service._process_one(item, draft, _settings(), False, task_id=12)
+    receipt = service.repository.receipts["doubao_text"]["output"]
+    second = service._process_one(item, draft, _settings(), False, task_id=12)
+
+    assert first["status"] == second["status"] == "completed"
+    assert text_calls == 1
+    expected_review = ["定制纹样"] if review_values else []
+    expected_sources = {"ai": 1, "builtin": 1, "original": int(bool(review_values))}
+    for result in (first["result"], second["result"]):
+        assert result["variant_value_translations"] == translations
+        assert result["variant_translation_review_values"] == expected_review
+        assert result["variant_translation_sources"] == expected_sources
+        assert ("variant_values:review-required:1" in result["ai_notes"]) == bool(review_values)
+        assert "variant_values:managed-service" in result["ai_notes"]
+        assert "variant_values:builtin:1" in result["ai_notes"]
+    assert receipt["variant_translation_review_values"] == expected_review
+    assert receipt["variant_translation_sources"] == expected_sources
+    assert receipt["vision_preliminary_title"] == generated["vision_preliminary_title"]
+    assert receipt["title"] == first["result"]["optimized_title"] == generated["title"].strip()
+    assert receipt["vision_subject"] == "travel mug"
+    assert service.repository.receipts["doubao_text"]["output"] == receipt
+    assert first["result"]["provider_attempts"]["doubao_text"] == 1
+    assert first["result"]["provider_status_classes"]["doubao_text"] == "success"
+    assert "text" not in first["result"]["billing_skipped_kinds"]
+    assert second["result"]["provider_attempts"]["doubao_text"] == 0
+    assert second["result"]["provider_status_classes"]["doubao_text"] == "receipt_hit"
+    assert second["result"]["text_generation"]["status"] == "receipt_hit"
+    assert "structured_text:receipt-hit" in second["result"]["ai_notes"]
+    assert second["result"]["billing_skipped_kinds"] == ["text", "vision"]
+
+
 def test_new_task_reuses_exact_vision_and_text_without_billing_text_again(
     monkeypatch,
 ) -> None:
@@ -1553,8 +1662,21 @@ def _settings() -> dict:
 
 @pytest.fixture
 def _marketing_process(monkeypatch):
+    from wh_local.modules.product_processing.domain.image_budget import ImageBudget
+
     service = _process_service(monkeypatch)
     monkeypatch.setattr(service_module, "_ai_enabled", lambda: True)
+
+    class PreviewImages:
+        @staticmethod
+        def review_status_for_preview_url(value, _workspace_id):
+            return "qc_failed" if "rejected" in value else "approved"
+
+        @staticmethod
+        def media_asset_id_for_preview_url(_value, _workspace_id):
+            return ""
+
+    service.preview_images = PreviewImages()
 
     def reject_network(*_args, **_kwargs):
         pytest.fail("营销降级测试不得访问网络或真实模型")
@@ -1568,12 +1690,20 @@ def _marketing_process(monkeypatch):
         "material": {"status": "skipped", "reason": "resolution-insufficient"},
         "warnings": ["材质素材不足，已跳过材质版式，其余图片正常保留"],
     }
-    marketing_paths = ["/tmp/marketing-feature.jpg"]
+    marketing_paths = ["/tmp/marketing-feature.jpg", "/tmp/marketing-white.jpg"]
 
     def marketing(*_args, **kwargs):
         kwargs["completion_out"].update(completion)
         kwargs["locked_reference_out"].append("/tmp/marketing-reference.jpg")
-        return list(marketing_paths), ""
+        budget = ImageBudget()
+        budget.protect("auto-detail", 2)
+        budget.protect("auto-person", 2)
+        kwargs["candidate_context_out"].update(
+            enabled=bool(marketing_paths) and kwargs["mode"] != "set",
+            image_budget=budget, ai_notes=kwargs["ai_notes"], task_id=_args[0],
+            workspace_id=kwargs["workspace_id"], selected=[], candidates={}, winners={},
+        )
+        return list(marketing_paths), marketing_paths[-1] if marketing_paths else ""
 
     monkeypatch.setattr(service, "_generate_marketing_images", marketing)
     monkeypatch.setattr(
@@ -1588,6 +1718,58 @@ def _marketing_process(monkeypatch):
     )
     monkeypatch.setattr(service, "_generate_grid_images", reject_network)
     return service, completion, marketing_paths
+
+
+def test_process_marketing_subject_recognition_uses_marketing_vision_model(
+    monkeypatch, _marketing_process,
+) -> None:
+    from wh_local.modules.product_processing.doubao_ark import (
+        MARKETING_VISION_MODEL_ID,
+    )
+
+    service, completion, _paths = _marketing_process
+    captured: dict[str, object] = {}
+
+    def recognize(_urls, _title, **kwargs):
+        captured.update(kwargs)
+        return SubjectAnalysis(
+            sellable_subject="travel mug",
+            subject_explanation="The travel mug is the complete foreground sellable product.",
+            visible_attributes=("cylindrical body",),
+            excluded_elements=("background",),
+            confidence="high",
+            uncertainty_reason="",
+        )
+
+    monkeypatch.setattr(service, "_recognize_doubao_subject", recognize)
+    settings = {
+        **_settings(),
+        "marketing_images": True,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    assert captured == {"vision_model_id": MARKETING_VISION_MODEL_ID}
+    assert result["result"]["vision_identity"]["model"] == MARKETING_VISION_MODEL_ID
+
+
+@pytest.mark.parametrize("reason", ["用户已暂停任务", "用户已取消任务"])
+def test_process_marketing_propagates_task_control(monkeypatch, _marketing_process, reason) -> None:
+    service, completion, _paths = _marketing_process
+    stopped = service_module._TaskControlStopped(reason)
+
+    def stop_generation(*_args, **_kwargs):
+        raise stopped
+
+    monkeypatch.setattr(service, "_generate_marketing_images", stop_generation)
+    with pytest.raises(service_module._TaskControlStopped) as caught:
+        service._process_one(
+            {"id": 1}, _draft(),
+            {**_settings(), "marketing_images": True, "marketing_templates": completion["requested"]},
+            False, task_id=12,
+        )
+    assert caught.value is stopped
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
@@ -1610,10 +1792,14 @@ def test_process_marketing_material_skip_completes_with_other_images(
     integrity = payload["media_integrity"]
     assert integrity["ok"] is True
     assert integrity["blockers"] == []
-    assert integrity["marketing"] == {**completion, "auto_detail": True, "auto_person": True}
-    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
+    assert integrity["marketing"]["auto_detail"] is True
+    assert integrity["marketing"]["auto_detail_approved_count"] == 1
+    assert integrity["marketing"]["auto_person"] is True
+    assert payload["carousel_image_paths"] == [
+        marketing_paths[0], "/tmp/marketing-detail.jpg", marketing_paths[1],
+    ]
     assert payload["detail_image_paths"] == [
-        "/tmp/marketing-detail.jpg", "/tmp/marketing-person.jpg",
+        "/tmp/marketing-person.jpg", "/tmp/marketing-detail.jpg",
     ]
     assert "marketing:result:1/1" in payload["ai_notes"]
     assert not any(note.startswith("marketing:incomplete:") for note in payload["ai_notes"])
@@ -1639,22 +1825,19 @@ def test_process_marketing_material_skip_keeps_other_template_failure_retryable(
     draft["raw_payload"]["source_url"] = "https://example.com/original-product"
     result = service._process_one({"id": 1}, draft, settings, False, task_id=12)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "attention_required"
     payload = result["result"]
     assert payload["source_url"] == "https://example.com/original-product"
-    assert payload["carousel_image_paths"] == [*marketing_paths, "/tmp/marketing-detail.jpg"]
-    assert payload["provider_status_classes"]["marketing_images"] == "partial"
-    assert payload["media_integrity"]["blockers"] == []
+    assert payload["carousel_image_paths"] == [
+        marketing_paths[0], "/tmp/marketing-detail.jpg", marketing_paths[1],
+    ]
+    assert payload["media_integrity"]["blockers"] == ["精选版式未齐：scene_hero"]
     marketing = payload["media_integrity"]["marketing"]
-    assert marketing["partial"] is True
-    assert marketing["missing_templates"] == ["scene_hero"]
-    assert "精选版式未齐：scene_hero" in marketing["warnings"]
-    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is True
-    assert payload["media_integrity"]["marketing"]["auto_detail"] is True
-    assert payload["media_integrity"]["marketing"]["auto_person"] is True
-    assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert "marketing:result:1/2" in payload["ai_notes"]
-    assert "marketing:incomplete:scene_hero" in payload["ai_notes"]
+    assert marketing["auto_detail"] is True
+    assert marketing["auto_person"] is True
+    assert payload["failure_class"] == "technical_retryable"
+    assert payload["retryable"] is True
+    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is False
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
@@ -1679,7 +1862,7 @@ def test_process_marketing_all_templates_skipped_without_output_blocks_completio
     payload = result["result"]
     assert payload["media_integrity"]["ok"] is False
     assert payload["media_integrity"]["blockers"] == [
-        "精选营销图未生成（无合格成图，本次不扣积分）",
+        "精选营销图未生成；费用请以本轮处理模式与账户结算记录为准",
     ]
     assert payload["carousel_image_paths"] == []
     assert payload["detail_image_paths"] == []
@@ -1704,14 +1887,12 @@ def test_process_marketing_material_qc_failure_is_not_exempted(
 
     result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "attention_required"
     payload = result["result"]
-    assert payload["media_integrity"]["blockers"] == []
-    assert payload["media_integrity"]["marketing"]["missing_templates"] == ["material_macro"]
-    assert "精选版式未齐：material_macro" in payload["media_integrity"]["marketing"]["warnings"]
+    assert payload["media_integrity"]["blockers"] == ["精选版式未齐：material_macro"]
     assert marketing_paths[0] in payload["carousel_image_paths"]
-    assert "marketing:result:1/2" in payload["ai_notes"]
-    assert "marketing:incomplete:material_macro" in payload["ai_notes"]
+    assert payload["media_integrity"]["marketing"]["auto_detail"] is True
+    assert payload["media_integrity"]["marketing"]["auto_person"] is True
 
 
 @pytest.mark.parametrize(
@@ -1721,11 +1902,18 @@ def test_process_marketing_material_qc_failure_is_not_exempted(
         ("_generate_person_usage_photo", "auto_person", "精选人物使用图未生成"),
     ],
 )
+@pytest.mark.parametrize("failure", ["empty", "qc_failed", "not_ai"])
 def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
-    monkeypatch, _marketing_process, method, field, blocker,
+    monkeypatch, _marketing_process, method, field, blocker, failure,
 ) -> None:
     service, completion, marketing_paths = _marketing_process
-    monkeypatch.setattr(service, method, lambda *_args, **_kwargs: ([], False))
+    candidate = "/tmp/marketing-rejected.jpg"
+    output = {
+        "empty": ([], False),
+        "qc_failed": ([candidate], True),
+        "not_ai": (["/tmp/marketing-fallback.jpg"], False),
+    }[failure]
+    monkeypatch.setattr(service, method, lambda *_args, **_kwargs: output)
     settings = {
         **_settings(),
         "marketing_images": True,
@@ -1739,10 +1927,67 @@ def test_process_marketing_material_skip_does_not_exempt_auto_image_failure(
     assert payload["failure_class"] == "technical_retryable"
     assert payload["error_type"] == "marketing_images_incomplete"
     assert payload["retryable"] is True
-    assert payload["media_integrity"]["blockers"] == [blocker]
+    assert blocker in payload["media_integrity"]["blockers"]
     assert payload["media_integrity"]["marketing"][field] is False
     assert marketing_paths[0] in payload["carousel_image_paths"]
     assert "marketing:result:1/1" in payload["ai_notes"]
+    assert payload["media_integrity"]["marketing"][
+        "auto_person" if field == "auto_detail" else "auto_detail"
+    ] is True
+    assert all(value not in payload["carousel_image_paths"] for value in output[0])
+    assert set(output[0]) <= set(payload["detail_image_paths"])
+    if field == "auto_detail":
+        assert payload["media_integrity"]["marketing"]["auto_detail_approved_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "context_state"),
+    [("single", "missing"), ("single", "disabled"), ("single", "failed"),
+     ("set", "missing"), ("set", "disabled")],
+)
+def test_process_marketing_missing_repair_context_keeps_single_image_gate(
+    monkeypatch, _marketing_process, mode, context_state,
+) -> None:
+    service, completion, marketing_paths = _marketing_process
+    generate = service._generate_marketing_images
+
+    def marketing(*args, **kwargs):
+        output = generate(*args, **kwargs)
+        kwargs["candidate_context_out"].clear()
+        if context_state == "disabled":
+            kwargs["candidate_context_out"]["enabled"] = False
+        if context_state == "failed":
+            raise RuntimeError("营销版式已保存，候选修复上下文创建失败")
+        return output
+
+    def unexpected_generation(*_args, **_kwargs):
+        pytest.fail("缺少候选上下文时不能直接发起额外生图")
+
+    monkeypatch.setattr(service, "_generate_marketing_images", marketing)
+    monkeypatch.setattr(service, "_generate_detail_photo", unexpected_generation)
+    monkeypatch.setattr(service, "_generate_person_usage_photo", unexpected_generation)
+    settings = {
+        **_settings(), "marketing_images": True, "marketing_mode": mode,
+        "marketing_templates": completion["requested"],
+    }
+
+    result = service._process_one({"id": 1}, _draft(), settings, False, task_id=12)
+
+    payload = result["result"]
+    integrity = payload["media_integrity"]
+    assert payload["carousel_image_paths"] == ([] if context_state == "failed" else marketing_paths)
+    assert payload["detail_image_paths"] == []
+    if mode == "single":
+        assert result["status"] == "attention_required"
+        assert integrity["blockers"] == ["精选普通详情图未生成", "精选人物使用图未生成"]
+        assert integrity["marketing"]["auto_detail"] is False
+        assert integrity["marketing"]["auto_person"] is False
+        assert payload["error_type"] == "marketing_images_incomplete"
+    else:
+        assert result["status"] == "completed"
+        assert integrity["blockers"] == []
+        assert "auto_detail" not in integrity["marketing"]
+        assert "auto_person" not in integrity["marketing"]
 
 
 def test_explicit_image_weight_reaches_final_dimensions_and_beats_ai_estimate(

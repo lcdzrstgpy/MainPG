@@ -21,6 +21,7 @@ import base64
 import html as html_module
 import os
 import queue
+import re
 import threading
 from typing import Any, Iterable, Sequence
 
@@ -61,6 +62,68 @@ _CATEGORY_FONT_PAIR: dict[str, str] = {
 
 def font_pair(category_id: str) -> tuple[str, str]:
     return FONT_PAIRS[_CATEGORY_FONT_PAIR.get(str(category_id or "").strip(), "friendly")]
+
+
+def _visual_design_values(
+    visual_design: dict[str, Any] | None,
+    *,
+    palette_defaults: dict[str, str],
+    fonts: tuple[str, str],
+) -> tuple[dict[str, str], tuple[str, str], str, str]:
+    design = visual_design if isinstance(visual_design, dict) else {}
+    supplied_palette = design.get("palette")
+    if not isinstance(supplied_palette, dict):
+        supplied_palette = {}
+    palette = dict(palette_defaults)
+    for key, value in supplied_palette.items():
+        if key not in palette and key != "accent_light":
+            continue
+        if not isinstance(value, str) or len(value) > 96:
+            continue
+        if re.fullmatch(r"[#A-Za-z0-9(),.%\s-]+", value):
+            palette[key] = value
+            if key == "page" and "page_background" in palette and "page_background" not in supplied_palette:
+                palette["page_background"] = value
+            if key == "accent_light" and "light" in palette:
+                palette["light"] = value
+            elif key == "light" and "accent_light" in palette:
+                palette["accent_light"] = value
+    if "accent" in supplied_palette:
+        if "dark" not in supplied_palette and "dark" in palette:
+            palette["dark"] = _mix_hex(palette["accent"], (0, 0, 0), 0.42)
+        if "light" not in supplied_palette and "accent_light" not in supplied_palette and "light" in palette:
+            palette["light"] = _mix_hex(palette["accent"], (255, 255, 255), 0.38)
+            if "accent_light" in palette:
+                palette["accent_light"] = palette["light"]
+        for key, alpha in (("soft", 0.22), ("border", 0.92), ("tint", 0.18), ("glow", 0.16)):
+            if key not in supplied_palette and key in palette:
+                palette[key] = _rgba(palette["accent"], alpha)
+    supplied_fonts = design.get("font_pair")
+    if (
+        isinstance(supplied_fonts, (list, tuple))
+        and len(supplied_fonts) == 2
+        and all(
+            isinstance(value, str)
+            and len(value) <= 160
+            and re.fullmatch(r"[A-Za-z0-9 ,'\"_-]+", value)
+            for value in supplied_fonts
+        )
+    ):
+        fonts = (supplied_fonts[0], supplied_fonts[1])
+    icon_style = str(design.get("icon_style") or "line").strip().lower()
+    icon_style = {
+        "outline": "line", "minimal": "line", "rounded": "filled",
+        "soft": "filled", "fill": "filled", "geometric": "solid",
+    }.get(icon_style, icon_style)
+    if icon_style not in {"line", "solid", "filled"}:
+        icon_style = "line"
+    frame_style = str(design.get("frame_style") or "minimal").strip().lower()
+    if frame_style not in {"minimal", "soft", "geometric", "editorial"}:
+        frame_style = "minimal"
+    if isinstance(visual_design, dict) and "accent" in supplied_palette and "dark" not in supplied_palette:
+        palette["dark"] = palette["accent"]
+    return palette, fonts, icon_style, frame_style
+
 
 _ENABLED = os.environ.get("WH_MARKETING_HTML_LAYOUT", "1").strip().lower() not in {
     "0", "false", "off", "no",
@@ -321,31 +384,51 @@ _FEATURE_TEMPLATE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
-  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:#f2eeea; }
-  .stage { position:relative; width:100%; height:100%; color:#1c1e22;
+  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:@@PAGE_BACKGROUND@@; }
+  .stage { position:relative; width:100%; height:100%; color:@@TEXT@@;
            font-family:@@BODY_FONT@@; --caption:@@CAPTION@@px; --accent:@@ACCENT@@;
-           --accent-dark:@@ACCENT_DARK@@;
-           background:radial-gradient(ellipse at 86% 74%,@@ACCENT_SOFT@@,transparent 65%),
-                      linear-gradient(144deg,#faf6ef 20%,#eee7dc); }
+           --accent-dark:@@ACCENT_DARK@@; --mark-text:@@MARK_TEXT@@; --line:@@LINE@@;
+           --card-fill:@@CARD_FILL@@; --card-border:@@CARD_BORDER@@;
+           background:linear-gradient(145deg,@@PAGE@@,@@PAGE_TONE@@); }
+  .background-photo { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:0; }
+  .background-wash { position:absolute; inset:0; z-index:1; pointer-events:none;
+                     background:@@PAGE@@;opacity:.24; }
   .top { position:absolute; display:flex; flex-direction:column; justify-content:center; overflow:hidden; }
+  .stage.has-background .top { z-index:2; }
   h1 { flex:none; font:italic 800 4.7vw/1 @@HEAD_FONT@@; text-transform:uppercase; overflow-wrap:anywhere; }
   h1 span { color:var(--accent-dark); }
   .kicker, .sub { flex:none; font-size:1.65vw; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .sub { color:#4d4542; }
+  .sub { color:@@MUTED@@; }
   .kicker { color:var(--accent-dark); font-weight:700; text-transform:uppercase; }
-  .hero, .detail-card { position:absolute; overflow:hidden; border-radius:1.35vw;
-                        box-shadow:0 .7vw 2.2vw #37272225; }
+  .hero, .detail-card { position:absolute; overflow:hidden; border-radius:.45vw;
+                        box-shadow:0 .35vw 1vw #20292d0d; outline:1px solid #20292d16; }
+  .stage.has-background .hero, .stage.has-background .detail-card { z-index:2; }
+  .stage.has-background > svg { z-index:3; }
+  .stage.has-visual-design .detail-card { outline:1px solid var(--card-border); }
+  .stage.frame-minimal .detail-card { border-radius:.3vw;box-shadow:none; }
+  .stage.frame-soft .detail-card { border:1px solid var(--card-border);border-radius:.9vw;outline:none;
+                                  box-shadow:0 .5vw 1.4vw rgba(32,41,45,.12); }
+  .stage.frame-geometric .detail-card { border:2px solid var(--card-border);border-radius:.12vw;
+                                        outline:none;box-shadow:none;clip-path:polygon(0 0,100% 0,100% calc(100% - .7vw),calc(100% - .7vw) 100%,0 100%); }
+  .stage.frame-editorial .detail-card { border:1px solid var(--card-border);border-radius:.2vw;
+                                        outline:none;box-shadow:inset 0 0 0 .15vw var(--card-fill),0 .4vw 1vw rgba(32,41,45,.12); }
   .hero img { position:absolute; image-orientation:none; }
   .thumb { display:block; width:100%; height:calc(100% - var(--caption)); object-fit:cover; }
-  .single-detail.side-rail .thumb { object-fit:contain; background:#e8ded3; }
-  .card-copy { display:grid; height:var(--caption); place-items:center; background:#f7f6f4; }
+  .single-detail.side-rail .thumb { object-fit:contain; background:#eeefec; }
+  .card-copy { display:grid; height:var(--caption); place-items:center;
+               color:@@TEXT@@; background:var(--card-fill); border-top:1px solid var(--card-border); }
   .card-copy h3 { max-width:90%; font-size:2.3vw; text-transform:uppercase;
                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .card-num { position:absolute; left:.9vw; top:.9vw; width:3.4vw; height:3.4vw;
-              display:grid; place-items:center; border:.3vw solid #fff; border-radius:50%;
-              background:var(--accent); color:#fff; font-size:2.1vw; font-weight:800; }
+              display:grid; place-items:center; border:.3vw solid var(--line); border-radius:50%;
+              background:var(--accent); color:var(--mark-text); font-size:2.1vw; font-weight:800;
+              box-shadow:0 .15vw .4vw #20292d20; }
+  .stage.icon-solid .card-num { border-radius:.6vw; }
+  .stage.icon-filled .card-num { border-radius:.25vw; }
 </style></head>
-<body><div class="stage @@MODE@@@@DETAIL_COUNT_CLASS@@">
+<body><div class="stage @@MODE@@@@ICON_CLASS@@@@FRAME_CLASS@@@@DETAIL_COUNT_CLASS@@@@HAS_BACKGROUND@@">
+  @@BACKGROUND@@
+  @@BACKGROUND_WASH@@
   <div class="top" style="@@HEADER_BOX@@">
     @@KICKER@@
     <h1 data-max-height="@@TITLE_HEIGHT@@" data-min-height="@@TITLE_MIN@@">@@HEADLINE@@</h1>
@@ -360,15 +443,28 @@ def _feature_box_css(box: tuple[float, float, float, float]) -> str:
     return ";".join(f"{prop}:{value:g}px" for prop, value in zip(("left", "top", "width", "height"), box, strict=True))
 
 
-def _feature_callout_svg(markers: Sequence[tuple[int, float, float]], size: int) -> str:
+def _feature_callout_svg(
+    markers: Sequence[tuple[int, float, float]],
+    size: int,
+    *,
+    mark_text: str = "#fff",
+    line: str = "#fff",
+    icon_style: str = "line",
+) -> str:
     radius = max(3, round(size * .017))
     stroke = max(1, round(size * .003))
     marks = "".join(
-        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" '
-        f'fill="var(--accent)" stroke="#fff" stroke-width="{stroke}"/>'
-        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" '
+        (
+            f'<rect x="{x - radius:.1f}" y="{y - radius:.1f}" width="{radius * 2}" '
+            f'height="{radius * 2}" rx="{max(2, radius // 3)}" fill="var(--accent)" '
+            f'stroke="{line}" stroke-width="{stroke}"/>'
+            if icon_style == "solid"
+            else f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="var(--accent)" '
+            f'stroke="{line if icon_style == "line" else "none"}" stroke-width="{stroke}"/>'
+        )
+        + f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" '
         f'dominant-baseline="central" font-size="{size * .021:.1f}" font-weight="800" '
-        f'fill="#fff">{number}</text>'
+        f'fill="{mark_text}">{number}</text>'
         for number, x, y in markers
     )
     return (
@@ -387,6 +483,8 @@ def build_feature_cards_html(
     kicker: str = "",
     size: int = DEFAULT_SIZE,
     category_id: str = "",
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> str:
     """使用与 PIL 一致的主图、特写和编号位置。"""
     import re
@@ -415,12 +513,35 @@ def build_feature_cards_html(
         for index, ((content, label, _), box) in enumerate(zip(items, layout.tiles, strict=True), 1)
     )
     head_font, body_font = font_pair(category_id)
-    palette = _promo_palette(category_id, hero)
+    promo = _promo_palette(category_id, hero)
+    defaults = {
+        **promo,
+        "accent_light": promo["light"],
+        "page": "#fcfcfa", "page_tone": "#efefeb", "page_background": "#f5f5f2",
+        "text": "#1c1e22", "muted": "#4d4542", "card_fill": "#fcfcfa",
+        "card_border": "#20292d16", "line": "#fff", "mark_text": "#fff",
+    }
+    palette, (head_font, body_font), icon_style, frame_style = _visual_design_values(
+        visual_design, palette_defaults=defaults, fonts=(head_font, body_font)
+    )
     title_height = layout.header[3] - size * .023 * (bool(kicker) + bool(subline))
     fields = {
         "SIZE": size, "MODE": layout.mode, "CAPTION": layout.caption_height, "ACCENT": palette["accent"],
         "ACCENT_DARK": palette["dark"], "ACCENT_SOFT": palette["soft"],
+        "PAGE": palette["page"], "PAGE_TONE": palette["page_tone"],
+        "PAGE_BACKGROUND": palette["page_background"], "TEXT": palette["text"],
+        "MUTED": palette["muted"], "CARD_FILL": palette["card_fill"],
+        "CARD_BORDER": palette["card_border"],
+        "ICON_CLASS": f" icon-{icon_style}" if icon_style != "line" else "",
+        "FRAME_CLASS": f" has-visual-design frame-{frame_style}" if visual_design else "",
+        "MARK_TEXT": palette["mark_text"], "LINE": palette["line"],
         "DETAIL_COUNT_CLASS": " single-detail" if len(items) == 1 else "",
+        "HAS_BACKGROUND": " has-background" if background_bytes else "",
+        "BACKGROUND": (
+            f'<img class="background-photo" src="{_data_url(background_bytes)}" alt="">'
+            if background_bytes else ""
+        ),
+        "BACKGROUND_WASH": '<div class="background-wash"></div>' if background_bytes else "",
         "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": _data_url(hero),
         "HEADER_BOX": _feature_box_css(layout.header), "HERO_BOX": _feature_box_css(layout.hero),
         "PHOTO_BOX": _feature_box_css((-x0 * sx, -y0 * sy, source.width * sx, source.height * sy)),
@@ -428,7 +549,13 @@ def build_feature_cards_html(
         "TITLE_MIN": max(1, round(size * .019)), "CARDS": cards_html,
         "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",
         "KICKER": f'<div class="kicker">{_escape(kicker)}</div>' if kicker else "",
-        "MARKERS": _feature_callout_svg(layout.markers, size),
+        "MARKERS": _feature_callout_svg(
+            layout.markers,
+            size,
+            mark_text=palette["mark_text"],
+            line=palette["line"],
+            icon_style=icon_style,
+        ),
     }
     return re.sub(r"@@([A-Z_]+)@@", lambda match: str(fields[match[1]]), _FEATURE_TEMPLATE)
 
@@ -443,6 +570,8 @@ def render_feature_cards(
     kicker: str = "",
     size: int = DEFAULT_SIZE,
     category_id: str = "",
+    visual_design: dict[str, Any] | None = None,
+    background_bytes: bytes | None = None,
 ) -> bytes:
     """渲染合并版 feature_cards；浏览器不可用时抛异常，调用方回退 PIL。"""
     if not html_layout_enabled():
@@ -450,6 +579,7 @@ def render_feature_cards(
     document = build_feature_cards_html(
         hero=hero, cards=cards, headline=headline, callout_parts=callout_parts,
         subline=subline, kicker=kicker, size=size, category_id=category_id,
+        visual_design=visual_design, background_bytes=background_bytes,
     )
     return render_html(document, width=size, height=size)
 
@@ -1460,15 +1590,16 @@ def _rail_benefit_rows(
 
     rows = _rail_rows(benefits, items)
     return "".join(
-        f'<div style="flex:1;min-height:0;display:flex;align-items:center;gap:18px;'
-        f'padding:0 18px;border-radius:22px;background:#f7f4ee">'
+        f'<div style="width:100%;flex:0 0 auto;min-height:112px;display:flex;align-items:center;gap:18px;'
+        f'padding:18px 24px;border-radius:22px;background:linear-gradient(110deg,#f7f4ee,#fbfaf7);'
+        f'border:1px solid rgba(28,30,34,.05);box-shadow:0 8px 22px rgba(38,30,20,.045)">'
         f'<span style="width:{dot}px;height:{dot}px;flex:0 0 {dot}px;border-radius:50%;'
         f'background:linear-gradient(160deg,{accent_light},{accent});color:#fff;'
         f'font-size:{int(dot * 0.48)}px;font-weight:800;line-height:1;'
         f'display:flex;align-items:center;justify-content:center">{index + 1}</span>'
         f'<div style="display:flex;flex-direction:column;gap:6px;min-width:0">'
         f'<b style="font-size:{title_size}px;line-height:1.1;text-transform:uppercase;'
-        f'letter-spacing:.2px;color:#1c1e22;overflow-wrap:anywhere">{_escape(title)}</b>'
+        f'letter-spacing:.2px;color:#1c1e22;overflow-wrap:anywhere;word-break:normal">{_escape(title)}</b>'
         + (
             f'<span style="font-size:{detail_size}px;line-height:1.25;'
             f'color:rgba(28,30,34,.62);display:-webkit-box;-webkit-line-clamp:3;'
@@ -1979,7 +2110,7 @@ def build_skeleton_html(
             f"</div>{content}</div>"
         )
     elif sk == "S2":
-        # 右侧信息栏：编号 + 优点标题 + 一句买家收益，列表 flex:1 撑满整栏。
+        rail_row_count = len(_rail_rows(benefits, items))
         rows = _rail_benefit_rows(
             benefits, items, accent=accent, accent_light=accent_light
         )
@@ -1987,8 +2118,7 @@ def build_skeleton_html(
         # 引线版式需要精确对位，保持 cover。
         hero_fit = "cover" if key == "callout_ring" else "contain"
         hero_backdrop = (
-            f'<img src="{hero_url}" style="position:absolute;inset:-8%;width:116%;'
-            f'height:116%;object-fit:cover;filter:blur(30px) brightness(.96)">'
+            '<div style="position:absolute;inset:0;background:radial-gradient(ellipse at 50% 40%,#fff 0%,#e5e0d6 76%,#d8d1c4 100%)"></div>'
             if hero_fit == "contain"
             else ""
         )
@@ -2001,14 +2131,15 @@ def build_skeleton_html(
             f'object-fit:{hero_fit};object-position:{s2_position}">'
             f"{markers}</div>"
             f'<div style="position:absolute;left:63%;right:4%;top:5%;height:90%;background:#fff;'
-            f'border-radius:40px;padding:38px 34px;box-shadow:0 30px 70px rgba(60,48,32,.12);'
+            f'border-radius:40px;padding:36px 32px;box-shadow:0 30px 70px rgba(60,48,32,.12);'
             f'display:flex;flex-direction:column">'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40" '
             f'style="font-size:{spec["h1"]}px;line-height:.96;letter-spacing:-1.5px;text-transform:uppercase;color:#1c1e22">'
             f"{headline_html}</h1>"
-            f'<div style="width:120px;height:7px;border-radius:99px;margin:16px 0 22px;'
+            f'<div style="width:120px;height:7px;border-radius:99px;margin:16px 0 18px;'
             f'background:linear-gradient(90deg,{accent_light},{accent})"></div>'
-            f'<div style="display:flex;flex-direction:column;gap:{spec["gap"]}px;flex:1;min-height:0">'
+            f'<div style="display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:repeat({max(1, rail_row_count)},minmax(148px,210px));'
+            f'align-content:center;justify-content:stretch;gap:18px;flex:1;min-height:0;padding:24px 0">'
             f'{rows}</div>'
             f"</div>"
         )
@@ -2094,12 +2225,17 @@ def build_studio_html(
 
     if not hero:
         raise ValueError("studio layout requires a product photo")
-    if layout not in STUDIO_LAYOUTS or backdrop not in STUDIO_BACKDROPS:
+    if layout not in (*STUDIO_LAYOUTS, "copy_left", "fusion_copy_left") or backdrop not in STUDIO_BACKDROPS:
         raise ValueError("unknown studio layout or backdrop")
     size = int(size)
     if size <= 0:
         raise ValueError("studio size must be positive")
+    fusion = layout == "fusion_copy_left"
     title = _headline_html(headline)
+    if "<span>" not in title:
+        words = str(headline or "").strip().split()
+        if len(words) > 1:
+            title = f'{_escape(" ".join(words[:-1]))} <span>{_escape(words[-1])}</span>'
     photo_url = _data_url(hero)
     if hero.startswith(b"\x89PNG\r\n\x1a\n"):
         photo_url = photo_url.replace("image/jpeg", "image/png", 1)
@@ -2109,53 +2245,76 @@ def build_studio_html(
         f'data-min-height="{size * .014:g}">{caption}</p>'
         if caption else ""
     )
-    title_height = .21 if layout == "caption_right" else .105
-    from pathlib import Path  # noqa: PLC0415
+    title_height = .56 if fusion else (.20 if layout == "copy_left" else (.23 if layout == "caption_right" else .16))
+    if fusion:
+        background = f'center / cover no-repeat url("{photo_url}")'
+    else:
+        from pathlib import Path  # noqa: PLC0415
 
-    background = STUDIO_BACKDROPS[backdrop]
-    plate_path = Path(__file__).resolve().parents[3] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
-    try:
-        plate = plate_path.read_bytes()
-    except OSError:
-        plate = b""
-    if plate:
-        background = f'center / cover no-repeat url("{_data_url(plate)}"), {background}'
+        background = STUDIO_BACKDROPS[backdrop]
+        plate_path = Path(__file__).resolve().parents[3] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
+        try:
+            plate = plate_path.read_bytes()
+        except OSError:
+            plate = b""
+        if plate:
+            background = f'center / cover no-repeat url("{_data_url(plate)}"), {background}'
     dark = backdrop in {"charcoal_spotlight", "blue_hour", "green_velvet"}
     ink = "#fffaf0" if dark else "#242321"
     secondary_ink = "#eee9df" if dark else "#514b46"
+    scrim = "8,12,18" if dark else "252,248,241"
+    figure = "" if fusion else f'<div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>'
     # 浏览器可在生产中自动适配字号，直接打开 HTML 时也有完整布局。
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><style>
 * {{ box-sizing:border-box; margin:0; }}
 html,body {{ width:{size}px; height:{size}px; }}
 .studio {{ --u:{size / 100:g}px; width:100%; height:100%; display:grid; padding:5%; gap:2.5%;
-  position:relative;background:{background}; }}
-.studio-figure {{ position:relative;min-width:0;min-height:0;display:grid;isolation:isolate; }}
-.studio-figure::before {{content:"";position:absolute;left:20%;right:20%;bottom:1%;height:6%;z-index:-1;
-  background:radial-gradient(ellipse closest-side,#1f171e70,transparent);filter:blur(calc(.65 * var(--u)));}}
+  position:relative;isolation:isolate;overflow:hidden;background:{background}; }}
+.studio::before {{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:.075;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23807566' filter='url(%23n)' opacity='.65' d='M0 0h180v180H0z'/%3E%3C/svg%3E");
+  mix-blend-mode:multiply;}}
+.studio::after {{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(ellipse at 12% 8%,rgba(255,255,255,{'.04' if dark else '.40'}),transparent 60%),
+    linear-gradient(135deg,transparent 38%,rgba(30,25,20,.045) 100%);}}
+.studio-figure {{ position:relative;min-width:0;min-height:0;display:grid;isolation:isolate;z-index:1; }}
 .studio-photo {{ width:100%; height:100%; min-height:0; min-width:0;
   object-fit:contain;object-position:center bottom;display:block;
-  filter:drop-shadow(calc(.6 * var(--u)) calc(.8 * var(--u)) calc(.8 * var(--u)) #19161340); }}
-.studio-copy {{ min-width:0; align-self:center; color:{ink}; }}
-.studio-copy::before {{ content:""; display:block; width:calc(5.8 * var(--u));
-  height:max(1px,calc(.16 * var(--u))); margin-bottom:calc(1.5 * var(--u)); background:currentColor; }}
-.studio-title {{ font:700 calc(6.6 * var(--u))/.98 Georgia,"Times New Roman",serif;
-  letter-spacing:-.045em; overflow-wrap:anywhere; text-wrap:balance; }}
-.studio-title span {{font-weight:500;font-style:italic}}
-.studio-subline {{ margin-top:calc(1.2 * var(--u));
-  font:500 calc(2.5 * var(--u))/1.2 "Segoe UI",Arial,sans-serif;
+  filter:drop-shadow(calc(.12 * var(--u)) calc(.18 * var(--u)) calc(.16 * var(--u)) #19161338)
+    drop-shadow(calc(.45 * var(--u)) calc(.60 * var(--u)) calc(.85 * var(--u)) #19161324); }}
+.studio-copy {{ position:relative;z-index:2;min-width:0;align-self:center;color:{ink}; }}
+.studio-copy::before {{ content:""; display:block; width:calc(4.2 * var(--u));opacity:.55;
+  height:max(1px,calc(.08 * var(--u))); margin-bottom:calc(1.8 * var(--u)); background:currentColor; }}
+.studio-title {{ font:400 calc(8.4 * var(--u))/1.02 "Bodoni MT",Didot,"Times New Roman",serif;
+  letter-spacing:-.035em; overflow-wrap:anywhere; text-wrap:balance;font-kerning:normal; }}
+.studio-title span {{font-weight:400;font-style:italic}}
+.studio-subline {{ margin-top:calc(1.8 * var(--u));letter-spacing:.025em;
+  font:400 calc(1.7 * var(--u))/1.45 "Segoe UI",Arial,sans-serif;
   color:{secondary_ink}; overflow-wrap:anywhere; }}
-.caption_below,.headline_above {{display:block}}
-.caption_below .studio-figure {{position:absolute;inset:4% 8% 12% 19%}}
-.caption_below .studio-copy {{position:absolute;left:5%;right:24%;bottom:4%}}
+.caption_below {{grid-template-rows:minmax(0,1fr) minmax(0,27%);padding:5% 8%;gap:3%}}
+.caption_below .studio-photo {{object-position:center}}
+.caption_below .studio-copy {{min-height:0;overflow:hidden}}
+.headline_above {{display:flex;flex-direction:column-reverse;padding:4.5% 7% 7%;gap:2%}}
 .caption_right {{grid-template:minmax(0,1fr) / minmax(0,1fr) 35%;padding-bottom:11%}}
-.caption_right .studio-title {{ font-size:calc(6.1 * var(--u)); }}
-.headline_above .studio-copy {{position:absolute;top:5%;left:8%;right:8%;text-align:center}}
+.caption_right .studio-title {{ font-size:calc(7.2 * var(--u)); }}
+.copy_left {{ grid-template-columns:minmax(0,43%) minmax(0,1fr); grid-template-areas:"copy figure"; padding:6%;gap:3% }}
+.copy_left .studio-copy {{grid-area:copy; min-width:0; max-height:100%; overflow:hidden}}
+.copy_left .studio-figure {{grid-area:figure}}
+.copy_left .studio-title {{font-size:calc(7.0 * var(--u)); line-height:1.03; overflow-wrap:anywhere; text-wrap:pretty}}
+.fusion_copy_left {{ display:block; padding:0; background:{background}; }}
+.fusion_copy_left::before {{ content:""; position:absolute; inset:0; z-index:0; pointer-events:none;
+  background:linear-gradient(90deg,rgba({scrim},.92) 0%,rgba({scrim},.66) 27%,rgba({scrim},0) 54%); }}
+.fusion_copy_left::after {{ content:none; }}
+.fusion_copy_left .studio-copy {{ position:absolute; left:6.5%; top:50%; transform:translateY(-50%);
+  z-index:2; width:34.5%; max-height:84%; overflow:hidden; }}
+.fusion_copy_left .studio-title {{ font-size:calc(6.6 * var(--u)); line-height:1.04; overflow-wrap:anywhere; text-wrap:pretty; }}
+.fusion_copy_left .studio-subline {{ margin-top:calc(1.9 * var(--u)); }}
+.headline_above .studio-copy {{flex:0 0 auto;text-align:center}}
 .headline_above .studio-copy::before {{ margin-inline:auto; }}
-.headline_above .studio-figure {{position:absolute;inset:23% 8% 10%}}
+.headline_above .studio-figure {{flex:1 1 0;width:100%;min-height:0}}
 </style></head><body>
 <main class="studio {layout}" data-backdrop="{backdrop}">
-  <div class="studio-figure"><img class="studio-photo" alt="" src="{photo_url}"></div>
+  {figure}
   <header class="studio-copy">
     <h1 class="studio-title" data-max-height="{size * title_height:g}"
         data-min-height="{size * .026:g}">{title}</h1>{sub}
@@ -2163,8 +2322,8 @@ html,body {{ width:{size}px; height:{size}px; }}
 </main></body></html>'''
 
 
-def studio_product_cutout(hero: bytes) -> bytes | None:
-    """准备透明前景。蒙版不可用或触边时保留原图交给完整照片兜底。"""
+def _studio_foreground(hero: bytes):
+    """提取影棚可用前景；不透明照片使用本地 u2netp 蒙版，透明图直接复用。"""
     from io import BytesIO
 
     from PIL import Image, ImageOps
@@ -2195,12 +2354,37 @@ def studio_product_cutout(hero: bytes) -> bytes | None:
         # 略微压掉低值背景噪声，保留主体周边的半透明细节。
         alpha = alpha.point(lambda value: 0 if value < 20 else min(255, round(value * 1.08)))
         product.putalpha(alpha)
+    return product, alpha
+
+
+def studio_product_cutout(hero: bytes) -> bytes | None:
+    """准备透明前景。蒙版不可用或触边时保留原图交给完整照片兜底。"""
+    from io import BytesIO
+
+    prepared = _studio_foreground(hero)
+    if prepared is None:
+        return None
+    product, alpha = prepared
     bounds = alpha.getbbox()
     if not bounds:
         return None
     result = BytesIO()
     product.crop(bounds).save(result, format="PNG")
     return result.getvalue()
+
+
+def studio_subject_bounds(hero: bytes) -> tuple[float, float, float, float] | None:
+    """返回主体归一化包围盒 (left, top, right, bottom)，用于校验 AI 融合构图。"""
+    prepared = _studio_foreground(hero)
+    if prepared is None:
+        return None
+    product, alpha = prepared
+    bounds = alpha.getbbox()
+    width, height = product.size
+    if not bounds or width <= 0 or height <= 0:
+        return None
+    left, top, right, bottom = bounds
+    return (left / width, top / height, right / width, bottom / height)
 
 
 def render_studio(

@@ -1,0 +1,13 @@
+{
+  "template": "material_strip",
+  "label": "材质适用条",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "material_strip:S1:html"
+  ]
+}

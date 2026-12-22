@@ -306,6 +306,8 @@ export type PreviewImageAsset = {
   media_status: MediaAssetStatus | "";
   text_review_status: PreviewTextReviewStatus;
   text_review_reason: string;
+  qc_user_accepted?: boolean;
+  qc_user_accepted_at?: string;
 };
 
 export type PreviewImageManifest = {
@@ -456,9 +458,20 @@ export type PreviewFinalizeRun = {
   total_count: number;
   published_count: number;
   failed_count: number;
+  saved_items?: Array<{
+    product_draft_id: number;
+    preview_revision: number;
+    result_version: string;
+    overrides: PreviewOverrides & {
+      qc_user_acceptances?: Array<{ media_asset_id: string; confirmed_at: string }>;
+    };
+    manifest: PreviewImageManifest;
+  }>;
   errors: Array<{
-    asset_id: string;
-    product_draft_id: number | null;
+    content_hash?: string;
+    asset_id?: string;
+    product_draft_id?: number;
+    affected_assets?: Array<{ asset_id: string; product_draft_id: number }>;
     code: string;
     message: string;
   }>;

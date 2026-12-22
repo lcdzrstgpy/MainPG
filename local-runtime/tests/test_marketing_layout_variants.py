@@ -48,11 +48,17 @@ def test_variant_order_is_stable_and_distinct() -> None:
 
 
 def test_prompt_reserves_space_by_skeleton() -> None:
+    from wh_local.modules.product_processing.domain.layout_variants import skeleton_space
+
     s1 = build_prompt("icon_grid", skeleton="S1")
-    assert "upper 64%" in s1 and "bottom 36%" in s1
-    assert "middle 50%" not in s1
+    assert skeleton_space("S1") in s1
+    assert "right 62% of the upper 64%" in s1 and "bottom 36%" in s1
+    assert "upper 60%" not in s1 and "middle 50%" not in s1
     s2 = build_prompt("icon_grid", skeleton="S2")
+    assert skeleton_space("S2") in s2
     assert "left 58%" in s2 and "right 42%" in s2
+    assert skeleton_space("S3") in build_prompt("icon_grid", skeleton="S3")
+    assert skeleton_space("S4") in build_prompt("icon_grid", skeleton="S4")
     assert "upper 64%" not in build_prompt("white_main", skeleton="S1")
 
 
@@ -65,15 +71,36 @@ def test_template_photo_intent_survives_skeleton_safe_areas() -> None:
     feature = build_prompt("feature_cards", skeleton="S4")
     macro = build_prompt("material_macro", skeleton="S4")
 
-    assert "no room" in headline and "upper 64%" in headline
-    assert "product sits small" not in headline and "large and dominant" not in headline
-    assert "right 55%" in infographic and "right 58%" not in infographic
-    assert "lifestyle photograph" in scene and "usable empty margins" not in scene
-    assert "key product structure" in feature and "generous even margins" in feature
+    assert "room, furniture" in headline and "upper 64%" not in headline
+    assert "product sits small" not in headline and "isolated full-product" in headline
+    assert "Photo safe area:" not in headline
+    assert "Photo safe area:" not in infographic and "left 58%" not in infographic
+    assert "lifestyle photograph" in scene and "Photo safe area:" not in scene
+    assert "key product structure" in feature and "Photo safe area:" in feature
     assert "truthful close material texture" in macro
     assert "real use or wearing scene" in template_judge_hint("infographic_details", "S3")
-    assert "prefer no visible face" in template_judge_hint("infographic_details", "S3")
+    assert "prefer the face out of view" in template_judge_hint("infographic_details", "S3")
     assert "clean complete main product photo" in template_judge_hint("feature_cards", "S4")
+
+
+@pytest.mark.parametrize("skeleton", SKELETONS)
+def test_independent_photo_hints_skip_generic_skeleton_space(skeleton: str) -> None:
+    from wh_local.modules.product_processing.domain.layout_variants import judge_hint, skeleton_space
+    from wh_local.modules.product_processing.domain.marketing_gen import template_judge_hint
+
+    for template in ("headline_hero", "infographic_hero", "infographic_details", "white_main"):
+        assert judge_hint(skeleton) not in template_judge_hint(template, skeleton)
+        assert skeleton_space(skeleton) not in build_prompt(template, skeleton=skeleton)
+    headline_hint = template_judge_hint("headline_hero", skeleton)
+    assert "cut out and recomposed locally" in headline_hint
+    assert "no generic S1-S4 empty-space reservation is required" in headline_hint
+    feature_hint = template_judge_hint("feature_cards", skeleton)
+    assert judge_hint(skeleton) not in feature_hint
+    assert "locally added detail cards and numbered locators" in feature_hint
+    assert "no annotations are required in the photo layer" in feature_hint
+    assert "no generic S1-S4 empty-space reservation is required" in feature_hint
+    # Generation may prefer safe space, but QC must not turn it into a hard gate.
+    assert skeleton_space(skeleton) in build_prompt("feature_cards", skeleton=skeleton)
 
 
 def test_copy_bullet_count_follows_layout() -> None:
@@ -87,7 +114,7 @@ def test_copy_bullet_count_follows_layout() -> None:
     assert "6 SHORT feature labels" in six
 
 
-def test_judge_uses_thumbnails_and_structure_hint() -> None:
+def test_judge_uses_multiple_references_and_detail_preserving_thumbnails() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import pick_best
 
     captured: dict[str, object] = {}
@@ -97,19 +124,27 @@ def test_judge_uses_thumbnails_and_structure_hint() -> None:
         return '{"best": 1, "scores": [5, 8]}'
 
     candidates = [_photo(), _photo(0.3, 0.8)]
-    assert pick_best(candidates, complete=fake_complete, structure_hint="bottom 35% clean") == 1
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    assert pick_best(
+        candidates,
+        complete=fake_complete,
+        structure_hint="bottom 35% clean",
+        reference_data_urls=references,
+    ) == 1
     payload = captured["messages"][1]["content"]
     text = payload[-1]["text"]
     assert "bottom 35% clean" in text
-    # 打分图必须是缩略图，不能把 2048 原图塞进视觉请求
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
+    # 择优图保留更多小部件和材质细节，同时避免发送完整 2048 原图。
     import base64
     from io import BytesIO
 
     from PIL import Image
 
-    encoded = payload[0]["image_url"]["url"].split(",", 1)[1]
+    encoded = payload[3]["image_url"]["url"].split(",", 1)[1]
     with Image.open(BytesIO(base64.b64decode(encoded))) as thumb:
-        assert max(thumb.size) <= 768
+        assert max(thumb.size) <= 1024
+        assert max(thumb.size) > 768
 
 
 def test_band_ratio_never_cuts_a_low_product() -> None:
@@ -211,7 +246,7 @@ def test_content_bbox_detects_product_region() -> None:
     assert 0.15 <= top <= 0.25 and 0.65 <= bottom <= 0.75
 
 
-def test_judge_order_uses_reference_and_scores() -> None:
+def test_judge_order_uses_multiple_references_and_scores() -> None:
     from wh_local.modules.product_processing.domain.marketing_gen import judge_order
 
     captured: dict[str, object] = {}
@@ -220,26 +255,62 @@ def test_judge_order_uses_reference_and_scores() -> None:
         captured["messages"] = messages
         return '{"best": 1, "scores": [4, 9]}'
 
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    candidates = [_photo(), _photo(0.3, 0.8)]
     order = judge_order(
-        [_photo(), _photo(0.3, 0.8)],
+        candidates,
         complete=fake_complete,
         structure_hint="bottom 35% clean",
-        reference_data_urls=["data:image/jpeg;base64,AAAA"],
+        reference_data_urls=references,
     )
     assert order == [1, 0]
     payload = captured["messages"][1]["content"]
-    # 参考图排在最前面，候选图随后
-    assert payload[0]["image_url"]["url"].endswith("AAAA")
+    # 最多三张真实参考图排在候选之前
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
     assert "bottom 35% clean" in payload[-1]["text"]
+    assert payload[3]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_candidate_qc_compares_all_selected_references_before_candidate() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import verify_candidate_messages
+
+    references = [f"data:image/jpeg;base64,REF{index}" for index in range(4)]
+    messages = verify_candidate_messages(
+        references,
+        "data:image/jpeg;base64,CANDIDATE",
+        "S2",
+    )
+    payload = messages[1]["content"]
+    assert [part["image_url"]["url"] for part in payload[:3]] == references[:3]
+    assert payload[3]["image_url"]["url"] == "data:image/jpeg;base64,CANDIDATE"
+    assert "first image is the primary REAL product reference" in payload[-1]["text"]
 
 
 def test_judge_prompt_scores_detail_correctness() -> None:
-    """择优判据必须含细节正确性（孔形/件数/比例）——Flash 最常错的恰是小细节。"""
+    """择优保留关键结构检查，同时容忍模糊和透视造成的小差异。"""
     from wh_local.modules.product_processing.domain.marketing_gen import _SELECT_USER
 
     assert "detail correctness" in _SELECT_USER
-    assert "NEVER a slot" in _SELECT_USER
-    assert "part counts match" in _SELECT_USER
+    assert "blur, perspective, light or reflections are acceptable" in _SELECT_USER
+    assert "clearly wrong or missing functional structures" in _SELECT_USER
+
+
+def test_generate_best_rejects_all_candidates_failing_local_gate() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import generate_best
+
+    rendered: list[bytes] = []
+    out = generate_best(
+        prompt="prompt",
+        refs=["ref"],
+        render=lambda _prompt, _refs: rendered.append(_photo(0.2, 0.6)) or rendered[-1],
+        complete=lambda _messages: "{}",
+        count=2,
+        gate=lambda _candidate: False,
+        verify=lambda _candidate: (_ for _ in ()).throw(AssertionError("QC must not see rejected images")),
+    )
+
+    assert out == b""
+    assert len(rendered) == 2
 
 
 def test_generate_best_skips_candidate_failing_verification() -> None:
@@ -275,7 +346,10 @@ def test_studio_backdrops_are_distinct_and_stable() -> None:
     assert len(STUDIO_BACKDROPS) == len(set(STUDIO_BACKDROPS.values())) == 10
     assert set(selected) == set(STUDIO_BACKDROPS)
     assert selected == [studio_backdrop(seed + 10) for seed in range(10)]
-    assert {studio_layout(skeleton) for skeleton in SKELETONS} == set(STUDIO_LAYOUTS)
+    assert STUDIO_LAYOUTS == ("caption_below", "caption_right", "headline_above")
+    assert [studio_layout(skeleton) for skeleton in SKELETONS] == [
+        "caption_below", "caption_right", "headline_above", "headline_above",
+    ]
 
 
 @pytest.mark.parametrize("layout", STUDIO_LAYOUTS)
@@ -289,7 +363,7 @@ def test_studio_document_is_self_contained_and_escapes_copy(layout: str) -> None
         assert css in html
         assert 'background:center / cover no-repeat url("data:image/jpeg;base64,' in html
         assert 'src="data:image/jpeg;base64,' in html
-        assert "Steel &lt;Grip&gt;" in html and "Wide &amp; Secure" in html
+        assert "Steel <span>&lt;Grip&gt;</span>" in html and "Wide &amp; Secure" in html
         assert html.count("<h1 ") == 1 and html.count("<img ") == 1
         assert "object-fit:contain" in html
         assert "https://" not in html and "http://" not in html
@@ -429,6 +503,90 @@ def test_studio_renders_all_layouts_and_backgrounds_in_browser() -> None:
                 assert sum(g > 220 and r < 35 and b < 35 for r, g, b in pixels) > 200
                 assert sum(r > 220 and b > 220 and g < 35 for r, g, b in pixels) > 200
         assert len(corners) == 10
+    finally:
+        shutdown_renderer()
+
+
+def test_studio_caption_below_centers_photo_above_long_copy_in_browser() -> None:
+    from wh_local.modules.product_processing.domain.html_composer import (
+        render_studio, shutdown_renderer,
+    )
+
+    photo = Image.new("RGB", (300, 300), "#13c800")
+    encoded = BytesIO()
+    photo.save(encoded, format="PNG")
+    try:
+        content = render_studio(
+            hero=encoded.getvalue(),
+            headline="Precision Bolt Cutter Built for Clean Repeated Workshop Metal Cuts",
+            subline="Chrome vanadium steel with a comfortable non-slip grip",
+            layout="caption_below", backdrop="charcoal_spotlight", size=320,
+        )
+        with Image.open(BytesIO(content)) as image:
+            pixels = image.convert("RGB")
+            product_points: list[tuple[int, int]] = []
+            copy_points: list[tuple[int, int]] = []
+            for y in range(image.height):
+                for x in range(image.width):
+                    red, green, blue = pixels.getpixel((x, y))
+                    if green > red * 1.8 and green > blue * 1.8:
+                        product_points.append((x, y))
+                    elif min(red, green, blue) > 190:
+                        copy_points.append((x, y))
+
+            assert product_points and copy_points
+            product_left = min(x for x, _ in product_points)
+            product_right = max(x for x, _ in product_points)
+            product_bottom = max(y for _, y in product_points)
+            copy_top = min(y for _, y in copy_points)
+            copy_bottom = max(y for _, y in copy_points)
+            assert copy_top > product_bottom
+            assert copy_bottom < image.height - 8
+            assert (product_left + product_right) / 2 == pytest.approx(160, abs=2)
+    except RuntimeError as exc:
+        if "html renderer unavailable" in str(exc) or "html layout disabled" in str(exc):
+            pytest.skip(str(exc))
+        raise
+    finally:
+        shutdown_renderer()
+
+
+def test_studio_headline_above_keeps_product_clear_of_copy_in_browser() -> None:
+    from wh_local.modules.product_processing.domain.html_composer import (
+        render_studio, shutdown_renderer,
+    )
+
+    photo = Image.new("RGB", (300, 300), "#13c800")
+    encoded = BytesIO()
+    photo.save(encoded, format="PNG")
+    try:
+        content = render_studio(
+            hero=encoded.getvalue(),
+            headline="Easy Slouchy Everyday Knit Beanie Style",
+            subline="Solid-color soft knit pile hat for outdoor wear all seasons",
+            layout="headline_above", backdrop="charcoal_spotlight", size=320,
+        )
+        with Image.open(BytesIO(content)) as image:
+            pixels = image.convert("RGB")
+            product_points: list[tuple[int, int]] = []
+            copy_points: list[tuple[int, int]] = []
+            for y in range(image.height):
+                for x in range(image.width):
+                    red, green, blue = pixels.getpixel((x, y))
+                    if green > red * 1.8 and green > blue * 1.8:
+                        product_points.append((x, y))
+                    elif min(red, green, blue) > 190:
+                        copy_points.append((x, y))
+
+            assert product_points and copy_points
+            product_top = min(y for _, y in product_points)
+            copy_bottom = max(y for _, y in copy_points)
+            # 文案在上、商品在下：两行标题 + 副标题时商品也不得压住任何文字
+            assert copy_bottom < product_top
+    except RuntimeError as exc:
+        if "html renderer unavailable" in str(exc) or "html layout disabled" in str(exc):
+            pytest.skip(str(exc))
+        raise
     finally:
         shutdown_renderer()
 

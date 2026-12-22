@@ -10,7 +10,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .doubao_ark import MODEL_ID, DoubaoArkClient, DoubaoArkError
+from .doubao_ark import TEXT_MODEL_ID, DoubaoArkClient, DoubaoArkError
+
+MODEL_ID = TEXT_MODEL_ID
 
 
 PROMPT_VERSION = "doubao-text-v1"

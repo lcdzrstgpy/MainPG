@@ -1,0 +1,118 @@
+{
+  "id": "hat-editorial",
+  "version": 1,
+  "tags": [
+    "task",
+    "evidence-backed"
+  ],
+  "brandEvidence": {
+    "name": "帽子细节标注 · 深色金属墨风格",
+    "checkedAt": "2026-12-18",
+    "sources": [
+      {
+        "kind": "user-provided",
+        "reference": "用户提供的剪刀满幅实景细节标注图",
+        "note": "借鉴深色氛围、暖金文字、三组卡片与引线层级；帽子素材来自用户产品截图。"
+      }
+    ],
+    "derivations": []
+  },
+  "document": {
+    "background": "#F7F6F5",
+    "text": "#0A0A0A",
+    "mutedText": "#5D615D",
+    "connector": "#92958F",
+    "primaryConnector": "#D6BC8C"
+  },
+  "node": {
+    "neutral": {
+      "fill": "#FFFFFF",
+      "stroke": "#92958F",
+      "text": "#0A0A0A"
+    },
+    "primary": {
+      "fill": "#D6BC8C",
+      "stroke": "#D6BC8C",
+      "text": "#0A0A0A"
+    },
+    "emphasis": {
+      "fill": "#F3E9D5",
+      "stroke": "#D6BC8C",
+      "text": "#0A0A0A"
+    },
+    "secondary": {
+      "fill": "#FAFAFA",
+      "stroke": "#92958F",
+      "text": "#0A0A0A"
+    }
+  },
+  "style": {
+    "shape": {
+      "roughness": 0,
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "fillStyle": "solid",
+      "opacity": 100,
+      "roundness": {
+        "type": 3
+      }
+    },
+    "text": {
+      "fontFamily": "helvetica",
+      "fontFamilyAliases": [
+        2,
+        "2"
+      ],
+      "codeFontFamily": "cascadia",
+      "codeFontFamilyAliases": [
+        3,
+        "3"
+      ],
+      "fontSize": 16,
+      "groupTitleFontSize": 20,
+      "titleFontSize": 28
+    },
+    "arrow": {
+      "roughness": 0,
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "opacity": 100,
+      "route": "straight",
+      "startArrowhead": null,
+      "endArrowhead": "triangle",
+      "roundness": null,
+      "elbowed": false
+    },
+    "allowed": {
+      "strokeWidths": [
+        1,
+        2
+      ],
+      "strokeStyles": [
+        "solid",
+        "dashed"
+      ],
+      "rectangleRoundnessTypes": [
+        null,
+        3
+      ],
+      "arrowRoutes": [
+        "straight",
+        "elbowed",
+        "curved"
+      ],
+      "arrowheads": [
+        null,
+        "triangle"
+      ]
+    }
+  },
+  "data": {
+    "accents": [],
+    "labelRoles": []
+  },
+  "semantic": {},
+  "series": [
+    "#D6BC8C"
+  ]
+}

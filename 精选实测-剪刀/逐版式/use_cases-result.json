@@ -1,0 +1,13 @@
+{
+  "template": "use_cases",
+  "label": "场景应用",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "use_cases:S1:html"
+  ]
+}

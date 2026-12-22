@@ -1,0 +1,10 @@
+{
+  "template": "set_flow",
+  "stage": "composed",
+  "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_flow.jpg",
+  "passed": false,
+  "issues": [
+    "Each of the three circular detail thumbnails is cropped, showing only a partial section of its corresponding scissors instead of a complete, separate named scis"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Each of the three circular detail thumbnails is cropped, showing only a partial section of its corresponding scissors instead of a complete, separate named scissors piece.\"]}"
+}

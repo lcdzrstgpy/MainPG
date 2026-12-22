@@ -1,0 +1,11 @@
+{
+  "template": "set_value",
+  "stage": "composed",
+  "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_value.jpg",
+  "passed": false,
+  "issues": [
+    "All three scissors in the main display have truncated transparent-appearing blades instead of complete solid silver metal blades as in the real reference.",
+    "Left-side detail thumbnails show cropped partial scissors that are incomplete, only displaying segments of scissors rather than full individual pieces."
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"All three scissors in the main display have truncated transparent-appearing blades instead of complete solid silver metal blades as in the real reference.\", \"Left-side detail thumbnails show cropped partial scissors that are incomplete, only displaying segments of scissors rather than full individual pieces.\"]}"
+}

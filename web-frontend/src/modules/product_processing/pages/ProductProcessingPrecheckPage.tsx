@@ -46,7 +46,11 @@ import { REDRAW_CREDITS_PER_GROUP, summarizeItems } from '../utils/skuRedraw';
 import {
   addAssets,
   assetThumbUrl,
+  capturePrecheckEditBaseline,
+  collectQcAcceptedAssetIds,
+  toggleQcAcceptance,
   restoreRemovedAsset,
+  type PrecheckEditBaseline,
   type PrecheckImageTarget,
   type RemovedAssetUndo,
 } from '../data/precheckImageModel';
@@ -122,11 +126,12 @@ type Props = {
   isActive?: boolean;
 };
 
-type ItemEdits = {
+type ItemEdits = PrecheckEditBaseline & {
   title?: string;
   description?: string;
   imageManifest?: PreviewImageManifest;
   addedAssets?: PreviewImageAsset[];
+  qcAcceptedAssetIds?: string[];
   core_fields?: PreviewCoreFields;
   shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
   /** SKU 规格图导出策略：source=规格原图 / main=全部用商品主图替代。 */
@@ -965,6 +970,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     const ids = new Set<number>();
     for (const failure of finalizeRun?.errors ?? []) {
       if (failure.product_draft_id != null) ids.add(failure.product_draft_id);
+      for (const asset of failure.affected_assets ?? []) ids.add(asset.product_draft_id);
     }
     return ids;
   }, [finalizeRun]);
@@ -1129,6 +1135,12 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     return mergeAssets(item.assets, edit.addedAssets);
   };
 
+  const effectiveQcAcceptedAssetIds = (item: PreviewItem): string[] => collectQcAcceptedAssetIds(
+    effectiveAssets(item),
+    effectiveManifest(item),
+    editFor(item).qcAcceptedAssetIds,
+  );
+
   const effectiveCoreFields = (item: PreviewItem): PreviewCoreFields => ({
     ...item.core_fields,
     ...(editFor(item).core_fields ?? {}),
@@ -1233,13 +1245,14 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     const edit = editFor(item);
     return {
       product_draft_id: item.product_draft_id,
-      expected_preview_revision: item.preview_revision,
-      expected_result_version: item.result_version,
+      expected_preview_revision: edit.basePreviewRevision ?? item.preview_revision,
+      expected_result_version: edit.baseResultVersion ?? item.result_version,
       overrides: {
         title: edit.title ?? item.title,
         description: edit.description ?? item.description,
         core_fields: effectiveCoreFields(item),
         image_manifest_v2: effectiveManifest(item),
+        qc_user_accepted_asset_ids: effectiveQcAcceptedAssetIds(item),
         shipping_package_records: effectiveShippingPackageOverrides(item),
         variant_image_mode: effectiveVariantImageMode(item),
         excluded_variant_keys: effectiveExcludedVariants(item),
@@ -1259,6 +1272,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         description: item.description,
         core_fields: { ...item.core_fields },
         image_manifest_v2: cloneManifest(item.image_manifest),
+        qc_user_accepted_asset_ids: collectQcAcceptedAssetIds(item.assets, item.image_manifest),
         shipping_package_records: effectiveShippingPackageOverrides(item),
         variant_image_mode: item.overrides.variant_image_mode ?? 'auto',
         excluded_variant_keys: item.overrides.excluded_variant_keys ?? [],
@@ -1280,9 +1294,11 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   };
 
   const setEdit = (draftId: number, patch: Partial<ItemEdits>) => {
+    const item = itemOfDraft(draftId);
+    if (!item) return;
     setEdits((previous) => ({
       ...previous,
-      [draftId]: { ...(previous[draftId] ?? {}), ...patch },
+      [draftId]: { ...previous[draftId], ...patch, ...capturePrecheckEditBaseline(item, previous[draftId]) },
     }));
   };
 
@@ -1295,7 +1311,9 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     setEdits((previous) => {
       const next = { ...previous };
       for (const draftId of draftIds) {
-        next[draftId] = { ...(next[draftId] ?? {}), variantImageMode: mode };
+        const item = itemOfDraft(draftId);
+        if (!item) continue;
+        next[draftId] = { ...previous[draftId], ...capturePrecheckEditBaseline(item, previous[draftId]), variantImageMode: mode };
       }
       return next;
     });
@@ -1324,7 +1342,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           if (excluded) current.add(key);
           else current.delete(key);
         }
-        next[draftId] = { ...(previous[draftId] ?? {}), excludedVariantKeys: Array.from(current) };
+        next[draftId] = { ...previous[draftId], ...capturePrecheckEditBaseline(item, previous[draftId]), excludedVariantKeys: Array.from(current) };
       }
       return next;
     });
@@ -1349,10 +1367,9 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           ...(previous[draftId]?.variantImageOverrides ?? {}),
         };
         for (const entry of list) {
-          if (entry.value) current[entry.variantKey] = entry.value;
-          else delete current[entry.variantKey];
+          current[entry.variantKey] = entry.value;
         }
-        next[draftId] = { ...(previous[draftId] ?? {}), variantImageOverrides: current };
+        next[draftId] = { ...previous[draftId], ...capturePrecheckEditBaseline(item, previous[draftId]), variantImageOverrides: current };
       }
       return next;
     });
@@ -1429,6 +1446,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
             ...previous,
             [draftId]: {
               ...current,
+              ...capturePrecheckEditBaseline(item, current),
               addedAssets: mergeAssets(item.assets, current.addedAssets, data.assets),
             },
           };
@@ -1476,6 +1494,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
             ...previous,
             [draftId]: {
               ...current,
+              ...capturePrecheckEditBaseline(item, current),
               addedAssets: mergeAssets(item.assets, current.addedAssets, [asset]),
             },
           };
@@ -1588,7 +1607,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         );
         return {
           ...previous,
-          [draftId]: { ...current, addedAssets: assets, imageManifest: manifest },
+          [draftId]: { ...current, ...capturePrecheckEditBaseline(item, current), addedAssets: assets, imageManifest: manifest },
         };
       });
       notify(`已添加 ${data.assets.length} 张图片，尚未发布到 COS`);
@@ -1739,6 +1758,70 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
   };
 
+  const applyFinalizedState = (
+    run: PreviewFinalizeRun,
+    submittedItems: PreviewSavePayload[],
+    submittedEdits: Record<number, ItemEdits>,
+  ) => {
+    const submittedById = new Map(submittedItems.map((item) => [item.product_draft_id, item]));
+    const currentById = new Map(previewRef.current?.items.map((item) => [item.product_draft_id, item]));
+    const savedById = new Map((run.saved_items ?? []).filter((saved) => {
+      const submitted = submittedById.get(saved.product_draft_id);
+      const current = currentById.get(saved.product_draft_id);
+      return submitted && current
+        && (current.preview_revision === submitted.expected_preview_revision
+          || (current.preview_revision === saved.preview_revision
+            && stableStringify(current.overrides) === stableStringify(saved.overrides)))
+        && current.result_version === submitted.expected_result_version
+        && saved.result_version === submitted.expected_result_version;
+    }).map((item) => [item.product_draft_id, item]));
+    if (savedById.size === 0) return;
+    // 作废提交前发出的静默刷新，避免旧版本覆盖本次保存回执。
+    previewVersionRef.current += 1;
+    const mergeSaved = (current: PreviewResponse | null): PreviewResponse | null => current && ({
+      ...current,
+      items: current.items.map((item) => {
+        const saved = item.product_draft_id == null ? undefined : savedById.get(item.product_draft_id);
+        if (!saved) return item;
+        const submitted = submittedById.get(saved.product_draft_id)!;
+        const acceptedByMedia = new Map((saved.overrides.qc_user_acceptances ?? [])
+          .map((acceptance) => [acceptance.media_asset_id, acceptance.confirmed_at]));
+        return {
+          ...item,
+          preview_revision: saved.preview_revision,
+          result_version: saved.result_version,
+          title: saved.overrides.title ?? submitted.overrides.title,
+          description: saved.overrides.description ?? submitted.overrides.description,
+          core_fields: saved.overrides.core_fields ?? submitted.overrides.core_fields,
+          overrides: saved.overrides,
+          image_manifest: cloneManifest(saved.manifest),
+          assets: mergeAssets(item.assets, submittedEdits[saved.product_draft_id]?.addedAssets).map((asset) => ({
+            ...asset,
+            qc_user_accepted: acceptedByMedia.has(asset.media_asset_id),
+            qc_user_accepted_at: acceptedByMedia.get(asset.media_asset_id) ?? '',
+          })),
+        };
+      }),
+    });
+    previewRef.current = mergeSaved(previewRef.current);
+    setPreview(mergeSaved);
+    setEdits((previous) => {
+      const next = { ...previous };
+      for (const [draftId, saved] of savedById) {
+        const current = previous[draftId];
+        if (current === submittedEdits[draftId]) {
+          delete next[draftId];
+        } else if (current) {
+          const submitted = submittedById.get(draftId)!;
+          if ((current.basePreviewRevision ?? submitted.expected_preview_revision) !== submitted.expected_preview_revision
+            || (current.baseResultVersion ?? submitted.expected_result_version) !== submitted.expected_result_version) continue;
+          next[draftId] = { ...current, basePreviewRevision: saved.preview_revision, baseResultVersion: saved.result_version };
+        }
+      }
+      return next;
+    });
+  };
+
   const startFinalize = async (format: PreviewExportFormat = 'dxm') => {
     if (pendingUploads > 0) {
       fail('图片仍在导入，请等待完成后再完成预检');
@@ -1812,6 +1895,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         }
       }
 
+      const submittedEdits = edits;
       const desiredItems = exportableItems.map(collectDesiredState);
       const request = await resolveFinalizeRequest({
         workspaceId: ctx.workspaceId,
@@ -1828,6 +1912,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         request.idempotencyKey,
         format,
       );
+      applyFinalizedState(run, request.items, submittedEdits);
       writeSession(runStorageKey, run.id);
       acceptFinalizeRun(run);
       if (run.status === 'queued' || run.status === 'publishing') refreshRef.current?.watch(run.id);
@@ -1863,7 +1948,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   };
 
   const reloadAfterStale = async () => {
-    notify('正在读取最新版本；当前未保存编辑会继续保留，请重新核对后再完成预检。');
+    notify('正在读取最新版本；旧编辑及其原版本基线仍保留，不会自动覆盖最新数据。请核对差异；如需基于最新版本修改，请点「重新加载」清除旧编辑后再改。');
     await load(true);
     removeSession(runStorageKey);
     removeSession(idempotencyStorageKey);
@@ -1893,7 +1978,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     setEdits((previous) => {
       const current = previous[draftId] ?? {};
       const manifest = restoreRemovedAsset(current.imageManifest ?? item.image_manifest, undo);
-      return { ...previous, [draftId]: { ...current, imageManifest: manifest } };
+      return { ...previous, [draftId]: { ...current, ...capturePrecheckEditBaseline(item, current), imageManifest: manifest } };
     });
     setUndoSnackbar(null);
     notify('已撤销图片删除');
@@ -1998,21 +2083,23 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   };
 
   const excludeFailedItems = async () => {
-    const failedItems = allItems.filter((item) => !item.excluded && itemHasFailure(item));
-    const failedDraftIds = failedItems
-      .map((item) => item.product_draft_id)
-      .filter((id): id is number => id != null);
-    if (failedDraftIds.length === 0) {
+    const failedItems = allItems.filter(itemHasFailure);
+    const excludedIds = new Set(excludedItems.map((item) => item.product_draft_id));
+    const targetIds = [...new Set([
+      ...failedDraftIds,
+      ...failedItems.map((item) => item.product_draft_id).filter((id): id is number => id != null),
+    ])].filter((id) => !excludedIds.has(id));
+    if (targetIds.length === 0) {
       notify('当前没有可剔除的失败商品');
       return;
     }
-    const previewLabels = failedItems
+    const previewLabels = targetIds
       .slice(0, 5)
-      .map((item) => item.skc || `商品 #${item.product_draft_id}`)
+      .map((id) => allItems.find((item) => item.product_draft_id === id)?.skc || `商品 #${id}`)
       .join('、');
-    const more = failedItems.length > 5 ? ` 等共 ${failedItems.length} 个` : '';
-    if (!window.confirm(`确定一键剔除 ${failedItems.length} 个失败/需处理的商品吗？剔除后不再参与最终导出，可在页面底部「已排除」列表中恢复。\n${previewLabels}${more}`)) return;
-    await applyExclusion(failedDraftIds, true, `已一键剔除 ${failedItems.length} 个失败/需处理的商品`);
+    const more = targetIds.length > 5 ? ` 等共 ${targetIds.length} 个` : '';
+    if (!window.confirm(`确定一键剔除 ${targetIds.length} 个失败/需处理的商品吗？剔除后不再参与最终导出，可在页面底部「已排除」列表中恢复。\n${previewLabels}${more}`)) return;
+    await applyExclusion(targetIds, true, `已一键剔除 ${targetIds.length} 个失败/需处理的商品`);
   };
 
   const finalizing = finalizeRun?.status === 'queued' || finalizeRun?.status === 'publishing';
@@ -2841,6 +2928,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                 <PrecheckImageManager
                   assets={assets}
                   manifest={manifest}
+                  qcAcceptedAssetIds={effectiveQcAcceptedAssetIds(item)}
+                  onToggleQcAcceptance={(assetId) => setEdit(draftId, {
+                    qcAcceptedAssetIds: toggleQcAcceptance(assets, manifest, effectiveQcAcceptedAssetIds(item), assetId),
+                  })}
                   disabled={mutationsLocked || item.product_draft_id == null}
                   imageRegen={item.image_regen ?? []}
                   regenState={regenJobs[draftId]}

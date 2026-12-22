@@ -1,0 +1,359 @@
+{
+  "id": 397,
+  "product_draft_id": 472,
+  "status": "attention_required",
+  "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+  "result": {
+    "product_draft_id": 472,
+    "candidate_id": "1688:1082511958688",
+    "skc": "PP-000472",
+    "sku": "PP-000472",
+    "category": "",
+    "category_path": "",
+    "category_id": "1043962",
+    "optimized_title": "Chinese-Style Decorative Stainless Steel Tea Scissors, Pointed Blades With Engraved Handle Details, Green Braided Cord And Tassel Accent, Small Handy Craft Shears for Tea Table, Cross Stitch And Hand",
+    "description": "- ORNAMENTAL GILT HANDLES: Decorative engraved patterns on metallic handles bring a refined vintage look to your tea table setup, with small black triangular inlays at grip ends for visual contrast.\n- POINTED STAINLESS BLADES: Sharp narrow pointed blades let you make precise clean snips on tea bag strings or embroidery floss without damaging nearby material.\n- GREEN TASSEL CORD DETAIL: A braided green cord fitted with two round green beads and a capped tassel attaches to each handle, creating a soft drape that hangs naturally when the shears rest.\n- TWO FINISH OPTIONS: Choose between silver-toned or gold-toned handle finishes to coordinate with your tea tray, craft supplies, or desktop decorative aesthetic.\n- SMALL COMPACT CRAFT SHEARS: Lightweight compact size fits comfortably in your hand when trimming loose embroidery thread or snipping loose tea bag packaging at your tea station.",
+    "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01YigaWPrZLPD37MJM_!!2214014228627-0-cib.jpg",
+    "source_url": "https://detail.1688.com/offer/1082511958688.html",
+    "source_platform": "1688",
+    "source_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01YigaWPrZLPD37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01cNc9JHNvYaF2XrKe_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01aX0SOc70iQK2XrKe_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01SIWHT8Q0lcG37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01wKJNFtFLKZE24uCu_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01Ji7q8R2HpnH2b8G8_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01Tb4AMfZO5FF2b8G8_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN0169Pa1zReUbG2b8G8_!!2214014228627-0-cib.jpg"
+    ],
+    "image_generation_count": 4,
+    "source_detail_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01fHmgs5q2SVB24uCu_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01tWfvacNBMKI2XrKe_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01vYNOFybK6EK37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ubEUqheHrUB37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ahznrNFy7wG2XrKe_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01L8LIFA8HAoC37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01E9Fc15BTi2K2XrKe_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01snsSKGckrnI37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN0153Gt9TW2d7K37MJM_!!2214014228627-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01WVn9Ez4yHYI2XrKe_!!2214014228627-0-cib.jpg"
+    ],
+    "source_attributes": {
+      "品牌": "藤坊",
+      "用途": "家用",
+      "形状": "尖头",
+      "材质": "不锈钢",
+      "是否进口": "否",
+      "货号": "如意剪",
+      "产地": "广东阳江",
+      "箱装数量": "500",
+      "是否专利货源": "否",
+      "颜色": "金色银色",
+      "规格": "如意剪：黑金,如意剪：红金,如意剪：银红,如意剪：银黑,如意剪：青古红",
+      "是否跨境出口专供货源": "否",
+      "风格": "现代简约",
+      "加工定制": "否",
+      "产品类别": "小剪刀",
+      "刃口类型": "圆形",
+      "是否IP授权": "否"
+    },
+    "source_variant_records": [
+      {
+        "sku_id": "6301209358754",
+        "source_sku_id": null,
+        "attributes": {
+          "规格": "如意剪：黑金"
+        },
+        "spec_text": "0:0:规格:如意剪：黑金",
+        "image_url": null,
+        "price_cny": "3.40",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 8317,
+        "sales": 0
+      },
+      {
+        "sku_id": "6301209358755",
+        "source_sku_id": null,
+        "attributes": {
+          "规格": "如意剪：红金"
+        },
+        "spec_text": "0:1:规格:如意剪：红金",
+        "image_url": null,
+        "price_cny": "3.40",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 9557,
+        "sales": 0
+      },
+      {
+        "sku_id": "6301209358756",
+        "source_sku_id": null,
+        "attributes": {
+          "规格": "如意剪：银红"
+        },
+        "spec_text": "0:2:规格:如意剪：银红",
+        "image_url": null,
+        "price_cny": "3.40",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 9754,
+        "sales": 0
+      },
+      {
+        "sku_id": "6301209358757",
+        "source_sku_id": null,
+        "attributes": {
+          "规格": "如意剪：银黑"
+        },
+        "spec_text": "0:3:规格:如意剪：银黑",
+        "image_url": null,
+        "price_cny": "3.40",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 9666,
+        "sales": 0
+      },
+      {
+        "sku_id": "6301209358758",
+        "source_sku_id": null,
+        "attributes": {
+          "规格": "如意剪：青古红"
+        },
+        "spec_text": "0:4:规格:如意剪：青古红",
+        "image_url": null,
+        "price_cny": "3.60",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 9724,
+        "sales": 0
+      }
+    ],
+    "shipping_package_records": [],
+    "variant_value_translations": {
+      "如意剪：黑金": "Ruyi Scissors: Black Gold",
+      "如意剪：红金": "Ruyi Scissors: Red Gold",
+      "如意剪：银红": "Ruyi Scissors: Silver Red",
+      "如意剪：银黑": "Ruyi Scissors: Silver Black",
+      "如意剪：青古红": "Ruyi Scissors: Cyan Antique Red"
+    },
+    "variant_translation_review_values": [],
+    "variant_translation_sources": {
+      "ai": 5,
+      "builtin": 0,
+      "original": 0
+    },
+    "cost": 3.4,
+    "declared_price": null,
+    "suggested_price": 3.4,
+    "product_dimensions": {
+      "length_cm": 12.0,
+      "width_cm": 10.0,
+      "height_cm": 2.0,
+      "weight_g": 80.0,
+      "confidence": "low",
+      "field_confidence": {
+        "length_cm": "medium",
+        "width_cm": "low",
+        "height_cm": "medium",
+        "weight_g": "medium"
+      },
+      "field_provenance": {
+        "length_cm": "package_estimate",
+        "width_cm": "package_estimate",
+        "height_cm": "package_estimate",
+        "weight_g": "package_estimate"
+      },
+      "resolution_method": {
+        "length_cm": "ai",
+        "width_cm": "ai_clamped",
+        "height_cm": "ai",
+        "weight_g": "ai"
+      },
+      "raw_estimate": {
+        "length_cm": 12.0,
+        "width_cm": 5.0,
+        "height_cm": 2.0,
+        "weight_g": 80.0
+      },
+      "clamped_fields": [
+        "width_cm"
+      ],
+      "package_profile": "foldable_soft_bag",
+      "reason": "",
+      "source": "dimension_template_resolved",
+      "template_key": "profile:foldable_soft_bag",
+      "template_version": "2a73bc5b3f3c8cc7d74d37adaf8e2b1969a51b1d7789eb914df88d24fbe7121a"
+    },
+    "physical_dimensions": {
+      "length": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "width": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "height": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "conflict": false
+    },
+    "stock": 0,
+    "ship_days": 2,
+    "target_site": "US",
+    "target_language": "en",
+    "target_language_label": "英语",
+    "carousel_image_paths": [],
+    "image_manifest": [],
+    "image_manifest_v2": {
+      "main_asset_id": "",
+      "carousel_asset_ids": [],
+      "detail_asset_ids": [],
+      "semantic_asset_ids": {}
+    },
+    "media_contract_version": 2,
+    "grid_image_summary_path": "",
+    "detail_image_paths": [],
+    "provider_original_image_paths": [],
+    "vision_identity": {
+      "sellable_subject": "Chinese-style decorative stainless steel tea scissors",
+      "subject_explanation": "The image centers on two ornate, small craft scissors designed as tea-table accessories. These are the only items directly aligned with the product identity, with all surrounding teaware serving as decorative scene props.",
+      "visible_attributes": [
+        "metallic pointed blades",
+        "golden circular pivot screw",
+        "two finish variants available: silver-finished handle with engraved patterns, gold-finished handle with engraved patterns",
+        "black triangular inlays at handle grip ends",
+        "attached green braided cord",
+        "two green round beads strung on the cord",
+        "green tassel with metallic decorative cap on each handle"
+      ],
+      "excluded_elements": [
+        "purple clay teapot",
+        "brown-glazed white-inner teacups",
+        "wooden tea scoop with dried tea leaves",
+        "slatted wooden tea tray",
+        "dark stone table surface",
+        "blurred foreground green plant",
+        "overlaid descriptive Chinese text"
+      ],
+      "confidence": "high",
+      "uncertainty_reason": "",
+      "explicit_measurements": {},
+      "usage_scene": {
+        "place": "on a wooden tea tray at a tea table",
+        "action": "resting beside tea ware, used to snip tea packaging or loose tea threads"
+      },
+      "precision_profile": {
+        "is_small_or_intricate": true,
+        "has_legible_text": false,
+        "is_flat": false,
+        "part_count": 8,
+        "dominant_shape": "tall",
+        "reason": "The scissors feature fine engraved patterns on handles and small, attached tassel bead accessories, making it a small, detail-intricate tool."
+      },
+      "visual_design_profile": {
+        "category_id": "home_kitchen",
+        "product_type": "tool",
+        "style_mood": "elegant",
+        "product_color": "multicolor",
+        "palette_direction": "earthy",
+        "background_material": "wood",
+        "icon_mood": "geometric",
+        "card_mood": "elegant"
+      },
+      "provider": "doubao",
+      "model": "doubao-seed-2-1-lite-260915",
+      "prompt_version": "doubao-subject-v8",
+      "status": "accepted"
+    },
+    "text_generation": {
+      "provider": "platform_text",
+      "model": "managed-text",
+      "prompt_version": "doubao-text-v1",
+      "status": "success"
+    },
+    "ai_notes": [
+      "image_references:remote-fallback",
+      "subject_identity:managed-service",
+      "subject_identity:confidence:high",
+      "title_reference:general/t1",
+      "text:managed-service",
+      "text:managed-service-combined",
+      "variant_values:managed-service",
+      "product_dimensions:combined",
+      "marketing:skipped:no_reference",
+      "marketing:result:0/4"
+    ],
+    "provider_attempts": {
+      "doubao_vision": 1,
+      "doubao_text": 1
+    },
+    "provider_status_classes": {
+      "doubao_vision": "success",
+      "doubao_text": "success"
+    },
+    "billing_skipped_kinds": [],
+    "stage_timings_ms": {
+      "doubao_subject_ms": 8823,
+      "doubao_text_ms": 7268,
+      "marketing_images_ms": 8563,
+      "total_processing_ms": 24678
+    },
+    "preview_overrides": {},
+    "selection_run_id": "80aff91e-a8ed-4c97-976a-283e6acce3f2",
+    "selection_keyword": "",
+    "selection_score": "80.18",
+    "risk_tags": [],
+    "preflight_only": false,
+    "status": "attention_required",
+    "processing_scope": [
+      "details",
+      "marketing_images",
+      "product_dimensions",
+      "title"
+    ],
+    "qualification_mode": "standard",
+    "failure_class": "technical_retryable",
+    "error_type": "marketing_images_incomplete",
+    "operator_hint": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+    "debug_hint": "精选营销图未生成（无合格成图，本次不扣积分）",
+    "text_failure_detail": "",
+    "retryable": true,
+    "partial_result": true,
+    "pending_stage": "marketing_images",
+    "media_integrity": {
+      "ok": false,
+      "carousel_count": 0,
+      "detail_count": 0,
+      "required_carousel": 0,
+      "required_detail": 0,
+      "blockers": [
+        "精选营销图未生成（无合格成图，本次不扣积分）"
+      ],
+      "grid_status": "",
+      "marketing": {}
+    },
+    "exchange_contract": "daily-selection-product-processing-v1"
+  }
+}

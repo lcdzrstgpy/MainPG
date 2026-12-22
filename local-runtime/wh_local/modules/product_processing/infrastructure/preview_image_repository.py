@@ -60,6 +60,27 @@ def _loads(value: str | None, fallback: Any) -> Any:
         return fallback
 
 
+def frozen_export_row_is_valid(entry: Any) -> bool:
+    if not isinstance(entry, Mapping):
+        return False
+    row = entry.get("export_row")
+    if (
+        type(entry.get("_export_row_version")) is not int
+        or entry["_export_row_version"] != 1
+        or not isinstance(row, Mapping)
+        or row.get("product_draft_id") != entry.get("product_draft_id")
+        or type(row.get("sku_source_usable")) is not bool
+    ):
+        return False
+    overrides = row.get("preview_overrides")
+    return (
+        isinstance(overrides, Mapping)
+        and isinstance(overrides.get("main_image"), str)
+        and isinstance(overrides.get("carousel_images"), list)
+        and isinstance(overrides.get("detail_images"), list)
+    )
+
+
 def _lease_times(lease_seconds: int) -> tuple[str, str]:
     if int(lease_seconds) <= 0:
         raise ValueError("preview lease must be positive")
@@ -1302,6 +1323,61 @@ class PreviewImageRepository:
                         "preview finalization main image must be retained in carousel"
                     )
 
+            # Accept only selected preview identities owned by this task/draft.
+            # The no-copy proxy may have no QC status; the original generated
+            # asset with the same media identity remains the QC authority.
+            inherit_acceptances = "qc_user_accepted_asset_ids" not in overrides
+            requested_acceptances = overrides.pop("qc_user_accepted_asset_ids", None)
+            overrides.pop("qc_user_acceptances", None)
+            live_media_ids = {
+                str(rows_by_id[asset_id].media_asset_id or "")
+                for asset_id in live_ids
+                if asset_id in rows_by_id and rows_by_id[asset_id].media_asset_id
+            }
+            failed_media_ids = set()
+            if live_media_ids:
+                failed_media_ids = set(session.scalars(
+                    select(PreviewImageAssetRow.media_asset_id).where(
+                        PreviewImageAssetRow.workspace_id == workspace_id,
+                        PreviewImageAssetRow.task_id == int(task_id),
+                        PreviewImageAssetRow.product_draft_id == draft_id,
+                        PreviewImageAssetRow.media_asset_id.in_(live_media_ids),
+                        PreviewImageAssetRow.text_review_status == "qc_failed",
+                    )
+                ).all())
+            previous_overrides = _loads(draft.preview_overrides_json, {}) or {}
+            previous_manifest = previous_overrides.get(MANIFEST_KEY) or {}
+            previous_task_id = previous_manifest.get("task_id")
+            previous_acceptances = (
+                previous_overrides.get("qc_user_acceptances") or []
+                if previous_task_id == int(task_id)
+                else []
+            )
+            previous_confirmed_by_media = {
+                str(acceptance.get("media_asset_id") or ""): str(acceptance["confirmed_at"])
+                for acceptance in previous_acceptances
+                if isinstance(acceptance, Mapping)
+                and acceptance.get("confirmed_at")
+                and str(acceptance.get("media_asset_id") or "") in failed_media_ids
+            }
+            confirmed_by_media = (
+                previous_confirmed_by_media.copy() if inherit_acceptances else {}
+            )
+            if isinstance(requested_acceptances, list):
+                for asset_id in requested_acceptances:
+                    if not isinstance(asset_id, str) or asset_id not in live_ids:
+                        continue
+                    row = rows_by_id.get(asset_id)
+                    media_id = str(row.media_asset_id or "") if row is not None else ""
+                    if media_id in failed_media_ids:
+                        confirmed_by_media.setdefault(
+                            media_id, previous_confirmed_by_media.get(media_id) or utc_now()
+                        )
+            overrides["qc_user_acceptances"] = [
+                {"media_asset_id": media_id, "confirmed_at": confirmed_by_media[media_id]}
+                for media_id in sorted(confirmed_by_media)
+            ]
+
             serialized = _dumps(overrides)
             next_revision = current_revision
             if draft.preview_overrides_json != serialized:
@@ -1718,17 +1794,38 @@ class PreviewImageRepository:
         snapshot: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         with self.database.sessions.begin() as session:
-            row = session.scalar(
-                select(PreviewFinalizeRunRow).where(
+            changed = session.execute(
+                update(PreviewFinalizeRunRow)
+                .where(
                     PreviewFinalizeRunRow.id == str(run_id),
                     PreviewFinalizeRunRow.workspace_id == str(workspace_id),
                     PreviewFinalizeRunRow.status == "publishing",
                     PreviewFinalizeRunRow.claim_token == str(claim_token),
                 )
+                .values(updated_at=utc_now())
             )
-            if row is None:
+            if changed.rowcount != 1:
                 raise PreviewPublicationConflict("preview finalization claim changed")
-            entries = [dict(entry) for entry in (snapshot or _loads(row.snapshot_json, []))]
+            row = session.scalar(
+                select(PreviewFinalizeRunRow).where(
+                    PreviewFinalizeRunRow.id == str(run_id),
+                    PreviewFinalizeRunRow.workspace_id == str(workspace_id),
+                )
+            )
+            original = _loads(row.snapshot_json, [])
+            entries = [dict(entry) for entry in (original if snapshot is None else snapshot)]
+            selection = [
+                {key: value for key, value in entry.items()
+                 if key not in {"_export_row_version", "export_row"}}
+                for entry in entries
+            ]
+            original_selection = [
+                {key: value for key, value in entry.items()
+                 if key not in {"_export_row_version", "export_row"}}
+                for entry in original
+            ]
+            if selection != original_selection:
+                raise ValueError("preview finalization snapshot identity changed")
             for entry in entries:
                 draft = session.scalar(
                     select(ProductDraftRow).where(
@@ -1763,6 +1860,11 @@ class PreviewImageRepository:
                     row.updated_at = utc_now()
                     session.flush()
                     return self._run(row)
+            if not entries or len(entries) != int(product_count) or not all(
+                frozen_export_row_is_valid(entry) for entry in entries
+            ):
+                raise ValueError("preview finalization requires complete frozen export rows")
+            row.snapshot_json = _dumps(entries)
             row.status = "completed"
             row.published_count = int(row.total_count or 0)
             row.failed_count = 0

@@ -168,6 +168,56 @@ def test_feature_cards_render_in_real_browser(hero: bytes) -> None:
             assert pixel[channel] == max(pixel)
 
 
+@pytest.mark.parametrize("frame", ["minimal", "soft", "geometric", "editorial"])
+def test_product_visual_design_frame_and_full_background(frame) -> None:
+    from wh_local.modules.product_processing.domain import html_composer
+
+    html = html_composer.build_feature_cards_html(
+        hero=_jpeg(), cards=[(_jpeg(), "Grip")], headline="Product Details",
+        callout_parts=[{"label": "Grip", "x": 500, "y": 500}], size=400,
+        visual_design={
+            "palette": {"accent": "#3175a4", "text": "#24272b"},
+            "font_pair": ["Georgia,serif", "Arial,sans-serif"],
+            "frame_style": frame, "icon_style": "geometric",
+        },
+        background_bytes=_jpeg(color=(192, 206, 216)),
+    )
+    assert f"frame-{frame}" in html
+    assert "has-background" in html and 'class="background-photo"' in html
+    assert 'class="background-wash"' in html
+    assert ".stage.has-background > svg { z-index:3; }" in html
+    assert "Georgia,serif" in html and "#3175a4" in html
+    assert "@@" not in html
+
+
+def test_product_visual_design_renders_background_and_visible_markers() -> None:
+    from wh_local.modules.product_processing.domain import html_composer
+    from wh_local.modules.product_processing.domain.premium_composer import feature_cards_layout
+
+    hero = _jpeg(400, height=200)
+    parts = [{"label": "Grip", "x": 500, "y": 500}]
+    try:
+        content = html_composer.render_feature_cards(
+            hero=hero, cards=[(_jpeg(color=(42, 92, 170)), "Grip")],
+            headline="Product Details", callout_parts=parts, size=400,
+            visual_design={
+                "palette": {"accent": "#c53232", "mark_text": "#ffffff"},
+                "frame_style": "geometric", "icon_style": "geometric",
+            },
+            background_bytes=_jpeg(color=(192, 206, 216)),
+        )
+    except Exception as exc:
+        pytest.skip(f"浏览器不可用: {exc}")
+    finally:
+        shutdown_renderer()
+    layout = feature_cards_layout(Image.open(BytesIO(hero)), parts, 400, title_lines=1)
+    with Image.open(BytesIO(content)) as image:
+        assert image.size == (400, 400)
+        for _, x, y in layout.markers:
+            r, g, b = image.getpixel((round(x) - 4, round(y)))
+            assert r > g + 40 and r > b + 40
+
+
 # ── 照片+文案家族 ────────────────────────────────────────────────
 
 
@@ -279,10 +329,12 @@ def test_skeleton_s2_uses_numbered_benefits_and_keeps_product_complete() -> None
     assert ">1</span>" in html and ">2</span>" in html
     assert "Cuts cleanly through 2.5mm wire" in html
     assert "svg" not in html.split("left:63%")[1], "右栏不再画渐变小图标"
-    # 左图 contain + 同图模糊底；产品两端不再被竖卡裁掉
-    assert "object-fit:contain" in html and "filter:blur(30px)" in html
-    # 列表撑满整栏（不留底部空白）
-    assert "flex:1;min-height:0" in html
+    # 左图 contain + 干净暖灰渐变底，长条产品两端不被裁切
+    assert "object-fit:contain" in html and "radial-gradient(ellipse" in html
+    assert "filter:blur(30px)" not in html
+    # 右侧卡片保持受控高度并在栏内均衡分布
+    assert "minmax(148px,210px)" in html
+    assert "align-content:center" in html and "width:100%" in html
 
 
 def test_skeleton_s2_headline_hero_keeps_rail_numbers_without_fake_photo_markers() -> None:

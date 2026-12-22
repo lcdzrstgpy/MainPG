@@ -1,0 +1,495 @@
+{
+  "id": 399,
+  "product_draft_id": 502,
+  "status": "attention_required",
+  "reason": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+  "result": {
+    "product_draft_id": 502,
+    "candidate_id": "1688:1097255792167",
+    "skc": "PP-000502",
+    "sku": "PP-000502",
+    "category": "",
+    "category_path": "",
+    "category_id": "123930001",
+    "optimized_title": "Multi-function Pliers Set, Cr V Blade Construction, Wire Pliers Long Nose Pliers Diagonal Pliers Variants, Dual Color Non-slip Ergonomic Handles, Hand Tool Set for Home Repair Workbench Projects",
+    "description": "- THREE SPECIALIZED PLIER TYPES: Covers full daily repair needs with wire pliers, long-nose pliers, and diagonal pliers to handle gripping, reaching, and cutting tasks.\n- CR V BLADE CONSTRUCTION: Delivers reliable cutting performance for daily repair tasks with blades made of verified Cr V alloy material.\n- DUAL-COLOR NON-SLIP HANDLES - Gives you a stable hold during repeated squeezing motions to reduce hand slippage while working on projects.\n- RATCHET MECHANISM OPTION: Reduces the squeezing force needed for cutting work with select variants built with a visible ratcheting adjustment structure.\n- WORKS FOR WORKBENCH REPAIR: Fits neatly into a standard home toolbox for grabbing whenever you need to handle small hardware cutting or gripping jobs.",
+    "image_url": "https://cbu01.alicdn.com/img/ibank/O1CN01dfz9qYndHTF1chua_!!2219443130545-0-cib.jpg",
+    "source_url": "https://detail.1688.com/offer/1097255792167.html",
+    "source_platform": "1688",
+    "source_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01dfz9qYndHTF1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01SUi2EoC4adD1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ZHrfgqjZnxH1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01VTT4ybCgi9L1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01J2ExZ48pCaH1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01VczKemKCqUL1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01P2lTwGUfuKL1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01FHsW7jCGXMJ1chua_!!2219443130545-0-cib.jpg"
+    ],
+    "image_generation_count": 4,
+    "source_detail_image_urls": [
+      "https://cbu01.alicdn.com/img/ibank/O1CN01HQSME6ees9I1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01BSe5s3Scc0G1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01ChqKEfYJ6nK1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01YeuCySJsZYB1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01hrZYYvGIHqE1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01OmcMmGNDjyH1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01FHGQ390161C1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01qE4ZD3vhjDG1chua_!!2219443130545-0-cib.jpg",
+      "https://cbu01.alicdn.com/img/ibank/O1CN01eGEBviH31iI1chua_!!2219443130545-0-cib.jpg"
+    ],
+    "source_attributes": {
+      "剪切直径": "2",
+      "品牌": "斯邦工具",
+      "特性": "淬火",
+      "重量": "0.4",
+      "钳头长度": "咨询客服",
+      "刃口材质": "铬钒钢Cr_V"
+    },
+    "source_variant_records": [
+      {
+        "sku_id": "6152112920819",
+        "source_sku_id": null,
+        "attributes": {
+          "型号": "9英寸棘轮钢丝钳"
+        },
+        "spec_text": "0:0:型号:9英寸棘轮钢丝钳",
+        "image_url": null,
+        "price_cny": "70.00",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 30,
+        "sales": 0
+      },
+      {
+        "sku_id": "6152112920822",
+        "source_sku_id": null,
+        "attributes": {
+          "型号": "8英寸多功能斜嘴钳"
+        },
+        "spec_text": "0:1:型号:8英寸多功能斜嘴钳",
+        "image_url": null,
+        "price_cny": "26.28",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 1,
+        "sales": 0
+      },
+      {
+        "sku_id": "6167054376203",
+        "source_sku_id": null,
+        "attributes": {
+          "型号": "棘轮钢丝钳"
+        },
+        "spec_text": "0:2:型号:棘轮钢丝钳",
+        "image_url": null,
+        "price_cny": "38.00",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 100,
+        "sales": 0
+      },
+      {
+        "sku_id": "6152112920820",
+        "source_sku_id": null,
+        "attributes": {
+          "型号": "9英寸多功能钢丝钳"
+        },
+        "spec_text": "0:3:型号:9英寸多功能钢丝钳",
+        "image_url": null,
+        "price_cny": "27.48",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 0,
+        "sales": 0
+      },
+      {
+        "sku_id": "6152112920821",
+        "source_sku_id": null,
+        "attributes": {
+          "型号": "9英寸多功能尖嘴钳"
+        },
+        "spec_text": "0:4:型号:9英寸多功能尖嘴钳",
+        "image_url": null,
+        "price_cny": "27.48",
+        "source_price": null,
+        "source_currency": null,
+        "weight_text": null,
+        "weight_kg": null,
+        "min_order_quantity": null,
+        "quantity": 0,
+        "sales": 0
+      }
+    ],
+    "shipping_package_records": [],
+    "variant_value_translations": {
+      "9英寸棘轮钢丝钳": "9 Inch Ratchet Wire Pliers",
+      "8英寸多功能斜嘴钳": "8 Inch Multi-functional Diagonal Pliers",
+      "棘轮钢丝钳": "Ratchet Wire Pliers",
+      "9英寸多功能钢丝钳": "9 Inch Multi-functional Wire Pliers",
+      "9英寸多功能尖嘴钳": "9 Inch Multi-functional Long Nose Pliers"
+    },
+    "variant_translation_review_values": [],
+    "variant_translation_sources": {
+      "ai": 5,
+      "builtin": 0,
+      "original": 0
+    },
+    "cost": 26.28,
+    "declared_price": null,
+    "suggested_price": 26.28,
+    "product_dimensions": {
+      "length_cm": 24.0,
+      "width_cm": 16.0,
+      "height_cm": 8.0,
+      "weight_g": 400.0,
+      "confidence": "medium",
+      "field_confidence": {
+        "length_cm": "medium",
+        "width_cm": "medium",
+        "height_cm": "medium",
+        "weight_g": "high"
+      },
+      "field_provenance": {
+        "length_cm": "package_estimate",
+        "width_cm": "package_estimate",
+        "height_cm": "package_estimate",
+        "weight_g": "source_confirmed"
+      },
+      "resolution_method": {
+        "length_cm": "ai",
+        "width_cm": "ai",
+        "height_cm": "ai",
+        "weight_g": "source"
+      },
+      "raw_estimate": {
+        "length_cm": 24.0,
+        "width_cm": 16.0,
+        "height_cm": 8.0,
+        "weight_g": 400.0
+      },
+      "clamped_fields": [],
+      "package_profile": "compact_tool",
+      "reason": "",
+      "source": "dimension_template_resolved",
+      "template_key": "profile:compact_tool",
+      "template_version": "b0bd276dd785226e92bd1f3fc28d06ad46af962fc31666d4e0d25399efe48018"
+    },
+    "physical_dimensions": {
+      "length": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "width": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "height": {
+        "value_cm": null,
+        "provenance": "unconfirmed",
+        "evidence_ref": ""
+      },
+      "conflict": false
+    },
+    "stock": 0,
+    "ship_days": 2,
+    "target_site": "US",
+    "target_language": "en",
+    "target_language_label": "英语",
+    "carousel_image_paths": [
+      "/api/product-processing/preview/assets/5a835f7b-c28c-57cc-b048-09c5106fb715/content?workspace_id=default&expires=1797663600&signature=46b24442c19816452be22e79b70b5d4f592f0ee1c56deba15a5b57f3179322ba",
+      "/api/product-processing/preview/assets/d7428d9a-4053-5a22-b293-9167686672ae/content?workspace_id=default&expires=1797663600&signature=f1e15fa55c0c81bb1a0251f1f45fa98460842a9e1bdf2e19daffb9208f979e8b"
+    ],
+    "image_manifest": [
+      {
+        "slot_id": "carousel.hero",
+        "role": "hero",
+        "value": "/api/product-processing/preview/assets/5a835f7b-c28c-57cc-b048-09c5106fb715/content?workspace_id=default&expires=1797663600&signature=46b24442c19816452be22e79b70b5d4f592f0ee1c56deba15a5b57f3179322ba"
+      },
+      {
+        "slot_id": "carousel.detail",
+        "role": "detail",
+        "value": "/api/product-processing/preview/assets/d7428d9a-4053-5a22-b293-9167686672ae/content?workspace_id=default&expires=1797663600&signature=f1e15fa55c0c81bb1a0251f1f45fa98460842a9e1bdf2e19daffb9208f979e8b"
+      }
+    ],
+    "image_manifest_v2": {
+      "main_asset_id": "906b9785828a49cdbf2e1473e92b0550",
+      "carousel_asset_ids": [
+        "906b9785828a49cdbf2e1473e92b0550",
+        "cdf53f3647dd42afa7f790cef95be4af"
+      ],
+      "detail_asset_ids": [
+        "fc54bd3e80174100ac3be155704107c2",
+        "8c123f77cca74f62abae8d1d31f400fd",
+        "e46bc4f903cb4ddc95ab930338f3d167",
+        "a950122d46e04b3b92c87c8828b7deef"
+      ],
+      "semantic_asset_ids": {
+        "carousel.hero": "906b9785828a49cdbf2e1473e92b0550",
+        "carousel.detail": "cdf53f3647dd42afa7f790cef95be4af"
+      }
+    },
+    "media_contract_version": 2,
+    "grid_image_summary_path": "",
+    "detail_image_paths": [
+      "/api/product-processing/preview/assets/a78bdbcd-920b-50ab-b7f0-f6b75ef17add/content?workspace_id=default&expires=1797663600&signature=f40653b7cc6d44c4f917a9c57a4f4308599ed4f54f44db163880138b408f1b97",
+      "/api/product-processing/preview/assets/727fbc08-649d-540d-9baa-0162befd69c7/content?workspace_id=default&expires=1797663600&signature=fbfbfe98cc3a6e8807eb855a5009809b434d848679bcd0ce3832ba2bd730bdbe",
+      "/api/product-processing/preview/assets/fe989222-c4c4-54ce-871d-12528c8681dc/content?workspace_id=default&expires=1797663600&signature=f588ca9c8668d15880b4355b08a6ab6313146e1b7a2385817189678e26ab2c5e",
+      "/api/product-processing/preview/assets/00313798-d931-5f76-9aac-c0ee53feb9ba/content?workspace_id=default&expires=1797663600&signature=a143508ac8192e4028d54139097da98609345cd1441f52f28e3e18faaaa9bfb8"
+    ],
+    "provider_original_image_paths": [],
+    "vision_identity": {
+      "sellable_subject": "multi-functional pliers set (wire pliers / long-nose pliers / diagonal pliers)",
+      "subject_explanation": "The image displays four distinct pliers variants aligned with the listed functional categories, representing the sellable hand tool set. All visible units feature metallic working heads and dual-color ergonomic non-slip handles with integrated auxiliary functional zones.",
+      "visible_attributes": [
+        "four plier variants with metallic working heads",
+        "handles in gray, orange and dark gray color blocking",
+        "some pliers include integrated wire stripping and gripping notches",
+        "one plier has a visible ratcheting adjustment mechanism"
+      ],
+      "excluded_elements": [
+        "top descriptive text overlay",
+        "light gray gradient background"
+      ],
+      "confidence": "high",
+      "uncertainty_reason": "",
+      "explicit_measurements": {},
+      "usage_scene": {
+        "place": "in a home repair toolbox on a workbench",
+        "action": "squeezing the plier handles to cut or grip workpieces"
+      },
+      "precision_profile": {
+        "is_small_or_intricate": false,
+        "has_legible_text": true,
+        "is_flat": false,
+        "part_count": 16,
+        "dominant_shape": "tall",
+        "reason": "Each plier has a vertical elongated silhouette formed by its metal head and two long handles."
+      },
+      "visual_design_profile": {
+        "category_id": "hand_tools",
+        "product_type": "tool",
+        "style_mood": "technical",
+        "product_color": "multicolor",
+        "palette_direction": "vivid",
+        "background_material": "gradient",
+        "icon_mood": "geometric",
+        "card_mood": "technical"
+      },
+      "provider": "doubao",
+      "model": "doubao-seed-2-1-lite-260915",
+      "prompt_version": "doubao-subject-v8",
+      "status": "accepted"
+    },
+    "text_generation": {
+      "provider": "platform_text",
+      "model": "managed-text",
+      "prompt_version": "doubao-text-v1",
+      "status": "success"
+    },
+    "ai_notes": [
+      "image_references:remote-fallback",
+      "subject_identity:managed-service",
+      "subject_identity:confidence:high",
+      "title_reference:general/t1",
+      "text:managed-service",
+      "text:managed-service-combined",
+      "variant_values:managed-service",
+      "product_dimensions:combined",
+      "marketing:reference:background:anchor-fallback",
+      "marketing:reference:identity-locked:1/9",
+      "marketing:reference:sha256:b02e7cc8f5a5",
+      "marketing:category:hand_tools:visual-profile",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:background:generated",
+      "marketing:layout:S4:reference-plan",
+      "marketing:layout-prompt-fragment:available",
+      "marketing:hero-candidates:2x0+1x4",
+      "marketing:budget-plan:essential17+spare3/cap20",
+      "marketing:copy:incomplete:headline_hero|infographic_details:attempt1",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:1737115:pass",
+      "marketing:hero-prefetch:headline_hero:ok",
+      "marketing:qc:hero-failed:Product is missing the built-in wire stripping/crimping functional section located on the inner side of the plier head in the primary reference|An extra unreferenceed self-opening ",
+      "marketing:qc:hero-failed:invalid quality check response",
+      "marketing:qc-retry:skipped:budget-exhausted:remaining:0",
+      "marketing:hard-reject:hero-qc",
+      "marketing:hero-prefetch:feature_cards:empty",
+      "marketing:qc:hero-failed:Only one diagonal pair of pliers is present in the current image, the opening angle, internal structure and blade shape do not match the reference product",
+      "marketing:qc-retry:skipped:budget-exhausted:remaining:0",
+      "marketing:hard-reject:hero-qc",
+      "marketing:hero-prefetch:infographic_hero:empty",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc-retry:attempt:1:correction:yes:issues:Product is missing the built-in wire stripping/crimping functional section located on the inner side of the plier head in the primary reference|An extra unrefer",
+      "marketing:qc:hero-failed:The reviewed image shows only ONE pair of pliers (correct count for single-product mode), but has material product fidelity defects: the front-side engraved siz|No added text, labe",
+      "marketing:qc-retry:result:fail:bytes:1771877:correction:yes:budget:2",
+      "marketing:qc-retry:issues:The reviewed image shows only ONE pair of pliers (correct count for single-product mode), but has material product fidelity defects: the front-side engraved siz",
+      "marketing:hard-reject:hero-qc",
+      "marketing:hero-prefetch:infographic_details:empty",
+      "marketing:parallel:heroes1",
+      "marketing:hero-missing-fallback-unavailable:feature_cards",
+      "marketing:headline_hero:blocks:hero1+detail0:label",
+      "marketing:headline_hero:skeleton:S2:studio:caption_right:ochre_fold:html",
+      "marketing:headline_hero:qc-failed:Product structure mismatch: the plier head has an extra circular through-hole not present on the reference product, the original engraved size markings and mode",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:The reviewed pliers added an extra internal coil spring that is not present in the primary reference product, deviating from the actual physical structure.|The product's integrated",
+      "marketing:hard-reject:hero-qc",
+      "marketing:headline_hero:qc-repair:unavailable",
+      "marketing:headline_hero:hard-reject:composed-qc",
+      "marketing:headline_hero:empty",
+      "marketing:hero-missing-fallback-unavailable:infographic_hero",
+      "marketing:hero-missing-fallback-unavailable:infographic_details",
+      "marketing:white-main:local-cutout",
+      "marketing:sku-showcase:no-verified-alternate",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:Head cutting edge structure mismatch: reference is a diagonal cutter with smooth single-sided beveled blades, while the reviewed product has cross-hatched tooth|Metal head shape mi",
+      "marketing:hard-reject:hero-qc",
+      "marketing:feature_cards:topup:vision-correction",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:Product marking/logo and size/measurement text on the metal body from the primary reference is missing in the reviewed image, with only a generic blank black ov|The lower crimping/",
+      "marketing:hard-reject:hero-qc",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:The reviewed product is missing the integrated wire stripping/crimping section on the lower jaw present on the real product reference.|The reviewed product has an added exposed ret",
+      "marketing:hard-reject:hero-qc",
+      "marketing:infographic_hero:topup:vision-correction",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:1964991:pass",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:Missing all built-in wire stripping and crimping functional slots, and stamped '8'' 200mm' size marking on the metal plier body.|Added an internal return spring not present on the ",
+      "marketing:hard-reject:hero-qc",
+      "marketing:infographic_details:topup:vision-correction",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:The cut-out area of the plier body shows a clear notch missing from the left side, deviating from the complete structure of the real product",
+      "marketing:hard-reject:hero-qc",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:hero-render:1842217:pass",
+      "marketing:topup:headline_hero:repaired",
+      "detail_images:person-usage:reference:has-person",
+      "detail_images:person-usage:ethnicity:black",
+      "image_reference:general/i4-s3",
+      "detail_images:person-usage:reference:sha256:b02e7cc8f5a5",
+      "detail_images:person-usage:attempt:1:candidate:1:correction:no:prompt-sha256:71e871ebce955137:budget:15",
+      "detail_images:qc:verification-retry:1",
+      "detail_images:qc-failed:Visible side profile of pliers shows misaligned body structure: there is an unrequired extra silver pivot component, mis",
+      "detail_images:person-usage:attempt:1:qc:fail:issues:Visible side profile of pliers shows misaligned body structure: there is an unrequired extra silver pivot component, mis:budget:15",
+      "detail_images:person-usage:attempt:1:carousel:no:review:pending",
+      "detail_images:person-usage:attempt:2:correction:added:Visible side profile of pliers shows misaligned body structure: there is an unrequired extra silver pivot component, mis",
+      "detail_images:person-usage:attempt:2:candidate:2:correction:yes:prompt-sha256:a4da8e1204059925:budget:16",
+      "detail_images:qc-failed:Fails 'product quantity - expected 1 complete unit' rule: the plier head is misaligned and malformed, deviating from the",
+      "detail_images:person-usage:attempt:2:qc:fail:issues:Fails 'product quantity - expected 1 complete unit' rule: the plier head is misaligned and malformed, deviating from the:budget:16",
+      "detail_images:person-usage:attempt:2:carousel:no:review:pending",
+      "detail_images:person-usage:qc-failed-kept:2",
+      "detail_images:reference:sha256:b02e7cc8f5a5",
+      "detail_images:attempt:1:candidate:1:correction:no:prompt-sha256:c06326399108e598:budget:17",
+      "detail_images:qc-failed:The product head jaw structure and side functional area deviate from the reference: the original diagonal cutting pliers",
+      "detail_images:attempt:1:qc:fail:issues:The product head jaw structure and side functional area deviate from the reference: the original diagonal cutting pliers:budget:17",
+      "detail_images:attempt:1:carousel:no:review:pending",
+      "detail_images:attempt:2:correction:added:The product head jaw structure and side functional area deviate from the reference: the original diagonal cutting pliers",
+      "detail_images:attempt:2:candidate:2:correction:yes:prompt-sha256:66598e1bd86ffe1c:budget:18",
+      "detail_images:qc-failed:Product metal head construction mismatch: the reference has visible engraved model and size markings, a textured cut-edg",
+      "detail_images:attempt:2:qc:fail:issues:Product metal head construction mismatch: the reference has visible engraved model and size markings, a textured cut-edg:budget:18",
+      "detail_images:attempt:2:carousel:no:review:pending",
+      "detail_images:qc-failed-kept:2",
+      "marketing:callout:no-parts-in-response",
+      "marketing:detail-specs:0/4",
+      "marketing:callout:skipped:no-precise-coords",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:The wire-stripping serrated functional component and the '8\" 200mm' size marking on the original plier body are missing.|An extra black return spring not present in the primary pro",
+      "marketing:hard-reject:hero-qc",
+      "marketing:feature_cards:topup:vision-correction",
+      "marketing:model:gpt-image-2.6-sunburst",
+      "marketing:qc:hero-failed:Review image has an extra rectangular label with reversed, illegible unreadable characters above the cutting head that does not exist on the real product refere|Review image has a ",
+      "marketing:hard-reject:hero-qc",
+      "marketing:topup:carousel-incomplete:feature_cards|infographic_hero|infographic_details",
+      "marketing:topup:stop:budget:20/14",
+      "detail_images:ai",
+      "marketing:budget:20/20≈0.30",
+      "marketing:result:1/4",
+      "marketing:incomplete:feature_cards|infographic_hero|infographic_details"
+    ],
+    "provider_attempts": {
+      "doubao_vision": 1,
+      "doubao_text": 1
+    },
+    "provider_status_classes": {
+      "doubao_vision": "success",
+      "doubao_text": "success"
+    },
+    "billing_skipped_kinds": [],
+    "stage_timings_ms": {
+      "doubao_subject_ms": 8487,
+      "doubao_text_ms": 6054,
+      "marketing_images_ms": 181325,
+      "total_processing_ms": 652703
+    },
+    "preview_overrides": {},
+    "selection_run_id": "20187dcf-a005-4b29-8308-2e125f45068a",
+    "selection_keyword": "",
+    "selection_score": "66.39",
+    "risk_tags": [],
+    "preflight_only": false,
+    "status": "attention_required",
+    "processing_scope": [
+      "details",
+      "marketing_images",
+      "product_dimensions",
+      "title"
+    ],
+    "qualification_mode": "standard",
+    "failure_class": "technical_retryable",
+    "error_type": "marketing_images_incomplete",
+    "operator_hint": "精选图片尚未全部生成或通过质检，已保留现有图片；链接本身未被判定失效。请检查缺失版式和待审图片，再选择重新处理；已有成图不会自动整套重画。",
+    "debug_hint": "精选版式未齐：feature_cards、infographic_hero、infographic_details；精选普通详情图未生成；精选人物使用图未生成",
+    "text_failure_detail": "",
+    "retryable": true,
+    "partial_result": true,
+    "pending_stage": "marketing_images",
+    "media_integrity": {
+      "ok": false,
+      "carousel_count": 2,
+      "detail_count": 4,
+      "required_carousel": 0,
+      "required_detail": 0,
+      "blockers": [
+        "精选版式未齐：feature_cards、infographic_hero、infographic_details",
+        "精选普通详情图未生成",
+        "精选人物使用图未生成"
+      ],
+      "grid_status": "",
+      "marketing": {
+        "requested": [
+          "feature_cards",
+          "headline_hero",
+          "infographic_hero",
+          "infographic_details"
+        ],
+        "completed": [
+          "headline_hero"
+        ],
+        "skipped": {},
+        "warnings": [],
+        "auto_detail": false,
+        "auto_detail_approved_count": 0,
+        "auto_person": false
+      }
+    },
+    "exchange_contract": "daily-selection-product-processing-v1"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "template": "headline_hero",
+  "notes": [
+    "headline_hero:studio:caption_below:porcelain_sweep:html"
+  ],
+  "rendered": true,
+  "details": 0,
+  "qc": {
+    "passed": true,
+    "issues": [],
+    "raw": "{\"pass\": true, \"issues\": []}"
+  }
+}

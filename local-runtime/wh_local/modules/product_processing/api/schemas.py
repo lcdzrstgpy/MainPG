@@ -74,6 +74,7 @@ class MarketingGenerateRequest(BaseModel):
     # 出图模式：single=单件（默认，行为与旧版一致）；set=套装（多件套：强制数件数、
     # 本地合成 hero 保件数、择优/终检加件数判据）。
     mode: Literal["single", "set"] = "single"
+    marketing_style_template: Literal["auto", "bright", "dark", "white", "lifestyle"] = "auto"
 
 
 class ComboProcessRequest(BaseModel):
@@ -163,7 +164,7 @@ class DraftProcessRequest(BaseModel):
     marketing_templates: list[str] = Field(default_factory=list)
     # 精选图生图档位：highest=Seedream Pro（默认，质量优先）；standard=Seedream Flash。
     marketing_image_tier: str = "highest"
-    # 多角度出图：默认开。各输出位轮换朝向 + 轮换参考图，避免一批图全是同一个姿势；
+    # 多角度出图：默认开。各输出位轮换商品摆放朝向，避免一批图全是同一个姿势；
     # 关闭后所有版式统一正向，行为回到旧版。白底主图始终正向，不受此开关影响。
     marketing_pose_variety: bool = True
     # 共通模板：auto=按品类默认；bright=明亮影棚；dark=暗色质感；white=纯白极简；
@@ -371,6 +372,7 @@ class PreviewDesiredState(BaseModel):
     excluded_variant_keys: list[str] = Field(default_factory=list)
     # 逐个 SKU 指定规格图：key=SKU 变种键，值=预览资产 ID 或 http(s) 图片地址。
     variant_image_overrides: dict[str, str] = Field(default_factory=dict)
+    qc_user_accepted_asset_ids: list[str] = Field(default_factory=list)
 
 
 class PreviewAssetImportRequest(BaseModel):

@@ -1,0 +1,13 @@
+{
+  "template": "icon_grid",
+  "label": "功能图标网格",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "icon_grid:S1:html"
+  ]
+}

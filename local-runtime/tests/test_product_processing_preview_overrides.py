@@ -10,6 +10,7 @@ from wh_local.modules.product_processing.domain import sku_availability
 from wh_local.modules.product_processing.domain.workbooks import (
     _dxm_export_rows,
     _dxm_single_export_row,
+    _miaoshou_row_values,
 )
 from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
 from wh_local.modules.product_processing.infrastructure.database import create_database
@@ -352,8 +353,84 @@ def test_dxm_export_never_falls_back_to_source_images_for_processing_scope() -> 
         "detail_images": [],
     }
 
-    with pytest.raises(ValueError, match="不能回退来源原图"):
+    with pytest.raises(ValueError, match="轮播图需 4 张"):
         _dxm_single_export_row(row, None)
+
+
+@pytest.mark.parametrize("scope", [[], ["title", "details", "detail_images"]])
+def test_explicit_empty_carousel_never_resurrects_generated_or_source_images(scope) -> None:
+    row = _base_result()
+    row["processing_scope"] = scope
+    row["preview_overrides"] = {
+        "main_image": "https://selected.example.com/main.jpg",
+        "carousel_images": [],
+        "detail_images": ["https://selected.example.com/detail.jpg"],
+    }
+    values = _dxm_single_export_row(row, None)
+    assert values[18] == ""
+    assert values[19] == "https://selected.example.com/main.jpg"
+    for kind in ("apparel", "general"):
+        exported = _miaoshou_row_values(row, kind)
+        assert len(exported) == 1
+        text = str(exported)
+        assert "cos.example.com/c" not in text
+        assert "src.example.com/1.jpg" not in text
+
+
+def test_empty_manifest_carousel_survives_preview_to_both_export_formats(tmp_path) -> None:
+    service = _service(tmp_path)
+    task = _create_task_with_result(service)
+    draft_id = task["items"][0]["product_draft_id"]
+    rows = service.preview_images._export_rows(
+        task["id"], [{
+            "product_draft_id": draft_id,
+            "manifest": {"main_asset_id": "", "carousel_asset_ids": [], "detail_asset_ids": ["detail"]},
+            "overrides": {},
+        }], {"detail": "https://selected.example.com/detail.jpg"}, "local",
+    )
+    assert rows[0]["preview_overrides"]["carousel_images"] == []
+    assert rows[0]["preview_overrides"]["main_image"] == "https://src.example.com/1.jpg"
+    assert _dxm_export_rows(rows[0])[0][18] == ""
+    for kind in ("apparel", "general"):
+        values = _miaoshou_row_values(rows[0], kind)
+        assert len(values) == 1
+        assert "cos.example.com/c" not in str(values)
+    service.repository.database.dispose()
+
+
+def test_omitted_carousel_override_still_uses_generated_images() -> None:
+    row = _base_result()
+    row["preview_overrides"] = {"title": "Custom title"}
+    assert _dxm_single_export_row(row, None)[18].splitlines() == row["carousel_image_paths"]
+
+
+def test_legacy_deleted_all_variants_cannot_export_default_sku() -> None:
+    row = {**_base_result(), "source_variants_deleted_all": True}
+    with pytest.raises(ValueError, match="没有保留的 SKU"):
+        _dxm_export_rows(row)
+    for kind in ("apparel", "general"):
+        with pytest.raises(ValueError, match="没有保留的 SKU"):
+            _miaoshou_row_values(row, kind)
+    row["source_variants_deleted_all"] = False
+    assert len(_dxm_export_rows(row)) == 1
+
+
+def test_draft_deleted_variant_is_only_grid_filled_with_zero_stock() -> None:
+    row = _base_result()
+    row["source_variant_records"] = [
+        {"sku_id": "bs", "attributes": {"Color": "Blue", "Size": "S"}},
+        {"sku_id": "bm", "attributes": {"Color": "Blue", "Size": "M"}},
+        {"sku_id": "rs", "attributes": {"Color": "Red", "Size": "S"}},
+    ]
+    row["source_variant_deleted_records"] = [
+        {"sku_id": "rm", "attributes": {"Color": "Red", "Size": "M"}},
+    ]
+    values = _dxm_export_rows(row)
+    assert len(values) == 4
+    deleted = next(value for value in values if value[5] == "Red" and value[7] == "M")
+    assert deleted[24] == 0
+    assert all(value[24] == 50 for value in values if value is not deleted)
+    assert len(_miaoshou_row_values(row, "general")) == 3
 
 
 def test_export_final_workbook_applies_overrides(tmp_path: Path) -> None:

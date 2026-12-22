@@ -866,6 +866,24 @@ def test_scene_qc_does_not_reject_missing_action_and_still_rejects_invalid_verdi
     assert notes == ["marketing:qc:hero-failed:invalid quality check response"]
 
 
+def test_marketing_candidate_qc_unavailable_fails_closed(monkeypatch):
+    from wh_local.modules.product_processing import doubao_ark, service as service_module
+
+    class BrokenArk:
+        def __init__(self, **_kwargs):
+            pass
+
+        def complete(self, *_args, **_kwargs):
+            raise RuntimeError("vision temporarily unavailable")
+
+    monkeypatch.setattr(service_module, "DoubaoArkClient", BrokenArk)
+    service = object.__new__(service_module.ProductProcessingService)
+    notes: list[str] = []
+
+    assert not service._marketing_verify_candidate(b"candidate", ["main-ref"], "S1", notes)
+    assert notes == ["marketing:qc:hero-error:ark direct key is not granted for this batch"]
+
+
 def test_person_usage_generation_and_qc_require_visible_cut(monkeypatch):
     svc = object.__new__(ProductProcessingService)
     svc.repository = _PromptRepository()
@@ -948,6 +966,10 @@ def test_marketing_action_reaches_normal_and_topup_render(templates, monkeypatch
     }
     for name, value in overrides.items():
         monkeypatch.setattr(svc, name, value)
+    from wh_local.modules.product_processing.domain import studio_poster
+    monkeypatch.setattr(studio_poster, "build_studio_draft", lambda *_a, **_k: b"draft")
+    monkeypatch.setattr(studio_poster, "studio_fusion_layout_issue", lambda *_a, **_k: "")
+    monkeypatch.setattr(studio_poster, "overlay_studio_fusion", lambda raw, *_a, **_k: raw)
 
     context = {}
     values, _ = svc._generate_marketing_images(

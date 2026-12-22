@@ -1,0 +1,11 @@
+{
+  "template": "set_cards",
+  "stage": "composed",
+  "image": "D:\\xiangmu2\\精选实测-剪刀\\逐版式\\set_cards.jpg",
+  "passed": false,
+  "issues": [
+    "Each per-size card only displays a cropped partial section of a scissors, rather than a complete scissors piece matching the card's size label",
+    "No complete small/medium/large scissors is shown as a whole product in its corresponding card, so set completeness for the 3-piece scissors set fails"
+  ],
+  "raw": "{\"pass\": false, \"issues\": [\"Each per-size card only displays a cropped partial section of a scissors, rather than a complete scissors piece matching the card's size label\", \"No complete small/medium/large scissors is shown as a whole product in its corresponding card, so set completeness for the 3-piece scissors set fails\"]}"
+}

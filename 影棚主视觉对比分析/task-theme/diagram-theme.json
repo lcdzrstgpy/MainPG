@@ -1,0 +1,191 @@
+{
+  "id": "studio-hero-critique",
+  "version": 1,
+  "tags": [
+    "task",
+    "evidence-backed"
+  ],
+  "brandEvidence": {
+    "name": "影棚主视觉对比分析",
+    "checkedAt": "2026-12-18",
+    "sources": [
+      {
+        "kind": "user-provided",
+        "reference": "用户上传参考图（银灰雾气 + 香槟金标题）与近期任务 headline_hero 输出（米色底 + 黑字）；颜色按参考图视觉方向取样，仅用于本次对比白板"
+      }
+    ],
+    "derivations": [
+      {
+        "role": "node.primary.text",
+        "method": "wcag-contrast-choice",
+        "basis": "Compared #FFFFFF and #0A0A0A on #9A7B4F; chose #0A0A0A."
+      },
+      {
+        "role": "data.labelRoles[0].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#C9CDD2",
+        "basis": "Compared #FFFFFF and #0A0A0A on #C9CDD2; chose #0A0A0A."
+      },
+      {
+        "role": "data.labelRoles[1].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#D7B27F",
+        "basis": "Compared #FFFFFF and #0A0A0A on #D7B27F; chose #0A0A0A."
+      },
+      {
+        "role": "data.labelRoles[2].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#B8B3AA",
+        "basis": "Compared #FFFFFF and #0A0A0A on #B8B3AA; chose #0A0A0A."
+      },
+      {
+        "role": "data.labelRoles[3].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#5F7D66",
+        "basis": "Compared #FFFFFF and #0A0A0A on #5F7D66; chose #FFFFFF."
+      },
+      {
+        "role": "data.labelRoles[4].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#3F7D5A",
+        "basis": "Compared #FFFFFF and #0A0A0A on #3F7D5A; chose #FFFFFF."
+      },
+      {
+        "role": "data.labelRoles[5].text",
+        "method": "wcag-contrast-choice",
+        "fill": "#B4553C",
+        "basis": "Compared #FFFFFF and #0A0A0A on #B4553C; chose #FFFFFF."
+      }
+    ]
+  },
+  "document": {
+    "background": "#FFFFFF",
+    "text": "#1F1C18",
+    "mutedText": "#6E675D",
+    "connector": "#9B9489",
+    "primaryConnector": "#9A7B4F"
+  },
+  "node": {
+    "neutral": {
+      "fill": "#FFFFFF",
+      "stroke": "#DDD7CC",
+      "text": "#1F1C18"
+    },
+    "primary": {
+      "fill": "#9A7B4F",
+      "stroke": "#9A7B4F",
+      "text": "#0A0A0A"
+    },
+    "emphasis": {
+      "fill": "#F0E7D8",
+      "stroke": "#9A7B4F",
+      "text": "#1F1C18"
+    },
+    "secondary": {
+      "fill": "#FAF8F4",
+      "stroke": "#DDD7CC",
+      "text": "#1F1C18"
+    }
+  },
+  "style": {
+    "shape": {
+      "roughness": 0,
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "fillStyle": "solid",
+      "opacity": 100,
+      "roundness": {
+        "type": 3
+      }
+    },
+    "text": {
+      "fontFamily": "helvetica",
+      "fontFamilyAliases": [
+        2,
+        "2"
+      ],
+      "codeFontFamily": "cascadia",
+      "codeFontFamilyAliases": [
+        3,
+        "3"
+      ],
+      "fontSize": 16,
+      "groupTitleFontSize": 20,
+      "titleFontSize": 28
+    },
+    "arrow": {
+      "roughness": 0,
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "opacity": 100,
+      "route": "straight",
+      "startArrowhead": null,
+      "endArrowhead": "triangle",
+      "roundness": null,
+      "elbowed": false
+    },
+    "allowed": {
+      "strokeWidths": [
+        1,
+        2
+      ],
+      "strokeStyles": [
+        "solid",
+        "dashed"
+      ],
+      "rectangleRoundnessTypes": [
+        null,
+        3
+      ],
+      "arrowRoutes": [
+        "straight",
+        "elbowed",
+        "curved"
+      ],
+      "arrowheads": [
+        null,
+        "triangle"
+      ]
+    }
+  },
+  "data": {
+    "accents": [
+      "#5F7D66"
+    ],
+    "other": "#B8B3AA",
+    "labelRoles": [
+      {
+        "fill": "#C9CDD2",
+        "text": "#0A0A0A"
+      },
+      {
+        "fill": "#D7B27F",
+        "text": "#0A0A0A"
+      },
+      {
+        "fill": "#B8B3AA",
+        "text": "#0A0A0A"
+      },
+      {
+        "fill": "#5F7D66",
+        "text": "#FFFFFF"
+      },
+      {
+        "fill": "#3F7D5A",
+        "text": "#FFFFFF"
+      },
+      {
+        "fill": "#B4553C",
+        "text": "#FFFFFF"
+      }
+    ]
+  },
+  "semantic": {
+    "success": "#3F7D5A",
+    "warning": "#B4553C"
+  },
+  "series": [
+    "#C9CDD2",
+    "#D7B27F"
+  ]
+}

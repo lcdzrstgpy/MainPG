@@ -1,0 +1,33 @@
+{
+  "new_image_submissions": 3,
+  "verification_scope": "仅单品卖点焦点；生产照片提示词、HTML排版和真实视觉质检；未执行完整任务入库及计费结算",
+  "rotation": "按商品标题种子稳定分配scene/studio/stack；同商品重跑固定，生活场景与纯白模板覆盖前两种风格",
+  "manual_review": {
+    "scene": "商品完整，背景边缘为羽化过渡；模型design_review的硬接缝布尔值与其文字说明矛盾，保留原响应，不按该布尔值作最终结论",
+    "studio": "文案在左，商品在右下，三张对应特写在底部；模型将标题位置描述为above_main_product，位置判断不准确",
+    "stack": "标题、副标题、规格标签均在主图上方，卖点横条位于主图下方；短标题右侧仍保留呼吸空间",
+    "palette": "强调色优先商品主色，中性商品回退品类色；红绿商品取色及三结构样式回归已通过"
+  },
+  "checks": {"backend_tests_passed":371,"frontend_tests_passed":14,"diff_check":"passed"},
+  "details": "复用上一轮3张新生成并已审核的真实部位特写",
+  "results": [
+    {
+      "layout": "scene",
+      "passed": true,
+      "issues": [],
+      "design_review": "{\"headline_readable\": true, \"product_complete\": true, \"detail_labels_readable\": true, \"obvious_hard_rectangular_photo_seam\": true, \"excessive_empty_middle\": false, \"title_position\": \"left_of_main_product\", \"issue\": \"Large photo has a soft feathered edge rather than a hard rectangular cutout.\"}"
+    },
+    {
+      "layout": "studio",
+      "passed": true,
+      "issues": [],
+      "design_review": "{\"headline_readable\": true, \"product_complete\": true, \"detail_labels_readable\": true, \"obvious_hard_rectangular_photo_seam\": false, \"excessive_empty_middle\": false, \"title_position\": \"above_main_product\", \"issue\": \"Adequate layout, no major visible defects found.\"}"
+    },
+    {
+      "layout": "stack",
+      "passed": true,
+      "issues": [],
+      "design_review": "{\n  \"headline_readable\": true,\n  \"product_complete\": true,\n  \"detail_labels_readable\": true,\n  \"obvious_hard_rectangular_photo_seam\": false,\n  \"excessive_empty_middle\": false,\n  \"title_position\": \"above_main_product\",\n  \"issue\": \"Upper text block is top-left aligned, leaving large empty right area next to headline.\"\n}"
+    }
+  ]
+}

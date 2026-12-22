@@ -33,20 +33,21 @@ BAND_MAX_RATIO = 0.38
 # 生图时给每个结构预留的构图区（英文，直接拼进生图提示词）。
 SKELETON_SPACE: dict[str, str] = {
     "S1": (
-        "the product occupies only the upper 60% of the frame, the bottom 35% is clean "
-        "empty floor continuing the same surface, no props and nothing else in it"
+        "the product occupies the right 62% of the upper 64% of the frame; keep the top-left "
+        "area and bottom 36% as clean uncluttered background, with no props"
     ),
     "S2": (
-        "the product is centred inside the left 60% of the frame, the right 40% is clean "
+        "the product is centred inside the left 58% of the frame, the right 42% is clean "
         "seamless background with nothing in it"
     ),
     "S3": (
-        "the complete product is large and dominant in the central 58% of the frame; reserve "
-        "only the top 24% for a clean headline area and the bottom 10% for a subtle shadow"
+        "the product is large and dominant, filling the central 58% of the frame while staying "
+        "fully visible; reserve only the top 24% for a clean headline area and the bottom 10% "
+        "for a subtle shadow"
     ),
     "S4": (
-        "the product is centred with generous even empty margins on all four sides, "
-        "the whole product fully visible and nothing else in the frame"
+        "the product is centred with generous even margins on all four sides, the whole "
+        "product fully visible and nothing else in the frame"
     ),
 }
 
@@ -81,16 +82,16 @@ MAX_ITEMS: dict[str, int] = {"S1": 4, "S2": 6, "S3": 4, "S4": 4}
 
 # 本地影棚背景。每项是完整的 CSS background 值，可独立用于任一影棚版式。
 STUDIO_BACKDROPS: dict[str, str] = {
-    "porcelain_sweep": "radial-gradient(ellipse at 48% 28%, #fffdf8, transparent 66%), linear-gradient(165deg, #e9e1d4, #c7b9a6)",
-    "charcoal_spotlight": "radial-gradient(ellipse at 34% 22%, #626969, #303638 54%, #161b20 94%)",
-    "sage_cyclorama": "linear-gradient(163deg, transparent 66%, #73877b55 66.5%, transparent 88%), linear-gradient(130deg, #e2e9db, #98ad9e)",
-    "sandstone_planes": "linear-gradient(148deg, #f1dfc8 42%, transparent 42.3%), linear-gradient(22deg, #bd9976 31%, #dbbe9b 31.4%)",
-    "blue_hour": "radial-gradient(ellipse at 73% 15%, #d0e6f1 0%, transparent 56%), linear-gradient(155deg, #809cb3, #3e546c)",
-    "plaster_ribs": "repeating-linear-gradient(90deg, #ffffff00 0%, #ffffff00 2.8%, #856d5f16 3.1%, #ffffff35 3.5%), linear-gradient(135deg, #f4e8e1, #cdaea0)",
-    "lavender_arc": "radial-gradient(ellipse at 12% 100%, #b9afcb 49%, #e6e1ed 49.4%, #d4cce1 67%, #a39bb7 67.4%)",
-    "ochre_fold": "conic-gradient(from 42deg at 73% 76%, #e4bb77, #bd814c, #d8a06a, #f5d8a6, #e4bb77)",
-    "silver_bounce": "linear-gradient(115deg, #a4afb9 5%, #eff1f2 40%, #cdd4da 65%, #f5f6f7 100%)",
-    "green_velvet": "linear-gradient(0deg, #243832 0%, transparent 35%), radial-gradient(ellipse at 70% 15%, #789688, #2d4942 68%, #1b302d)",
+    "porcelain_sweep": "radial-gradient(ellipse at 48% 30%, #fffdf8 0%, #f4eee3 58%, transparent 78%), linear-gradient(150deg, #f8f1e5, #ddd5c6)",
+    "charcoal_spotlight": "radial-gradient(ellipse at 50% 42%, #66696b 0%, #3b3e40 48%, #1c1e20 100%)",
+    "sage_cyclorama": "radial-gradient(ellipse at 48% 38%, #dce4d7 0%, #c0cdbd 54%, transparent 82%), linear-gradient(145deg, #d9e0d0, #98aa9b)",
+    "sandstone_planes": "radial-gradient(ellipse at 46% 35%, #f3e2c8 0%, #e4cbaa 58%, transparent 82%), linear-gradient(150deg, #ead7b9, #c5a581)",
+    "blue_hour": "radial-gradient(ellipse at 44% 34%, #405e84 0%, #233d63 50%, transparent 82%), linear-gradient(145deg, #19365d, #071a35)",
+    "plaster_ribs": "radial-gradient(ellipse at 48% 34%, #fff9ef 0%, #eee5d8 56%, transparent 82%), linear-gradient(145deg, #f0e5d5, #cfc5b7)",
+    "lavender_arc": "radial-gradient(ellipse at 48% 38%, #eef0f0 0%, #d7d9d8 56%, transparent 82%), linear-gradient(145deg, #e5e6e4, #b5b7b4)",
+    "ochre_fold": "radial-gradient(ellipse at 48% 36%, #f1f2ef 0%, #dfe1de 58%, transparent 82%), linear-gradient(145deg, #e5e6e2, #bfc2bf)",
+    "silver_bounce": "radial-gradient(ellipse at 46% 34%, #c1d3e4 0%, #9eb4cd 56%, transparent 82%), linear-gradient(145deg, #b7c9dc, #718aa5)",
+    "green_velvet": "radial-gradient(ellipse at 50% 42%, #5a5d60 0%, #303338 48%, #101215 100%)",
 }
 
 STUDIO_LAYOUTS: tuple[str, ...] = ("caption_below", "caption_right", "headline_above")

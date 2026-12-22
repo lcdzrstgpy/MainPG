@@ -367,6 +367,10 @@ def _variant_grid_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     seen1: set[str] = set()
     seen2: set[str] = set()
     all_combos: set[tuple[str, str]] = set()
+    for removed in row.get("source_variant_deleted_records") or []:
+        values = _grid_export_axis_values(row, removed, translations)
+        if len(values) == 2:
+            all_combos.add((_grid_value_key(values[0][1]), _grid_value_key(values[1][1])))
     exported_combos: set[tuple[str, str]] = set()
     for record in records:
         # 人工改过规格显示名的记录，导出时两个值都会写成该显示名，网格口径已失真。
@@ -653,6 +657,8 @@ def _dxm_export_rows(row: dict[str, Any]) -> list[list[Any]]:
     variant_records = row.get("source_variant_records") or []
     records = [item for item in variant_records if isinstance(item, dict)]
     if not records:
+        if row.get("source_variants_deleted_all"):
+            raise ValueError("没有保留的 SKU，请先恢复规格或重新采集")
         return [_dxm_single_export_row(row, None)]
     # 预检侧整行剔除的 SKU 规格：该变种不产生任何导出行（商品仍保留其余变种）。
     excluded = _excluded_variant_keys(row)
@@ -756,8 +762,8 @@ def _dxm_single_export_row(row: dict[str, Any], variant: dict[str, Any] | None) 
         )
         main_image = override_main if _is_http_url(override_main) else next(iter(carousel_urls), "")
         material_images = main_image
-    elif override_carousel:
-        # 纯旧版整组轮播图覆盖保持原语义，但只保留可上架的 http(s) 地址。
+    elif "carousel_images" in preview_overrides:
+        # 显式空清单表示删除全部轮播，不能回退到旧图或来源图。
         carousel_urls = _http_urls(override_carousel)
         main_image = override_main if _is_http_url(override_main) else next(iter(carousel_urls), "")
         material_images = main_image
@@ -1406,6 +1412,8 @@ def _miaoshou_row_values(row: dict[str, Any], kind: str) -> list[dict[int, Any]]
     variant_records = [
         item for item in (row.get("source_variant_records") or []) if isinstance(item, dict)
     ]
+    if not variant_records and row.get("source_variants_deleted_all"):
+        raise ValueError("没有保留的 SKU，请先恢复规格或重新采集")
     targets: list[dict[str, Any] | None] = [None] if not variant_records else variant_records
     # 与店小秘同口径：预检侧整行剔除的 SKU 不产生妙手行。
     excluded = _excluded_variant_keys(row)

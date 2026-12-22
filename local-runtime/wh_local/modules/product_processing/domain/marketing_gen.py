@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from typing import Any, Callable, Sequence
 
@@ -197,10 +198,9 @@ _EMPTY_PRODUCT = (
 
 _COMPOSITIONS: dict[str, str] = {
     "headline_hero": (
-        "Square studio photograph of the exact product in the reference images, one complete product "
-        "large and dominant in frame against a seamless clean backdrop. Keep only a small clear area "
-        "above the subject for one short title. No room, furniture, window, props or blurred environment. "
-        "Realistic materials."
+        "Square isolated full-product clean studio photograph of the exact product in the reference images. "
+        "Use a seamless clean backdrop, generous all-side space. No added text, room, furniture, window, "
+        "props or blurred environment."
     ),
     "action_proof": (
         "Square macro photo of the exact product in the reference images, working end in sharp "
@@ -243,13 +243,13 @@ _COMPOSITIONS: dict[str, str] = {
         "with truthful close material texture, real thickness and physically plausible finish; "
         "no invented wear, coating or surface treatment."
     ),
-    # 信息图 A：商品在右半幅，左半幅留干净背景给文案与左下角小卡。
+    # 信息图 A：完整商品照片由本地按 scene / studio / stack 三结构排版。
     "infographic_hero": (
-        "Square studio product photo of the exact product in the reference images, shown in a bold "
-        "vertical presentation and filling most of the canvas while remaining fully visible. Use a "
-        "bright soft white or pale neutral seamless studio background with a gentle contact shadow; "
-        "no dark brown or charcoal backdrop, no large empty side panel, no props. Soft even studio "
-        "light, natural colour, crisp realistic materials."
+        "Square studio product photo of the exact product in the reference images, the whole product "
+        "centred, large and complete. Clean pale neutral seamless studio background, gentle contact "
+        "shadow, soft even studio light, natural colour, crisp realistic materials. "
+        "The product will be tightly cropped and placed on the right during local composition; "
+        "do not reserve copy areas or shrink the product. No props or added text."
     ),
     # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜、优先不露脸。
     "infographic_details": (
@@ -268,16 +268,27 @@ _COMPOSITIONS: dict[str, str] = {
     ),
 }
 
-# 明亮品类（包袋/美妆/家居等）的信息图构图：留白位置不变，背景换成亮调影棚，
-# 不能再沿用五金工具的暗黑工业风。共通模板可按用户选择覆盖。
+_INFOGRAPHIC_HERO_COMPOSITIONS = {
+    "scene": (
+        "Square lifestyle product photo of the exact product in the reference images on a natural "
+        "everyday tabletop in soft natural window light. Keep the whole product large and complete, "
+        "with realistic materials and a grounded contact shadow. The scene transitions smoothly "
+        "toward the left into a quiet pale background for local copy, without a photo frame, "
+        "hard border, inset photo or collage. No added text."
+    ),
+    "studio": _COMPOSITIONS["infographic_hero"],
+    "stack": (
+        "Square studio product photo of the exact product in the reference images, the whole product "
+        "centred, large and complete on a clean pale neutral seamless studio background. Soft even "
+        "light, natural colour, crisp realistic materials and a gentle contact shadow. The headline "
+        "will be placed above the product during local composition; do not reserve headline space "
+        "or shrink the product. No props or added text."
+    ),
+}
+
+# 使用场景图按用户选择覆盖背景风格。
 _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     "bright": {
-        "infographic_hero": (
-            "Square studio product photo of the exact product in the reference images, shown in a "
-            "bold vertical presentation and filling most of the canvas while fully visible. Bright "
-            "pale seamless studio background, gentle contact shadow, no side text panel or props; "
-            "strong subject separation, rich realistic texture and colour, never washed out."
-        ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
             "complete product is the focal point in a bright airy everyday scene with soft natural window "
@@ -287,12 +298,6 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
         ),
     },
     "white": {
-        "infographic_hero": (
-            "Square studio product photo of the exact product in the reference images, shown in a "
-            "bold vertical presentation and filling most of the canvas while fully visible. Pure "
-            "white seamless background, crisp edges and a gentle contact shadow; no side text "
-            "panel, props or large empty areas."
-        ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
             "complete product is the focal point in a clean minimal everyday scene with pale neutral "
@@ -301,12 +306,6 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
         ),
     },
     "lifestyle": {
-        "infographic_hero": (
-            "Square studio product photo of the exact product in the reference images, shown in a "
-            "bold vertical presentation and filling most of the canvas while fully visible. Use a "
-            "bright pale neutral studio background with soft natural daylight and a gentle contact "
-            "shadow; no side text panel, dark backdrop, props or large empty areas."
-        ),
         "infographic_details": (
             "Square lifestyle photograph of the exact product in the reference images, the "
             "complete product is the focal point in a warm believable home or outdoor scene with golden "
@@ -322,6 +321,16 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
 from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT, REMOVE_RETAIL  # noqa: PLC0415
 
 _TAG_STRIP_RULE = f"{KEEP_ON_PRODUCT}. {REMOVE_RETAIL}. "
+_MARKINGS_RULE = (
+    f"{KEEP_ON_PRODUCT}. Preserve clearly visible physical product markings. Judge at normal "
+    "listing display size: tolerate small engraved, printed or embossed markings that are blurred, "
+    "low-resolution, partially illegible, slightly simplified, mis-rendered or omitted at small "
+    "display scale, including tiny size or model numbers, without failing an otherwise faithful "
+    "product. Fail only when a prominent clearly legible brand or model text is replaced by "
+    "different legible text, when product lettering is grossly garbled, or when added advertising "
+    "text, captions, watermarks or invented logos appear. Physical product text must never be erased "
+    "to pass a text gate. The hard gate for added Chinese text is separate from physical product markings."
+)
 
 MEDIA_RULES = (
     "Reproduce the product exactly: same shape, parts, colours and markings. Never "
@@ -332,7 +341,8 @@ MEDIA_RULES = (
     + "Remove stickers and "
     "flame graphics from the reference. A person may wear or use the product. Cast a White or "
     "Black adult for the US market. Keep the face out of view or cover it with a mask, "
-    "sunglasses, a scarf or a hat brim. Keep the product the focal point. Photorealistic."
+    "sunglasses, a scarf or a hat brim. An obscured face is allowed; no visible recognizable "
+    "face. Keep the product the focal point. Photorealistic."
 )
 
 # 纯商品口径：白底主图与套装模式专用（见上方注释）。
@@ -465,6 +475,17 @@ def resolve_style_template(value: str, category_id: str) -> str:
     return "bright"
 
 
+def infographic_hero_layout(seed: int, style_template: str = "auto", category_id: str = "") -> str:
+    layout = ("scene", "studio", "stack")[seed % 3]
+    style = resolve_style_template(style_template, category_id)
+    if layout != "stack":
+        if style == "lifestyle":
+            return "scene"
+        if style == "white":
+            return "studio"
+    return layout
+
+
 def style_is_bright(style: str) -> bool:
     return str(style or "").strip().lower() in _BRIGHT_STYLES
 
@@ -535,26 +556,6 @@ def _promo_fragment(category_id: str, style_template: str = "auto") -> str:
         "detail, the product is clearly the brightest object and never underexposed. "
         "Avoid clutter."
     )
-_PROMO_SPACE = {
-    "S1": (
-        "the product occupies the right 62% of the upper 64% of the frame, the top-left "
-        "area and the bottom 36% are clean uncluttered background with nothing in them"
-    ),
-    "S2": (
-        "the product is centred inside the left 58% of the frame, the right 42% is clean "
-        "seamless background with nothing in it"
-    ),
-    "S3": (
-        "the product is large and dominant, filling the central 58% of the frame while staying "
-        "fully visible; reserve only the top 24% for a clean headline area and the bottom 10% "
-        "for a subtle shadow, with no extra objects"
-    ),
-    "S4": (
-        "the product is centred with generous even margins, the whole product fully visible "
-        "on a clean seamless background with nothing else in the frame"
-    ),
-}
-
 _SELECT_SYSTEM = (
     "You are an e-commerce photo editor choosing the best frame from several AI attempts."
 )
@@ -564,17 +565,16 @@ Candidates are photographic product layers, NOT finished marketing layouts.
 References provide product identity only: ignore their advertising text, graphic layout,
 borders, badges and collage; never reward a candidate for copying those elements.
 Do not require headlines, text bands, text columns, photo-card frames or marketing copy.
-Ignore brand text, logos, engraved model numbers and printed markings: their absence,
-blur or altered spelling is NOT a failure.
+@@MARKINGS@@
 Compare every candidate with them: shape, parts, colours and proportions must match.
 Then pick the single best candidate. Judge by:
 1. product fidelity — same product as the reference, no missing or extra parts; slight deformation,
    camera-angle or placement changes, and pose changes of flexible parts (ties, straps, laces, fabric folds)
-   are acceptable. Brand/logo/engraving/printed-text differences are secondary and are not failures.
-   Reject only substantive design changes to shape, structural parts, colour or piece counts.
-2. detail correctness — small features exactly as the reference: holes stay round
-   (a round hole is NEVER a slot, notch or split), hole and part counts match,
-   small-feature shapes and proportions are right
+   are acceptable. Preserve readable physical product markings as required below.
+   Reject substantive design changes to shape, structural parts, colour or piece counts.
+2. detail correctness — preserve clearly visible functional parts. Minor small-feature
+   differences due to blur, perspective, light or reflections are acceptable;
+   reject only clearly wrong or missing functional structures
 3. cleanliness — no extra objects, added text, artifacts, price tags, retail paper swing tags
    or barcode stickers. Do not require missing temporary retail materials as part of the product.
    Preserve attached decorative charms, leather ornaments and functional hardware, including parts
@@ -593,8 +593,10 @@ Return ONLY JSON: {"best": <0-based index>, "scores": [<score 0-10 per image in 
 _PEOPLE_RULE = (
     "people rule — use only a person with clearly White or Black American-market visible "
     "appearance; never use an East Asian-looking face. A person wearing or using the product "
-    "is acceptable. Prefer the face out of view, but a visible face or full body is allowed. "
-    "Judge visible facial features and skin tone only when present; do not infer citizenship or "
+    "is acceptable when the intended product use permits people. Prefer the face out of view; "
+    "an obscured face is allowed, but a visible recognizable face fails. A full body is allowed "
+    "only with the face out of view or obscured. Judge visible skin tone and other appearance "
+    "only when present; do not infer citizenship or "
     "nationality from appearance. Actual wearing or use does not require visible hands or arms."
 )
 
@@ -639,41 +641,64 @@ def _apply_people_rule(text: str, people_ok: bool) -> str:
 
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 _TEMPLATE_JUDGE_HINTS = {
-    "headline_hero": "a single large product on a seamless studio backdrop, with no room or environment",
-    "infographic_hero": "a large complete product filling most of a vertical photo area; the photo layer has no lettering, inset cards or large empty side panel",
-    "infographic_details": "a believable real use or wearing scene with the product as focal point; prefer no visible face, but a face is allowed",
+    "headline_hero": "an isolated complete full-product photograph on a clean seamless studio backdrop with generous all-side space and no text, room or environment; the product is cut out and recomposed locally, so no generic S1-S4 empty-space reservation is required",
+    "infographic_hero": "a complete large product in a natural tabletop scene with window light and a smooth background transition, or centred on a clean pale studio background; local composition handles scene, studio and stack layouts, so no fixed left/right placement, copy-area reservation or generic S1-S4 spacing is required; no lettering, photo frame or inset cards in the photo layer",
+    "infographic_details": "a believable real use or wearing scene with the complete product as focal point; prefer the face out of view, an obscured face is allowed, but a visible recognizable face fails",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
     "material_macro": "clean commercial product photography with truthful material texture; material details are photographic evidence, not invented finish",
 }
 
 
 def template_judge_hint(template: str, skeleton: str = "") -> str:
-    """Combine template-specific photo intent with the selected photo safe area."""
-    intent = _TEMPLATE_JUDGE_HINTS.get(str(template or ""), "")
+    """Combine photo intent with safe areas only when the template uses them."""
+    key = str(template or "")
+    if key == "feature_cards":
+        return (
+            "a clean complete main product photo for locally added detail cards and numbered locators; "
+            "no annotations are required in the photo layer; no generic S1-S4 empty-space reservation is required"
+        )
+    intent = _TEMPLATE_JUDGE_HINTS.get(key, "")
     from .layout_variants import judge_hint  # noqa: PLC0415
 
-    space = judge_hint(skeleton)
+    space = "" if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main"} else judge_hint(skeleton)
     return "; ".join(part for part in (intent, space) if part) or _DEFAULT_JUDGE_HINT
 
-# 成图/候选终检：严格按参考图核对商品，再检查排版。
-_QC_SYSTEM = (
-    "You are a strict e-commerce listing image QA reviewer. "
-    "You compare the generated image with the real product reference and reject "
-    "anything that changed the product or broke the layout."
+_QC_TOLERANCE = (
+    "\nACCEPTANCE THRESHOLD: Judge at normal listing viewing size, not by pixel-level inspection. "
+    "Pass a recognizable, usable image of the correct product. Background style, lighting mood, "
+    "unused space, exact placement, margins, mild softness, minor surface or texture differences, "
+    "and small perspective differences are preferences, not rejection reasons. "
+    "Minor edge contact or slight cropping of a nonessential edge is acceptable when the product "
+    "and its key functional parts remain clear. Small labels may be less readable if the headline "
+    "and main product remain understandable. Do not fail solely for departures from the suggested "
+    "layout or photo-space hint. Require a clear visible defect before rejecting; do not infer "
+    "missing or changed small features from blur, reflections or shadows. Still reject a wrong "
+    "product, missing or extra set pieces, obvious deformation, clipping or erasure of key functional "
+    "parts, or copy that makes the main product unrecognizable. Small hardware, screws, pivots, "
+    "rivets, stitch or groove counts, slot widths and tiny surface marks are minor details; do not "
+    "fail for small differences unless a key functional part is obviously missing, deformed or "
+    "redesigned. Natural use poses (for example scissor blades open or closed, levers moved) and "
+    "partial hand occlusion are not failures. Keep explicit people and product marking rules in "
+    "force. Return only material issues, not suggestions for improvement.\n"
 )
-_QC_USER = """Image 1 is the REAL product reference. The last image is the image under review.
-Check all of them:
+
+
+_QC_SYSTEM = (
+    "You are an e-commerce listing image QA reviewer. "
+    "You compare the generated image with the real product reference and reject "
+    "substantive product changes or unusable layouts; minor tolerated differences "
+    "listed below are not failures."
+)
+_QC_USER = """The first image is the primary REAL product reference. Any following images before the last are additional real references of the same product. The last image is the image under review.
+Check all references before assessing the image under review:
 1. product fidelity — same shape, parts, colours and proportions; no missing or extra parts.
    Tolerance for minor differences: small pose/orientation changes of flexible parts (ties, straps,
    laces, cords, fabric folds), slight deformation, camera angle, placement and perspective are NOT
-   failures. Brand text, logos, engravings and tiny printed markings may be blurred or differ and are
-   not failures. Only fail for missing, extra or merged parts, substantive shape/structure changes,
+   failures. Fail for missing, extra or merged parts, substantive shape/structure changes,
    changed part counts, or genuinely wrong product colours.
    Lighting, white-balance shifts and minor perspective differences are allowed; do not
-   mistake them for a different product colour or structural error. Ignore tiny brand, engraving
-   or printed-marking differences when judging both the candidate photo and composed image.
-   Ignore brand text, logos, engraved model numbers and printed markings: AI re-shooting is NOT expected
-   to reproduce them, and their absence, blur or altered spelling is NOT a failure.
+   mistake them for a different product colour or structural error.
+   @@MARKINGS@@
    Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.
    Temporary retail tags, price labels, barcode stickers and packaging must be absent. Check their
    absence as cleanliness, never as a missing product part. Preserve actual attached decorative
@@ -730,27 +755,28 @@ def _qc_messages(
     *,
     photo_layer: bool = False,
     usage_action: str = "",
+    template: str = "",
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
-    for url in list(reference_urls or [])[:1]:
+    for url in list(reference_urls or [])[:3]:
         content.append({"type": "image_url", "image_url": {"url": url}})
     content.append({"type": "image_url", "image_url": {"url": reviewed_url}})
     sk = str(skeleton or "S1").strip().upper()
-    rule = _QC_USER
+    rule = _QC_USER + _QC_TOLERANCE
     if usage_action:
         rule = rule.replace(
             "\n\nReturn ONLY JSON", f"\n{usage_action_qc_rule(usage_action)}\nReturn ONLY JSON",
         )
+    independent_photo = photo_layer and template in {"headline_hero", "infographic_hero", "infographic_details", "feature_cards"}
     hints = _QC_SKELETON_HINTS
     if photo_layer:
         hints = _PHOTO_SKELETON_HINTS
-        rule = rule.replace(
-            "Check all of them:",
+        rule = (
             "This is a photographic product layer, NOT a finished marketing layout. "
             "Reference advertising text, layout, borders, badges and collage are not targets "
             "to reproduce. Do not require a headline, brand, text band, text column or "
             "photo-card frame; typography is added separately during local composition. "
-            "Check only the product and photographic composition:",
+            "Check only the product and photographic composition.\n\n" + rule
         ).replace(
             "2. text safety — no text or graphic covers the product; labels do not overflow the canvas\n"
             "3. legibility — headline and labels are readable at listing size\n"
@@ -759,14 +785,25 @@ def _qc_messages(
             "3. framing — the product is fully visible, never cropped, with usable empty margins.\n"
             "4. composition — @@SKELETON@@; reserved areas are plain background, not rendered typography.",
         )
+        if independent_photo:
+            rule = rule.replace(
+                "3. framing — the product is fully visible, never cropped, with usable empty margins.",
+                "3. framing — the complete product is fully visible, never cropped; no generic "
+                "S1-S4 empty margins or text-panel space are required; use the template-specific "
+                "background and spacing requirements below as photographic guidance, not rejection "
+                "criteria for blank space, margins or camera angle alone.",
+            ).replace(
+                "4. composition — @@SKELETON@@; reserved areas are plain background, not rendered typography.",
+                "4. composition — @@SKELETON@@. Assess this template's photographic intent, "
+                "not generic S1-S4 placement or reserved copy areas.",
+            )
+    composition_hint = template_judge_hint(template, "") if independent_photo else hints.get(sk, _DEFAULT_JUDGE_HINT)
     content.append(
         {
             "type": "text",
             "text": _apply_people_rule(
                 _apply_set_rule(
-                    rule.replace(
-                        "@@SKELETON@@", hints.get(sk, _DEFAULT_JUDGE_HINT)
-                    ),
+                    rule.replace("@@SKELETON@@", composition_hint).replace("@@MARKINGS@@", _MARKINGS_RULE),
                     set_count,
                     _QC_SET_RULE,
                 ),
@@ -774,8 +811,11 @@ def _qc_messages(
             ),
         }
     )
+    system = _PHOTO_QC_SYSTEM if photo_layer else _QC_SYSTEM
+    if independent_photo:
+        system = system.replace("completeness, empty space and no added text", "completeness and no added text")
     return [
-        {"role": "system", "content": _PHOTO_QC_SYSTEM if photo_layer else _QC_SYSTEM},
+        {"role": "system", "content": system},
         {"role": "user", "content": content},
     ]
 
@@ -788,11 +828,12 @@ def verify_candidate_messages(
     people_ok: bool = False,
     *,
     usage_action: str = "",
+    template: str = "",
 ) -> list[dict[str, Any]]:
     """构造候选 hero 的视觉终检消息。"""
     return _qc_messages(
         reference_urls, candidate_url, skeleton, set_count, people_ok,
-        photo_layer=True, usage_action=usage_action,
+        photo_layer=True, usage_action=usage_action, template=template,
     )
 
 
@@ -815,15 +856,23 @@ def verify_composed_messages(
     rule = rule.replace(
         "Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.",
         "This is a locally composed marketing layout. Headline, benefit copy, numbered "
-        "part markers and detail thumbnails are intentional and allowed. Small numbered "
+        "part markers and detail thumbnails are intentional and allowed. Small decorative or "
+        "semantic icons for benefits and detail cards (including wrench icons), ribbons, badges "
+        "and a separately composed background scene are also intentional and allowed. These "
+        "layout elements do not need to exist physically on the real product or reference photo; "
+        "do not count a graphic icon as an extra product or physical part. Small numbered "
         "markers may sit on the relevant product parts if they do not obscure key structure. "
+        "Judge whether any overlay actually obscures key product structure; placement in a "
+        "detail card corner or over empty background alone is not a failure. "
         "Reject fabricated product lettering or copy obscuring key structure, "
-        "not legitimate marketing typography."
+        "not legitimate marketing typography or layout graphics. Still reject missing, extra "
+        "or merged physical parts, changed part counts or substantive structural changes."
     )
     rule = rule.replace(
         "2. text safety — no text or graphic covers the product; labels do not overflow the canvas",
         "2. text safety — text and graphics must not obscure key product structure; small "
-        "numbered part markers on the product are allowed. Labels do not overflow the canvas",
+        "numbered part markers on the product are allowed. Benefit/detail icons, ribbons and "
+        "badges are allowed when they do not obscure key structure. Labels do not overflow the canvas",
     )
     rule += (
         "\nCOMPLETENESS: Inspect the main product photo, not the detail thumbnails. "
@@ -832,22 +881,60 @@ def verify_composed_messages(
         "decorative details alone is not a failure. Do not confuse deliberate close-up "
         "thumbnails with the main product photo."
     )
-    if template == "infographic_hero":
+    if template == "headline_hero":
         rule = rule.replace(
             "4. layout — the image matches the "
-            + _QC_SKELETON_HINTS.get(str(skeleton).upper(), "the chosen layout")
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
+            + " layout and keeps the product complete.",
+            "4. layout — a studio poster with a complete product on a clean studio background, "
+            "with readable copy separate from key product structure. AI-integrated photography "
+            "and local composition are both allowed. Prefer copy on the left and product on the right; "
+            "wrapping a headline across multiple lines is allowed. "
+            "Also accept caption_below (caption below the product), "
+            "caption_right (caption to the right of the product), or headline_above "
+            "(headline above the product). Do not require a generic S1-S4 arrangement, "
+            "a photo-card frame, generous even photo margins, or text both above and below."
+        )
+    elif template.startswith("set_"):
+        rule = rule.replace(
+            "4. layout — the image matches the "
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
+            + " layout and keeps the product complete.",
+            "4. layout — a product-set marketing layout with readable copy. Do not require "
+            "a generic S1-S4 arrangement. In a family, scene, or lineup layout, every main "
+            "product piece must be complete. In per-piece cards, each card must show one "
+            "complete named piece, not a cropped detail. In a value comparison, repeated "
+            "views of the same pieces are allowed, but each piece must retain its original "
+            "structure and opaque materials. Reject erased or transparent blades, background "
+            "remnants, unrelated source props, and truncated pieces."
+        )
+    elif template == "infographic_hero":
+        rule = rule.replace(
+            "4. layout — the image matches the "
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
             + " layout and keeps the product complete.",
             "4. layout — a complete main product photo with readable benefit copy and "
-            "1-3 reliable real-detail close-up cards. Accept the actual number of reliable "
+            "1-3 reliable real-detail close-up cards. Accept all three local layouts: scene "
+            "(a natural scene with copy on the left and the product on the right), studio "
+            "(a clean studio product on the right with copy on the left), or stack "
+            "(headline above, complete product in the middle, a benefit strip below the product "
+            "and detail cards at the bottom). Accept the actual number of reliable "
             "cards shown; do not demand three cards or invent missing details. Visible "
             "blank or unreliable cards fail; do not require a generic S1-S4 arrangement. "
             "For defects confined to one card, prefix the issue with Detail card N, "
-            "numbered from left to right starting at 1. Report any main photo defect separately."
+            "numbered from left to right starting at 1. Report any main photo defect separately. "
+            "Detail cards use BASIC LOCAL FIDELITY acceptance: the target part must be visible, "
+            "the product and colour must match, with no obvious missing, extra, melted or "
+            "misconnected parts or added advertising text. Allow natural angle, lighting, "
+            "white balance, background, depth-of-field and minor texture differences. "
+            "Close-ups need not show a complete product. Do not apply main-photo completeness "
+            "or poster layout requirements to a detail card. Inspect card-label pairing, "
+            "readability and obvious contradictions; do not reject harmless microtexture differences."
         )
     elif template == "infographic_details":
         rule = rule.replace(
             "4. layout — the image matches the "
-            + _QC_SKELETON_HINTS.get(str(skeleton).upper(), "the chosen layout")
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
             + " layout and keeps the product complete.",
             "4. layout — a complete lifestyle product photo with a readable benefit caption; "
             "do not require a generic S1-S4 arrangement."
@@ -855,13 +942,15 @@ def verify_composed_messages(
     if template == "feature_cards":
         rule = rule.replace(
             "4. layout — the image matches the "
-            + _QC_SKELETON_HINTS.get(str(skeleton).upper(), "the chosen layout")
+            + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
             + " layout and keeps the product complete.",
-            "4. layout — a complete hero product and readable copy. If no close-up cards are "
-            "shown, accept a complete hero with a separate caption and no markers. If cards "
-            "are shown, check that they show real parts of the product and reject any card depicting "
-            "unrelated props or the wearer's jewelry. When the hero has markers, match them to the "
-            "physical product parts shown. Do not demand a generic S1-S4 layout. "
+            "4. layout — a complete hero product, readable copy, and at least one real detail "
+            "close-up card of the same product, paired with at least one accurate numbered part locator "
+            "on the hero. Reject a hero-only layout, missing detail cards, absent numbered part locators, "
+            "or unpaired details and locators. A layout without markers must never pass. Each shown "
+            "detail card must match its accurate locator and depict the corresponding physical "
+            "product part; reject cards showing unrelated props or the wearer's jewelry. Do not "
+            "demand a generic S1-S4 layout. "
             "A circular number matching a numbered detail card is a layout overlay, even if "
             "it sits directly on a charm, tag, or strap. Ignore that overlay when comparing "
             "physical markings; still report it if it obscures key structure, and reject any "
@@ -876,21 +965,32 @@ def verify_composed_messages(
     return messages
 
 
+def _iter_json_values(text: str) -> list[Any]:
+    """从模型回复里稳健提取 JSON 值：容忍代码围栏、前后说明和多个对象。"""
+    import json
+
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    for match in re.finditer(r"[\[{]", raw):
+        try:
+            value, _end = decoder.raw_decode(raw, match.start())
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if value not in values:
+            values.append(value)
+    return values
+
+
 def parse_qc_response(text: str, *, strict: bool = False) -> tuple[bool, list[str]]:
     """Parse QC; composed-image strict mode never treats an invalid verdict as a pass."""
 
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or ""), re.DOTALL)
     invalid = (False, ["invalid quality check response"]) if strict else (True, [])
-    if not match:
-        return invalid
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return invalid
-    if not isinstance(data, dict):
+    dicts = [value for value in _iter_json_values(text) if isinstance(value, dict)]
+    data = next((value for value in dicts if "pass" in value), dicts[0] if dicts else None)
+    if data is None:
         return invalid
     if strict and type(data.get("pass")) is not bool:
         return invalid
@@ -947,55 +1047,52 @@ def build_prompt(
 
     key = str(template or "")
     style = resolve_style_template(style_template, category_id)
-    space_rule = "" if key == "white_main" else skeleton_space(skeleton)
-    if space_rule:
-        space_rule = _PROMO_SPACE.get(
-            str(skeleton or "").strip().upper(), space_rule
-        )
+    space_rule = (
+        "" if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main"}
+        else skeleton_space(skeleton)
+    )
     composition = _COMPOSITIONS.get(key, _COMPOSITIONS["headline_hero"])
     variant = _INFOGRAPHIC_COMPOSITIONS_STYLES.get(style, {}).get(key)
     if variant:
         composition = variant
+    if key == "infographic_hero":
+        layout = infographic_hero_layout(seed, style_template=style_template, category_id=category_id)
+        composition = _INFOGRAPHIC_HERO_COMPOSITIONS[layout]
+        if style == "white":
+            composition = composition.replace("pale neutral seamless studio background", "pure white seamless studio background")
     if space_rule:
         # S1-S4 control placement; retain template intent without stacking conflicting placement.
         if key not in {"infographic_hero", "infographic_details", "white_main"}:
             composition = composition.replace(f"{_SMALL_PRODUCT}. ", "")
-        if key == "headline_hero":
-            composition = composition.replace("large and dominant", "large and clearly visible")
         composition = (
             f"{composition} Photo safe area: {space_rule}. "
             f"{_promo_lighting(category_id, style_template=style)}"
         )
+    elif key == "headline_hero":
+        composition = f"{composition} {_promo_lighting(category_id, style_template='bright' if style == 'lifestyle' else style)}"
     emptiness = "" if key in _SCENE_TEMPLATES else _EMPTY_PRODUCT
     if key == "white_main":
         fragment = ""
     elif key == "headline_hero":
         # 「大字卖点」= 平面海报照片语言：纯色无缝影棚底、零环境。与「使用场景图」
         # 的生活实拍撞版（用户反馈两张太像），这里彻底分开。
-        tint = (
-            "cream, warm grey or a soft tint"
-            if style_is_bright(style)
-            else "deep charcoal or black"
-        )
         fragment = (
-            f"Flat poster studio: seamless backdrop ({tint}) with soft gradient falloff, "
-            f"{_promo_rim(category_id)} plus a soft key light, soft contact shadow, no room, "
-            "no window, no furniture, no blurred environment, no props. This is only the clean "
-            "photographic product layer for a poster: absolutely no headline, lettering, labels, "
-            "badge, inset photo, collage, border, frame or graphic layout; leave the top area "
-            "as plain background for typography to be added later."
+            f"Flat poster studio, {_promo_rim(category_id)}. Clean photographic product layer: "
+            "absolutely no headline, lettering, labels, badge, inset photo, collage, border, "
+            "frame or graphic layout."
         )
+    elif key == "infographic_hero":
+        fragment = "Clean photographic product layer only; typography and detail cards are added locally."
     else:
-        fragment = _promo_fragment(category_id, style_template=style)
+        fragment = _promo_fragment(
+            category_id, style_template="lifestyle" if key in _SCENE_TEMPLATES else style,
+        )
     if key == "white_main":
         frame_fit = ""
     elif key in _SCENE_TEMPLATES:
         frame_fit = _SCENE_FRAME_FIT
     elif key == "infographic_hero":
-        frame_fit = (
-            "Keep the full product visible with a slim 3-5% safety margin; let it fill the "
-            "vertical photo area, never shrink it to make large empty text panels."
-        )
+        frame_fit = "Keep the whole product fully visible and never cropped; local composition controls its final placement."
     else:
         frame_fit = _FRAME_FIT
     # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）与套装（用户确认
@@ -1059,8 +1156,8 @@ def _data_url(content: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(content).decode()
 
 
-def _judge_data_url(content: bytes, max_edge: int = 768) -> str:
-    """打分用的缩略图：长边压到 768 再编码。
+def _judge_data_url(content: bytes, max_edge: int = 1024) -> str:
+    """打分用的缩略图：长边压到 1024 再编码。
 
     打分只看构图/畸形/杂物，不需要 2048 原图的细节；原图 base64 会让请求体
     大好几倍，拖慢择优并挤占视觉模型的上下文。
@@ -1116,7 +1213,7 @@ def judge_order(
                 "adds props or obscures product structure."
             )
         content: list[dict[str, Any]] = []
-        for url in list(reference_data_urls or [])[:1]:
+        for url in list(reference_data_urls or [])[:3]:
             content.append({"type": "image_url", "image_url": {"url": url}})
         for candidate in candidates[:4]:
             content.append(
@@ -1127,7 +1224,8 @@ def judge_order(
                 "type": "text",
                 "text": _apply_people_rule(
                     _apply_set_rule(
-                        _SELECT_USER.replace("@@HINT@@", hint), set_count, _SELECT_SET_RULE
+                        _SELECT_USER.replace("@@HINT@@", hint).replace("@@MARKINGS@@", _MARKINGS_RULE) + _QC_TOLERANCE,
+                        set_count, _SELECT_SET_RULE
                     ),
                     people_ok,
                 ),
@@ -1203,10 +1301,9 @@ def generate_best(
     usage_action: str = "",
     require_verified: bool = False,
 ) -> bytes:
-    """生成 count 张候选 → 本地构图门 → 参考图打排序 → 逐个终检。
+    """生成 count 张候选 → 本地构图门 → 参考图排序 → 逐个终检。
 
-    ``gate`` 是本地硬门槛（如商品贴边/占满画面）：先淘汰不合格候选；
-    全部不合格时保留原候选，避免因为门槛过严反而丢图。
+    ``gate`` 是本地硬门槛（如商品贴边/占满画面），不合格候选不会进入择优。
     """
     candidates: list[bytes] = []
     # 多候选并行生成：生图是网络等待，串行会白白多等一轮；图片侧有全局信号量
@@ -1235,9 +1332,9 @@ def generate_best(
     if not candidates:
         return b""
     if callable(gate):
-        passing = [content for content in candidates if gate(content)]
-        if passing:
-            candidates = passing
+        candidates = [content for content in candidates if gate(content)]
+        if not candidates:
+            return b""
     order = judge_order(
         candidates,
         complete=complete,
@@ -1328,49 +1425,171 @@ def build_detail_parts_messages(
                 {"type": "image_url", "image_url": {"url": hero_data_url}},
                 {
                     "type": "text",
-                    "text": _DETAIL_PARTS_USER.format(limit=max(1, min(4, int(limit)))),
+                    "text": _DETAIL_PARTS_USER.format(limit=max(1, min(8, int(limit)))),
                 },
             ],
         },
     ]
 
 
-def parse_callout_response(text: str) -> list[dict]:
-    import json
-    import re
+def _callout_number(value: Any, *, percent_scale: bool = True) -> float | None:
+    """解析坐标数字：兼容数字字符串与 '45%' 写法。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        percent = text.endswith("%")
+        if percent:
+            text = text[:-1].strip()
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if percent and percent_scale:
+            number *= 10.0
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    parts_raw = data.get("parts") if isinstance(data, dict) else None
-    if not isinstance(parts_raw, list):
-        return []
+
+def _callout_xy(item: dict) -> tuple[float, float] | None:
+    """读取点位坐标：兼容 x/y、center/position/point/coordinates 等别名。"""
+    for key in ("x", "center_x", "cx"):
+        for y_key in ("y", "center_y", "cy"):
+            if key in item and y_key in item:
+                x = _callout_number(item.get(key))
+                y = _callout_number(item.get(y_key))
+                if x is not None and y is not None:
+                    return x, y
+    for key in ("center", "position", "point", "coordinates", "coord"):
+        value = item.get(key)
+        if isinstance(value, dict):
+            pair = _callout_xy(value)
+            if pair:
+                return pair
+        elif isinstance(value, (list, tuple)) and len(value) >= 2:
+            x = _callout_number(value[0])
+            y = _callout_number(value[1])
+            if x is not None and y is not None:
+                return x, y
+    return None
+
+
+def _repair_callout_json(text: str) -> str:
+    """修复视觉 JSON 常见小毛病：漏写 "y": 键、尾随逗号。"""
+    raw = str(text or "")
+    raw = re.sub(
+        r'("x"\s*:\s*-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(\s*[,}\]])',
+        r'\1, "y": \2\3',
+        raw,
+    )
+    raw = re.sub(r",\s*([}\]])", r"\1", raw)
+    return raw
+
+
+def _find_callout_parts(text: str) -> list | None:
+    for data in _iter_json_values(text):
+        if isinstance(data, dict):
+            for key in ("parts", "details", "items", "components", "features"):
+                candidate = data.get(key)
+                if isinstance(candidate, list):
+                    return candidate
+        elif isinstance(data, list) and any(isinstance(entry, dict) for entry in data):
+            return data
+    return None
+
+
+def _normalize_callout_item(item: dict) -> dict | None:
+    bbox_value = item.get("bbox") or item.get("bounding_box") or item.get("box")
+    bbox: list[float] = []
+    if isinstance(bbox_value, (list, tuple)) and len(bbox_value) == 4:
+        try:
+            numbers = [_callout_number(value) for value in bbox_value]
+            if all(number is not None for number in numbers):
+                if max(numbers) <= 1.0 and any(0 < number < 1 for number in numbers):
+                    numbers = [number * 1000.0 for number in numbers]
+                bbox = [max(0.0, min(1000.0, float(number))) for number in numbers]
+        except (TypeError, ValueError):
+            bbox = []
+        if bbox and not (bbox[2] > bbox[0] and bbox[3] > bbox[1]):
+            bbox = []
+    pair = _callout_xy(item)
+    if pair is None and bbox:
+        pair = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
+    if pair is None:
+        return None
+    x, y = pair
+    # 视觉偶尔返回 0-1 归一化坐标：统一换算到 0-1000。
+    if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+        x, y = x * 1000.0, y * 1000.0
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        return None
+    label = str(
+        item.get("label") or item.get("part") or item.get("name")
+        or item.get("feature") or item.get("title") or ""
+    ).strip()[:28] or "Detail"
+    return {"label": label, "x": x, "y": y, "bbox": bbox}
+
+
+def _extract_callout_fields(fragment: str) -> dict:
+    """JSON 整体损坏时，从单个部位对象碎片里按字段抢救。"""
+    data: dict[str, Any] = {}
+    label_match = re.search(
+        r'"(?:label|part|name|feature|title)"\s*:\s*"([^"]*)"', fragment
+    )
+    if label_match:
+        data["label"] = label_match.group(1)
+    xy_match = re.search(
+        r'"x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)',
+        fragment,
+    )
+    if xy_match:
+        data["x"] = float(xy_match.group(1))
+        data["y"] = float(xy_match.group(2))
+    bbox_match = re.search(
+        r'"(?:bbox|bounding_box|box)"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*'
+        r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]',
+        fragment,
+    )
+    if bbox_match:
+        data["bbox"] = [float(bbox_match.group(index)) for index in range(1, 5)]
+    return data
+
+
+def parse_callout_response(text: str) -> list[dict]:
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    parts_raw = _find_callout_parts(raw)
+    if parts_raw is None and repaired != raw:
+        parts_raw = _find_callout_parts(repaired)
     parts: list[dict] = []
-    for item in parts_raw[:4]:
-        if not isinstance(item, dict):
+    if parts_raw is not None:
+        for item in parts_raw[:8]:
+            if not isinstance(item, dict):
+                continue
+            entry = _normalize_callout_item(item)
+            if entry:
+                parts.append(entry)
+    if parts:
+        return parts
+    # 整体 JSON 损坏（缺键/缺逗号/截断）时按单个部位对象碎片抢救。
+    for fragment in re.findall(r"\{[^{}]*\}", repaired):
+        if not any(key in fragment for key in ('"x"', '"y"', '"bbox"', '"label"')):
             continue
         try:
-            x = float(item.get("x"))
-            y = float(item.get("y"))
-        except (TypeError, ValueError):
-            continue
-        if not (0 <= x <= 1000 and 0 <= y <= 1000):
-            continue
-        label = str(item.get("label") or "").strip()[:28] or "Detail"
-        bbox_value = item.get("bbox")
-        bbox: list[float] = []
-        if isinstance(bbox_value, list) and len(bbox_value) == 4:
-            try:
-                bbox = [max(0.0, min(1000.0, float(value))) for value in bbox_value]
-            except (TypeError, ValueError):
-                bbox = []
-            if bbox and not (bbox[2] > bbox[0] and bbox[3] > bbox[1]):
-                bbox = []
-        parts.append({"label": label, "x": x, "y": y, "bbox": bbox})
+            data = json.loads(fragment)
+        except Exception:  # noqa: BLE001
+            data = _extract_callout_fields(fragment)
+        if isinstance(data, dict):
+            entry = _normalize_callout_item(data)
+            if entry:
+                parts.append(entry)
+        if len(parts) >= 8:
+            break
     return parts
 
 
@@ -1405,26 +1624,22 @@ def build_callout_refine_messages(crop_data_url: str, label: str) -> list[dict[s
 
 def parse_callout_refine_response(text: str) -> tuple[float, float] | None:
     """解析局部精修坐标；模型说看不见（-1）或返回非法值时返回 None。"""
-    import json
-    import re
-
-    match = re.search(r"\{.*\}", str(text or "").strip(), re.DOTALL)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    try:
-        x = float(data.get("x"))
-        y = float(data.get("y"))
-    except (TypeError, ValueError):
-        return None
-    if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
-        return None
-    return x, y
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    values = [*_iter_json_values(raw), *_iter_json_values(repaired)]
+    for data in values:
+        if not isinstance(data, dict):
+            continue
+        pair = _callout_xy(data)
+        if pair is None:
+            continue
+        x, y = pair
+        if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+            x, y = x * 1000.0, y * 1000.0
+        if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+            continue
+        return x, y
+    return None
 
 
 # ── 参考图选择：从原始轮播里挑最干净的 1–2 张给生图模型 ─────────────────
@@ -1831,7 +2046,6 @@ def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
         return 1, []
     raw_pieces = data.get("pieces")
     pieces: list[dict] = []
-    seen_names: list[str] = []
     if isinstance(raw_pieces, list):
         for item in raw_pieces:
             if isinstance(item, dict):
@@ -1840,23 +2054,26 @@ def parse_set_count_details(text: str) -> tuple[int, list[dict]]:
             else:
                 label = str(item or "").strip()
                 raw_x = raw_y = None
-            if not label or not label.isascii() or label in seen_names:
+            if not label or not label.isascii():
                 continue
             try:
                 x = max(0.0, min(1000.0, float(raw_x)))
                 y = max(0.0, min(1000.0, float(raw_y)))
             except (TypeError, ValueError):
                 x = y = None
-            seen_names.append(label[:40])
-            pieces.append({"name": label[:40], "x": x, "y": y})
+            piece = {"name": label[:40], "x": x, "y": y}
+            if piece not in pieces:
+                pieces.append(piece)
     # 道具名（衣架/模特/贴纸）不是商品件：视觉偶尔会把它们算进件数（实测
     # 2 件套被数成 hanger + jacket + pants + inner shirt = 4 件，角标、件清单、
     # 场景校验期望件数全部跟着错）。整名都是道具词的条目剔除；剔除后剩余的
-    # 真实件数仍 ≥2 时用它校正件数，让图上的件数与角标始终一致。
+    # 真实件数仍 ≥2 时用它校正件数；完整清单剔除后不足两件则退回单件。
     real = [item for item in pieces if not _is_prop_piece_name(item["name"])]
     if len(real) != len(pieces):
         if 2 <= len(real) < count:
             count = len(real)
+        elif len(real) < 2 and len(pieces) == count:
+            count = 1
         pieces = real
     if count > 1 and len(pieces) != count:
         pieces = []
@@ -1872,9 +2089,10 @@ _SCENE_CHECK_SYSTEM = "You verify product-set photos for e-commerce listings."
 
 _SCENE_CHECK_USER = """Check this photo against the expected product set.
 Expected: exactly {count} separate product pieces{names}.
-Ignore props, background scenery, packaging used as decoration, text and logos — they are NOT part of the set.
+Ignore props, background scenery, packaging used as decoration and added advertising text — they are NOT part of the set.
+@@MARKINGS@@
 Pass ONLY if: every expected piece appears exactly once, as the same garment/part type and silhouette, with the same main colour scheme; nothing merged or missing, and no extra product pieces were added.
-Minor print, pattern, texture or logo detail differences are acceptable — do NOT fail for those.
+Tolerate only microscopic or indistinguishable print details; preserve clear product patterns, texture and logos.
 Fail if any person, model, mannequin, hand, foot or other body part is visible — the product must be shown alone.
 Return ONLY JSON: {{"ok": true or false, "issue": "<short reason when not ok>"}}"""
 
@@ -1904,7 +2122,7 @@ def build_scene_check_messages(
                 {"type": "image_url", "image_url": {"url": scene_data_url}},
                 {
                     "type": "text",
-                    "text": _SCENE_CHECK_USER.format(count=count, names=listed),
+                    "text": _SCENE_CHECK_USER.format(count=count, names=listed).replace("@@MARKINGS@@", _MARKINGS_RULE) + _QC_TOLERANCE,
                 },
             ],
         },
@@ -2046,7 +2264,7 @@ def build_set_scene_prompt(
             "arranged with a clear visual hierarchy (the main piece in front). The "
             "reference is a product source only: ignore and do NOT reproduce its "
             "background, collage, stickers, flame graphics, badges, inset photos or any "
-            "text. Do NOT add, omit, merge, restyle or redraw any piece, and do not add "
+            f"added text. {KEEP_ON_PRODUCT}. Do NOT add, omit, merge, restyle or redraw any piece, and do not add "
             "other products of the same kind. Photorealistic, natural shadows. No people, "
             "no models, no mannequins, no hands or body parts — only the products."
         )
@@ -2065,7 +2283,7 @@ def build_set_scene_prompt(
         f"dominant, the others a little smaller around it, {arrangement}, with clear "
         "gaps between pieces. The reference is a product source only: ignore and do NOT "
         "reproduce its background, collage, stickers, flame graphics, badges, inset "
-        f"photos or any text. {lighting} The whole group centred with generous even "
-        "empty margins on all four sides. No text, no props, no watermark. No people, "
+        f"photos or any added text. {KEEP_ON_PRODUCT}. {lighting} The whole group centred with generous even "
+        "empty margins on all four sides. No added text, no props, no watermark. No people, "
         "no models, no mannequins, no body parts or skin — only the products."
     )

@@ -1,0 +1,13 @@
+{
+  "template": "infographic_details",
+  "label": "使用场景图",
+  "rendered": true,
+  "dimensions": [
+    1600,
+    1600
+  ],
+  "details": 0,
+  "notes": [
+    "infographic_details:html"
+  ]
+}
