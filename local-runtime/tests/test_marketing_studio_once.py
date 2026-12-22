@@ -121,15 +121,15 @@ def test_studio_layout_rejection_retains_raw_and_tries_second_candidate(studio):
     assert "marketing:headline_hero:candidate:2:pass" in studio.notes
 
 
-def test_studio_layout_rejection_exhausts_without_cutout_anywhere(studio):
+def test_studio_layout_rejection_without_cutout_uses_raw_rescue_left_copy(studio):
     studio.layout_issue.return_value = "studio fusion product bounds unavailable"
     studio.cutout.return_value = None
 
-    assert studio.run() == (b"", False, b"")
+    assert studio.run() == (b"ai-photo-with-local-headline", False, studio.raw)
 
     assert studio.render.call_count == 2
-    studio.overlay.assert_not_called()
-    studio.qc.assert_not_called()
+    studio.overlay.assert_called_once_with(studio.raw, studio.copy, "offline-missing-backdrop")
+    studio.qc.assert_called_once()
     studio.compose.assert_not_called()
     assert studio.cutout.call_count == 3
     assert studio.persist.call_count == 2
@@ -137,7 +137,8 @@ def test_studio_layout_rejection_exhausts_without_cutout_anywhere(studio):
     assert "marketing:headline_hero:candidate:1:layout-rejected" in studio.notes
     assert "marketing:headline_hero:candidate:2:layout-rejected" in studio.notes
     assert "marketing:headline_hero:candidates-exhausted:2" in studio.notes
-    assert "marketing:headline_hero:local-fallback:skipped-no-cutout" in studio.notes
+    assert "marketing:headline_hero:raw-rescue:pass" in studio.notes
+    assert "marketing:headline_hero:raw-rescue-fallback" in studio.notes
 
 
 def test_bounds_unavailable_layout_rejection_recovers_from_rescue_hero_cutout(studio):

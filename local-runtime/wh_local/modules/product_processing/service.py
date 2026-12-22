@@ -5132,13 +5132,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if not raw:
                     continue
                 try:
-                    from .domain.marketing_pipeline import _compose_marketing_html  # noqa: PLC0415
-                    from .domain.premium_composer import filter_copy  # noqa: PLC0415
-
-                    safe = MarketingCopy(
-                        headline=filter_copy(copy.headline), subline=filter_copy(copy.subline),
-                    )
-                    poster = _compose_marketing_html(raw, "headline_hero", safe)
+                    # 与正常影棚主视觉保持同一套左侧文案排版与字体风格。
+                    poster = overlay_studio_fusion(raw, copy, backdrop)
                 except _TaskControlStopped:
                     raise
                 except Exception:  # noqa: BLE001
@@ -5147,7 +5142,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     continue
                 try:
                     passed, rescue_issues = self._marketing_qc_composed(
-                        poster, judge_refs, "headline_hero", "S1", ai_notes,
+                        poster, judge_refs, "headline_hero", "S2", ai_notes,
                         people_ok=False, usage_action="",
                     )
                 except _TaskControlStopped:
