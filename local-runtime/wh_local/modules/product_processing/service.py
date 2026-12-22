@@ -16194,7 +16194,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         billing = settings.get("_billing") if isinstance(settings.get("_billing"), dict) else {}
         account_id = self._text(billing.get("account_id"))
         pending = [item for item in task["items"] if item["status"] in {"pending", "running"}]
-        link_count = max(1, len(pending))
+        if not pending:
+            # 没有待处理条目就不冻结批次，避免空转仍锁 1 条积分。
+            return self._execute_task_impl(
+                task_id, workspace_id, preserve_image_budget=preserve_image_budget
+            )
+        link_count = len(pending)
         client = _batch_billing_client()
         freeze = _billing_call_with_retry(
             client.freeze_batch_points,
@@ -16332,6 +16337,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             task = self._require_task(task_id, workspace_id)
             record = _open_batch_freeze_record(freeze_id) or {}
+            if not record:
+                # 侧车记录已结算/已作废/缺失：不要拿全部 task_items 盲报（条数可能与冻结不符），
+                # 留给对账或服务端 TTL 兜底。
+                _LOGGER.info(
+                    "batch freeze record missing; skip settlement: task=%s freeze=%s",
+                    task_id,
+                    freeze_id,
+                )
+                return
             client = _batch_billing_client()
             # 结算模式：paid=手动付费重试（无论成败全价扣）；free=系统自动重试轮
             # （不加重试溢价）；空=首次正常处理。仅首次正常处理保留「重试溢价」，
@@ -17111,9 +17125,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 marketing = (result.get("media_integrity") or {}).get("marketing") or {}
                 if "headline_hero" in (marketing.get("single_attempt_templates") or []):
                     return False
-                partial = bool(result.get("partial_result")) or (
-                    (result.get("provider_status_classes") or {}).get("marketing_images") == "partial"
-                )
+                partial = bool(result.get("partial_result"))
                 if partial and (marketing.get("completed") or result.get("carousel_image_paths")):
                     return False
             return True
@@ -17280,6 +17292,44 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     except Exception:
                         pass
                     return
+                # 精选处理：上轮 0 个版式产出时允许自动补跑使用新一轮图片预算，
+                # 否则复用已耗尽的预算必然再次失败；已有部分成品且预算耗尽时不自动补跑。
+                preserve_budget = True
+                if (task.get("settings") or {}).get("marketing_images"):
+                    from .domain.image_budget import peek_budget  # noqa: PLC0415
+
+                    retry_drafts = {int(draft_id) for draft_id in draft_ids}
+                    previous_items = [
+                        item for item in task.get("items") or []
+                        if int(item.get("product_draft_id") or 0) in retry_drafts
+                    ]
+                    produced = any(
+                        bool(
+                            (((item.get("result") or {}).get("media_integrity") or {})
+                             .get("marketing") or {}).get("completed")
+                        )
+                        for item in previous_items
+                    )
+                    if not produced:
+                        preserve_budget = False
+                    else:
+                        exhausted = all(
+                            peek_budget(task_id, int(item.get("product_draft_id") or 0)) is None
+                            or peek_budget(task_id, int(item.get("product_draft_id") or 0)).remaining <= 0
+                            for item in previous_items
+                            if item.get("product_draft_id")
+                        )
+                        if exhausted:
+                            state = dict((task.get("settings") or {}).get("_auto_repull") or {})
+                            state.update(
+                                status="completed",
+                                message="已有部分成品但图片额度已用完，未自动补跑；请在结果页手动重新处理",
+                                updated_at=_iso_utc_now(),
+                            )
+                            self.repository.merge_task_settings(
+                                task_id, workspace_id, _auto_repull=state
+                            )
+                            return
                 self._reset_failed_task_items(task_id, workspace_id, draft_ids=draft_ids, retry_mode="free")
                 try:
                     business_logger("ai_processing").info(
@@ -17311,7 +17361,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if remote_token:
                     with self._submission_lock:
                         self._task_remote_tokens[task_id] = remote_token
-                self._execute_task(task_id, workspace_id, preserve_image_budget=True)
+                self._execute_task(task_id, workspace_id, preserve_image_budget=preserve_budget)
             except Exception:
                 try:
                     task = self._require_task(task_id, workspace_id)
@@ -23086,7 +23136,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
           不动，主链路失败时仍按原凭据兜底。
         - key 为空时沿用服务端图片凭据；精选仍使用独立并发闸门，不影响其它图片链路。
         """
-        key = str(marketing_image_api_key() or "").strip()
         if getattr(self, "_marketing_media_instance", None) is not None:
             return self._marketing_media_instance
         lock = self.__dict__.setdefault("_marketing_media_lock", threading.Lock())
@@ -23098,6 +23147,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 processor_cls, _, _ = media_types
 
                 def _marketing_config() -> dict[str, Any]:
+                    # 每次取配置时重新读取精选 key，运行期更新 key 无需重启进程。
+                    key = str(marketing_image_api_key() or "").strip()
                     config = dict(self._media_config_provider() or {})
                     image_section = dict(config.get("image") or {})
                     if key and image_section:
