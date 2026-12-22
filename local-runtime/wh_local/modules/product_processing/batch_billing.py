@@ -372,9 +372,19 @@ def settle_batch(
     freeze_id: str,
     task_items: list[dict[str, Any]],
     settings: dict[str, Any],
+    *,
+    paid_retry: bool = False,
+    retry_premium: bool = True,
+    cancelled: bool = False,
 ) -> dict[str, Any]:
     """结算一个冻结批次（幂等：重复结算由服务端返回已结算结果）。"""
     payload = {
-        "items": derive_item_results(task_items, settings),
+        "items": derive_item_results(
+            task_items,
+            settings,
+            paid_retry=paid_retry,
+            retry_premium=retry_premium,
+            cancelled=cancelled,
+        ),
     }
     return client.settle_batch_points(token, freeze_id, payload)

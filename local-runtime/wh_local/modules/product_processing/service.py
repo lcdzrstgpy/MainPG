@@ -4249,6 +4249,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 {"items": items},
             )
             _forget_batch_freeze(freeze_id)
+        except CustomerAuthRejected as exc:
+            # 4xx 是终态拒绝：同参数重试永远失败，直接作废 open 记录避免永久滞留。
+            _abandon_batch_freeze(freeze_id, f"rejected {exc.status_code}: {exc.message}")
+            _LOGGER.warning(
+                "combo freeze abandoned after terminal rejection: freeze=%s code=%s",
+                freeze_id,
+                exc.status_code,
+            )
         except Exception as exc:
             # 保留 open 记录供后续对账/服务端 TTL 兜底，避免「结算失败被静默吞掉」。
             _mark_freeze_settle_failure(freeze_id, str(exc)[:200])

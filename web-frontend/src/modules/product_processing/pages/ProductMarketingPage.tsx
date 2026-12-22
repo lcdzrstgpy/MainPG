@@ -358,6 +358,19 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
       const rows = await fetchDraftPool(ctx, requestedBatch);
       if (seq !== draftsRequestSeqRef.current) return;
       setDrafts(rows);
+      if (requestedBatch === 'all') {
+        // 全部批次视图是完整待处理池：把已被外部删除/处理的草稿从选择中清掉。
+        const valid = new Set(rows.map((draft) => draft.id));
+        setAssignments((current) => {
+          const next: Record<number, SchemeKey> = {};
+          let changed = false;
+          for (const [id, key] of Object.entries(current)) {
+            if (valid.has(Number(id))) next[Number(id)] = key;
+            else changed = true;
+          }
+          return changed ? next : current;
+        });
+      }
       setError('');
     } catch (cause) {
       if (seq !== draftsRequestSeqRef.current) return;
@@ -387,9 +400,11 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
   };
 
   useEffect(() => {
-    void loadDrafts('all');
+    if (!isActive) return;
+    // 首次进入与切回本页签时都刷新草稿池/批次，避免长时间挂着看到旧数据。
+    void loadDrafts(batchIdRef.current);
     void loadBatches();
-  }, []);
+  }, [isActive]);
 
   const activeScheme = useMemo(
     () => schemes.find((scheme) => scheme.key === activeKey) || schemes[0] || defaultScheme('A', mode),
@@ -461,8 +476,13 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
 
   const totalSelected = Object.keys(assignments).length;
   const totalImages = useMemo(
-    () => schemes.reduce((sum, scheme) => sum + counts[scheme.key] * (scheme.templates.length + 1), 0),
-    [schemes, counts],
+    () => schemes.reduce(
+      (sum, scheme) => sum + counts[scheme.key] * (
+        scheme.templates.length + (mode === 'single' ? 2 : 1)
+      ),
+      0,
+    ),
+    [schemes, counts, mode],
   );
 
   // 当前方案里已勾选、但被搜索/筛选隐藏的商品数：提交时仍会一起提交，必须显式提示。
@@ -604,9 +624,17 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
 
   const start = async () => {
     if (submitting) return;
+    const allowedTemplates = new Set<string>(templatesForMode(mode).map((item) => item.key));
+    const templateLimit = templateLimitForMode(mode);
     const entries = schemes
       .map((scheme) => ({
-        scheme,
+        scheme: {
+          ...scheme,
+          // 提交前按当前模式/上限再做一次兜底清洗，避免状态残留版式被下发。
+          templates: scheme.templates
+            .filter((item) => allowedTemplates.has(item))
+            .slice(0, templateLimit),
+        },
         ids: Object.entries(assignments)
           .filter(([, key]) => key === scheme.key)
           .map(([id]) => Number(id)),
