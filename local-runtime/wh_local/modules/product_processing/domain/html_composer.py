@@ -2430,6 +2430,7 @@ html,body {{ width:{size}px; height:{size}px; }}
 .copy_left {{ grid-template-columns:minmax(0,43%) minmax(0,1fr); grid-template-areas:"copy figure"; padding:6%;gap:3% }}
 .copy_left .studio-copy {{grid-area:copy; min-width:0; max-height:100%; overflow:hidden}}
 .copy_left .studio-figure {{grid-area:figure}}
+.copy_left .studio-photo {{object-position:center center}}
 .copy_left .studio-title {{font-size:calc(7.0 * var(--u)); line-height:1.03; overflow-wrap:anywhere; text-wrap:pretty}}
 .fusion_copy_left {{ display:block; padding:0; background:{background}; }}
 .fusion_copy_left::before {{ content:""; position:absolute; inset:0; z-index:0; pointer-events:none;

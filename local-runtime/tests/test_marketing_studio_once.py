@@ -632,6 +632,8 @@ def test_real_studio_draft_falls_back_to_original_on_right(monkeypatch):
     ((.52, .11, .94, .93), False),
     ((.44, .10, .94, .90), False),
     ((.42, .10, .98, .90), False),
+    ((.44, .52, .94, .88), True),
+    ((.44, .12, .94, .48), True),
     ((.30, .10, .85, .90), True),
     ((.44, .10, .70, .90), True),
     ((.42, .10, .99, .90), True),
@@ -643,6 +645,16 @@ def test_studio_fusion_layout_gate_requires_right_product_and_empty_left(monkeyp
     monkeypatch.setattr(html_composer, "studio_subject_bounds", lambda _: bounds)
     issue = studio_poster.studio_fusion_layout_issue(b"raw")
     assert bool(issue) is expected_issue
+
+
+def test_studio_copy_left_centers_product_vertically_in_html():
+    from wh_local.modules.product_processing.domain.html_composer import build_studio_html
+    html = build_studio_html(
+        hero=_studio_test_photo(), headline="One Tool", subline="Comfortable",
+        layout="copy_left", backdrop="porcelain_sweep",
+    )
+    assert 'class="studio copy_left"' in html
+    assert ".copy_left .studio-photo {object-position:center center}" in html
 
 
 def test_studio_fusion_layout_html_is_full_bleed_without_photo_frame():
