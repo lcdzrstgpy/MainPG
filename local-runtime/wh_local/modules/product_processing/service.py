@@ -5126,6 +5126,47 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if source:
                         fallback_origin = "padded-reference-subject"
         if not source:
+            # 无可抠主体时，尝试把布局被拒的 AI 融合候选原图直接做「满版影棚照 + 标题」兜底：
+            # 不依赖抠图、不再额外生图，成图仍需通过终检。
+            for _candidate, raw, _photo, _candidate_issues, _qc_failed in candidates:
+                if not raw:
+                    continue
+                try:
+                    from .domain.marketing_pipeline import _compose_marketing_html  # noqa: PLC0415
+                    from .domain.premium_composer import filter_copy  # noqa: PLC0415
+
+                    safe = MarketingCopy(
+                        headline=filter_copy(copy.headline), subline=filter_copy(copy.subline),
+                    )
+                    poster = _compose_marketing_html(raw, "headline_hero", safe)
+                except _TaskControlStopped:
+                    raise
+                except Exception:  # noqa: BLE001
+                    poster = b""
+                if not poster:
+                    continue
+                try:
+                    passed, rescue_issues = self._marketing_qc_composed(
+                        poster, judge_refs, "headline_hero", "S1", ai_notes,
+                        people_ok=False, usage_action="",
+                    )
+                except _TaskControlStopped:
+                    raise
+                except Exception:  # noqa: BLE001
+                    passed, rescue_issues = False, ["composed quality check unavailable"]
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:headline_hero:raw-rescue:{'pass' if passed else 'fail'}"
+                    )
+                if passed:
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:headline_hero:raw-rescue-fallback")
+                    return poster, False, raw
+                retain_failed(
+                    poster, list(rescue_issues or []),
+                    "local-synthesis", "studio-raw-rescue",
+                    qc_rejected=rescue_issues != ["composed quality check unavailable"],
+                )
             if ai_notes is not None:
                 ai_notes.append("marketing:headline_hero:local-fallback:skipped-no-cutout")
             return b"", False, b""
