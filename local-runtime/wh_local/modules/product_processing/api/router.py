@@ -1817,7 +1817,7 @@ def _remote_token(request: Request, sessions: LocalSessionService | None) -> str
 def _billing_points_per_item(payload: dict[str, Any], pricing: dict[str, Any]) -> float:
     scope = set(payload.get("processing_scope") or [])
     if "marketing_images" in scope:
-        # 精选处理一口价 45/商品（marketing_images 专属定价项，待服务端确认）；
+        # 精选处理一口价 40/商品（marketing_images 专属定价项，待服务端确认）；
         # 不再按文字/生图/视觉子项累加预估。
         return float(MARKETING_LINK_POINTS)
     text_enabled = (

@@ -16158,7 +16158,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             token,
             {
                 "link_count": link_count,
-                # 精选处理一口价：只按专属计费项冻结（45/商品，待服务端确认定价项）；
+                # 精选处理一口价：只按专属计费项冻结（40/商品，待服务端确认定价项）；
                 # 其余商品处理仍按处理范围的原始 scope 冻结，保持计费口径不变。
                 "scope": _billing_freeze_scope(settings),
                 # 冻结批次与处理任务唯一关联：消费流水/后台可据此对账滞留冻结。
@@ -19340,7 +19340,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         media_blockers: list[str] = []
         if marketing_enabled:
-            # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 45 积分
+            # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 40 积分
             # 全价扣费（审计 P0）。判 attention_required → 结算按 no_return 全额退。
             completed_templates = list(marketing_completion.get("completed") or [])
             requested_templates = list(marketing_completion.get("requested") or [])

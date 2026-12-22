@@ -1,6 +1,6 @@
 """Client-side batch freeze/settle lifecycle for direct AI processing.
 
-灰度直连模式下，任务开始时调用服务端 ``/batch/freeze`` 冻结 N×45 积分并领取
+灰度直连模式下，任务开始时调用服务端 ``/batch/freeze`` 冻结 N×40 积分并领取
 短期密钥，客户端直连第三方处理；任务结束时 ``/batch/settle`` 按子项状态结算。
 侧车文件只记录 freeze_id 等元信息（不落任何 token / 密钥），供启动对账识别
 未结算批次——结算必须携带当时会话 token，由调用方提供。
@@ -23,12 +23,12 @@ from ...customer.remote_client import CustomerAuthClient
 SUBITEM_FEATURES = ("title", "description", "product_dimensions", "four_grid", "detail_images")
 TEXT_SUBITEM_FEATURES = frozenset({"title", "description", "product_dimensions"})
 
-# 精选处理专属计费项：一次精选 = 一个商品一轮（含全部版式图与文案产出）固定 45 积分
-# 一口价，不随版式张数变化。服务端 billing_pricing_items 需新增同名定价项（待服务端
-# 确认），冻结与结算都按该 key 上报；单价常量仅用于提交前的预估提示，实际扣费以
-# 冻结响应的 link_prices 为准。
+# 精选处理专属计费项：一次精选 = 一个商品一轮（含全部版式图与文案产出）固定 40 积分
+# 一口价，不随版式张数变化。服务端 billing_pricing_items 需配置同名定价项为 40 分
+# （待服务端确认），冻结与结算都按该 key 上报；单价常量仅用于提交前的预估提示，
+# 实际扣费以冻结响应的 link_prices 为准。
 MARKETING_BILLING_FEATURE = "marketing_images"
-MARKETING_LINK_POINTS = 45
+MARKETING_LINK_POINTS = 40
 
 # 侧车文件是「读整文件 → 改 → 整文件写」，任务线程与对账线程并发时
 # 读改写会互相覆盖（结算失败标记丢失 / 已结算记录复活为 open）。这里串行化。
@@ -206,7 +206,7 @@ def open_freeze_record(freeze_id: str) -> dict[str, Any] | None:
 def billing_freeze_scope(settings: dict[str, Any]) -> list[str]:
     """冻结上报的计费 scope 口径。
 
-    精选处理一口价：只报专属计费项 ``marketing_images``（45/商品，服务端定价项
+    精选处理一口价：只报专属计费项 ``marketing_images``（40/商品，服务端定价项
     待确认）；其余商品处理按处理范围原样上报，保持计费口径不变。
     """
     if settings.get("marketing_images"):
@@ -215,7 +215,7 @@ def billing_freeze_scope(settings: dict[str, Any]) -> list[str]:
 
 
 def _enabled_features(settings: dict[str, Any]) -> list[str]:
-    # 精选处理一口价：只报专属计费项（45/商品），不再按文字/图片子项拆分计费；
+    # 精选处理一口价：只报专属计费项（40/商品），不再按文字/图片子项拆分计费；
     # 跳过文案、图集回退来源图等子项级退款语义对一口价不适用。
     if settings.get("marketing_images"):
         return [MARKETING_BILLING_FEATURE]

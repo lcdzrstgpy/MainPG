@@ -1,7 +1,7 @@
-"""精选处理一口价计费口径：一个商品一轮 = 45 积分（marketing_images 专属计费项）。
+"""精选处理一口价计费口径：一个商品一轮 = 40 积分（marketing_images 专属计费项）。
 
-服务端 billing_pricing_items 新增 marketing_images 定价项后生效（待服务端确认）；
-这里锁定客户端契约：冻结 scope 只报专属项、结算只报专属子项、预估固定 45/商品。
+服务端 billing_pricing_items 把 marketing_images 定价项设为 40 后生效（待服务端确认）；
+这里锁定客户端契约：冻结 scope 只报专属项、结算只报专属子项、预估固定 40/商品。
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def test_processing_settle_keeps_subitem_breakdown() -> None:
     ]
 
 
-def test_marketing_estimate_is_flat_45_per_product() -> None:
+def test_marketing_estimate_is_flat_40_per_product() -> None:
     payload = {"processing_scope": ["title", "details", "product_dimensions", "marketing_images"]}
     assert _billing_points_per_item(payload, {}) == float(MARKETING_LINK_POINTS)
-    assert MARKETING_LINK_POINTS == 45
+    assert MARKETING_LINK_POINTS == 40
