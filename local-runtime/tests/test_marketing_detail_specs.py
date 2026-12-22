@@ -352,6 +352,42 @@ def test_material_strict_parser_distinguishes_invalid_from_no_evidence(response)
     assert parse_material_pick_response('{"items": []}', 1, strict=True) == []
 
 
+def test_material_parser_tolerates_fenced_json_and_surrounding_text() -> None:
+    text = (
+        "Here are the material picks:\n```json\n"
+        '{"items": [{"index": 0, "label": "Seam", "material": "stitched seam", '
+        '"bbox": [100, 100, 600, 600], "confidence": 0.9}]}\n'
+        "```\nDone."
+    )
+    parsed = parse_material_pick_response(text, 1, strict=True)
+    assert len(parsed) == 1
+    assert parsed[0]["label"] == "Seam"
+
+
+def test_material_poster_pil_fallback_draws_headline_and_labels(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import compose_material_macro_poster
+
+    seen: list[str] = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def text(draw, xy, value, *args, **kwargs):
+        seen.append(str(value))
+        return original_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    rendered = compose_material_macro_poster(
+        _photo_bytes(800, 800),
+        MarketingCopy(headline="Brushed Steel\nBuilt To Last", subline="True texture", bullets=[]),
+        ["Brushed Steel", "Seam Weld"],
+        canvas_size=800,
+    )
+    assert rendered[:2] == b"\xff\xd8"
+    joined = " | ".join(seen)
+    assert "MATERIAL & CRAFTSMANSHIP" in joined
+    assert "BRUSHED STEEL" in joined and "BUILT TO LAST" in joined
+    assert "SEAM WELD" in joined
+
+
 def test_material_closeup_composer_preserves_card_pixels_and_truthful_title(monkeypatch) -> None:
     from wh_local.modules.product_processing.domain import premium_composer as composer
 
@@ -829,6 +865,28 @@ def test_single_feature_card_stays_compact_and_keeps_large_hero(width, height) -
     assert tile_width > 0 and tile_height > 0
     assert 0 <= x <= 800 - tile_width
     assert 0 <= y <= 800 - tile_height
+
+
+def test_feature_pil_fills_hero_slot_with_blurred_extension() -> None:
+    from wh_local.modules.product_processing.domain.premium_composer import (
+        compose_feature_cards,
+        feature_cards_layout,
+    )
+
+    hero = _photo_bytes(400, 400, (120, 120, 120))
+    parts = [{"label": f"D{index}", "x": 200 + index * 150, "y": 500} for index in range(4)]
+    details = [(_photo_bytes(200, 200, (40 + index * 20, 80, 90)), part["label"])
+               for index, part in enumerate(parts)]
+    with Image.open(BytesIO(hero)) as source:
+        layout = feature_cards_layout(source, parts, 800)
+    assert layout.hero_slot and layout.hero_slot[2] > layout.hero[2]
+    photo = compose_feature_cards(hero, details, MarketingCopy("CUTTER"), parts, canvas_size=800)
+    with Image.open(BytesIO(photo)) as image:
+        sx, sy, sw, sh = layout.hero_slot
+        # 槽位空余处用同源模糊延展铺满，不再是白底孤立方块；页面角落仍为白底。
+        middle = image.getpixel((sx + (layout.hero[0] - sx) // 2, sy + sh // 2))
+        assert max(middle) < 240
+        assert min(image.getpixel((3, 3))) > 245
 
 
 def test_fallback_detail_specs_follow_product_bbox() -> None:

@@ -73,6 +73,7 @@ const FAILURE_CLASS_LABELS: Record<string, string> = {
 };
 
 const RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；按 35-45 积分/条计费，无论最终成功或失败均会扣费';
+const MARKETING_RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；精选处理按 40 积分/条计费，手动重试无论最终成功或失败均按全额扣费';
 
 function hasTaskResultImages(items: TaskOutputsResponse['items']): boolean {
   return items.some(({ result }) =>
@@ -1002,6 +1003,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
 
   const startBatch = async () => {
     if (!initialDraftIds?.length) { setError('没有可处理的草稿'); return; }
+    if (options.marketingImages && !(options.marketingTemplates || []).length) {
+      setError('精选处理至少选择 1 个版式');
+      return;
+    }
     if (startInFlightRef.current || batchProcessing) return;
     startInFlightRef.current = true;
     setLoading(true);
@@ -1184,10 +1189,15 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   };
 
   // 重新处理失败/待确认项：以这些草稿为新的批次重新走处理流水线（async_mode 后台执行）。
-  // 手动重试 = 付费重试：无论最终成功或失败都按 20-25 积分/条计费，提交前需确认。
+  // 手动重试 = 付费重试：普通处理按 35-45 积分/条、精选处理按 40 积分/条全额计费，提交前需确认。
+  const marketingTask = Boolean(
+    options.marketingImages
+    || (batch?.task?.metadata?.settings as Record<string, unknown> | undefined)?.marketing_images,
+  );
+  const retryHint = marketingTask ? MARKETING_RETRY_HINT : RETRY_HINT;
   const retryFailed = async (draftIds: number[]) => {
     if (!draftIds.length || !batch || batchProcessing || startInFlightRef.current) return;
-    if (!window.confirm(`重新制作 ${draftIds.length} 条失败/待确认链接：${RETRY_HINT}，确认继续？`)) return;
+    if (!window.confirm(`重新制作 ${draftIds.length} 条失败/待确认链接：${retryHint}，确认继续？`)) return;
     startInFlightRef.current = true;
     setLoading(true);
     setMessage('');
@@ -1326,7 +1336,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               <h2>处理设置</h2>
               <span className="verify-sub">
                 {options.marketingImages
-                  ? '基础参数 · 出图风格 · 精选版式（选 3–4 个）'
+                  ? '基础参数 · 出图风格 · 精选版式（选 1–4 个）'
                   : '基础参数 · 出图风格 · 生图组合'}
               </span>
             </div>
@@ -1342,7 +1352,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               {options.marketingImages ? (
                 <div className="verify-form-row" style={{ flexBasis: '100%' }}>
                   <span className="verify-form-label" style={{ minWidth: 72 }}>
-                    精选版式（选 3–4 个）
+                    精选版式（选 1–4 个）
                   </span>
                   {[
                     ['infographic_hero', '卖点焦点'],
@@ -1958,7 +1968,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                       className="btn-mini primary"
                       disabled={loading || batchProcessing}
                       onClick={() => retryFailed(failureItems.map((item) => item.product_draft_id).filter((id): id is number => id != null))}
-                      title={batchProcessing ? '当前批次处理中，完成后可重试' : RETRY_HINT}
+                      title={batchProcessing ? '当前批次处理中，完成后可重试' : retryHint}
                     >{loading ? <><i className="app-spinner is-sm" aria-hidden="true" />重试全部失败（{failureItems.length}）</> : <><i className="iconfont icon-rocket" aria-hidden="true" />重试全部失败（{failureItems.length}）</>}</button>
                   )}
                     </>
@@ -2008,7 +2018,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                                 className="btn-mini primary"
                                 disabled={loading || batchProcessing}
                                 onClick={() => retryFailed([draftId])}
-                                title={RETRY_HINT}
+                                title={retryHint}
                               >{loading && <i className="app-spinner is-sm" aria-hidden="true" />}重新处理</button>
                             </span>
                           ) : ('-')}

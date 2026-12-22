@@ -1,6 +1,6 @@
 """Client-side batch freeze/settle lifecycle for direct AI processing.
 
-灰度直连模式下，任务开始时调用服务端 ``/batch/freeze`` 冻结 N×45 积分并领取
+灰度直连模式下，任务开始时调用服务端 ``/batch/freeze`` 冻结 N×40 积分并领取
 短期密钥，客户端直连第三方处理；任务结束时 ``/batch/settle`` 按子项状态结算。
 侧车文件只记录 freeze_id 等元信息（不落任何 token / 密钥），供启动对账识别
 未结算批次——结算必须携带当时会话 token，由调用方提供。
@@ -14,7 +14,7 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from ...config import default_config
 from ...customer.remote_client import CustomerAuthClient
@@ -23,12 +23,43 @@ from ...customer.remote_client import CustomerAuthClient
 SUBITEM_FEATURES = ("title", "description", "product_dimensions", "four_grid", "detail_images")
 TEXT_SUBITEM_FEATURES = frozenset({"title", "description", "product_dimensions"})
 
-# 精选处理专属计费项：一次精选 = 一个商品一轮（含全部版式图与文案产出）固定 45 积分
-# 一口价，不随版式张数变化。服务端 billing_pricing_items 需新增同名定价项（待服务端
-# 确认），冻结与结算都按该 key 上报；单价常量仅用于提交前的预估提示，实际扣费以
-# 冻结响应的 link_prices 为准。
+# 精选处理专属计费项：一次精选 = 一个商品一轮（含全部版式图与文案产出）固定 40 积分
+# 一口价，不随版式张数变化。服务端 billing_pricing_items 需配置同名定价项为 40 分
+# （待服务端确认），冻结与结算都按该 key 上报；单价常量仅用于提交前的预估提示，
+# 实际扣费以冻结响应的 link_prices 为准。
 MARKETING_BILLING_FEATURE = "marketing_images"
-MARKETING_LINK_POINTS = 45
+MARKETING_LINK_POINTS = 40
+# 精选结算策略（2026-12-22 用户确认）：只看最终失败版式数量，不看用户选了多少个版式。
+# 每失败 1 个版式退 25%（40 分 → 10 分），失败 2 个退 50%，以此类推，上限 100%。
+# 例：只选 2 个且 2 个都失败 → 仍只退 50%（不是 100%）。
+MARKETING_FAILED_LAYOUT_REFUND_PERCENT = 25
+
+
+def _marketing_refund_percent(
+    item_result: dict[str, Any], status_value: str
+) -> int:
+    """按最终缺失版式数量计算退款比例（0/25/50/75/100）。"""
+    integrity = item_result.get("media_integrity")
+    marketing = integrity.get("marketing") if isinstance(integrity, Mapping) else None
+    requested: list[str] = []
+    completed: list[str] = []
+    if isinstance(marketing, Mapping):
+        requested = [
+            str(value).strip()
+            for value in (marketing.get("requested") or [])
+            if str(value or "").strip()
+        ]
+        completed = [
+            str(value).strip()
+            for value in (marketing.get("completed") or [])
+            if str(value or "").strip()
+        ]
+    if not requested:
+        # 没有营销版式进度记录：老口径 completed 按成功全价，失败/中断按全退。
+        return 0 if status_value == "completed" else 100
+    completed_set = set(completed)
+    failed = [key for key in dict.fromkeys(requested) if key not in completed_set]
+    return min(100, len(failed) * MARKETING_FAILED_LAYOUT_REFUND_PERCENT)
 
 # 侧车文件是「读整文件 → 改 → 整文件写」，任务线程与对账线程并发时
 # 读改写会互相覆盖（结算失败标记丢失 / 已结算记录复活为 open）。这里串行化。
@@ -206,7 +237,7 @@ def open_freeze_record(freeze_id: str) -> dict[str, Any] | None:
 def billing_freeze_scope(settings: dict[str, Any]) -> list[str]:
     """冻结上报的计费 scope 口径。
 
-    精选处理一口价：只报专属计费项 ``marketing_images``（45/商品，服务端定价项
+    精选处理一口价：只报专属计费项 ``marketing_images``（40/商品，服务端定价项
     待确认）；其余商品处理按处理范围原样上报，保持计费口径不变。
     """
     if settings.get("marketing_images"):
@@ -215,7 +246,7 @@ def billing_freeze_scope(settings: dict[str, Any]) -> list[str]:
 
 
 def _enabled_features(settings: dict[str, Any]) -> list[str]:
-    # 精选处理一口价：只报专属计费项（45/商品），不再按文字/图片子项拆分计费；
+    # 精选处理一口价：只报专属计费项（40/商品），不再按文字/图片子项拆分计费；
     # 跳过文案、图集回退来源图等子项级退款语义对一口价不适用。
     if settings.get("marketing_images"):
         return [MARKETING_BILLING_FEATURE]
@@ -250,6 +281,8 @@ def derive_item_results(
     - no_return  上游无返回/整条失败，全退
     一期保守策略：completed 链接全部 success；失败链接全部 no_return
     （拦截退半的细分留到 ai_notes 里带 quality-gate 标记时再细化）。
+    精选处理（marketing_images 一口价）：按最终失败版式数量退 25%/个（上限 100%），
+    通过条目上的 ``refund_percent`` 告知服务端，不看用户总共选了几个版式。
     例外：生图失败回退来源图（four_grid=source_fallback）的 completed 链接，其
     图像子项（four_grid/detail_images）按 no_return 全额退款，文字子项照常计费。
 
@@ -260,10 +293,29 @@ def derive_item_results(
     （两轮系统重试不向用户计费）。
     """
     features = _enabled_features(settings)
+    is_marketing = features == [MARKETING_BILLING_FEATURE]
     results: list[dict[str, Any]] = []
     for index, item in enumerate(task_items, start=1):
         status_value = str(item.get("status") or "")
         item_result = item.get("result") if isinstance(item.get("result"), dict) else {}
+        # 精选处理：按最终失败版式数量退款，不看用户选了几个版式；取消/付费重试沿用各自口径。
+        if is_marketing and not paid_retry and not (cancelled and status_value != "completed"):
+            refund_percent = _marketing_refund_percent(item_result, status_value)
+            if refund_percent >= 100:
+                sub_status = "no_return"
+            elif refund_percent > 0:
+                sub_status = "intercept"
+            else:
+                sub_status = "success"
+            entry: dict[str, Any] = {
+                "link_idx": index,
+                "subitems": [{"feature": MARKETING_BILLING_FEATURE, "status": sub_status}],
+                "refund_percent": refund_percent,
+            }
+            if retry_premium and bool(item.get("billing_retried")):
+                entry["subitems"][0]["retried"] = True
+            results.append(entry)
+            continue
         skipped_kinds = {
             str(value or "").strip()
             for value in (item_result.get("billing_skipped_kinds") or [])
@@ -320,9 +372,19 @@ def settle_batch(
     freeze_id: str,
     task_items: list[dict[str, Any]],
     settings: dict[str, Any],
+    *,
+    paid_retry: bool = False,
+    retry_premium: bool = True,
+    cancelled: bool = False,
 ) -> dict[str, Any]:
     """结算一个冻结批次（幂等：重复结算由服务端返回已结算结果）。"""
     payload = {
-        "items": derive_item_results(task_items, settings),
+        "items": derive_item_results(
+            task_items,
+            settings,
+            paid_retry=paid_retry,
+            retry_premium=retry_premium,
+            cancelled=cancelled,
+        ),
     }
     return client.settle_batch_points(token, freeze_id, payload)

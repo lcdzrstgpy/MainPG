@@ -78,6 +78,7 @@ _LAYOUT_HINTS = {
     "use_cases": "headline plus four usage scenarios; bullets are short use-case labels",
     "side_rail": "photo on the left with a tall info panel; short feature labels total",
     "feature_cards": "hero photo with four close-up cards; bullets name the key parts",
+    "material_macro": "material and craftsmanship poster: a macro close-up hero with a bold headline and 1-3 short material or workmanship labels; bullets are short material or craft facts",
     "feature_strip": "hero photo with four round detail thumbnails; bullets name the parts",
     "callout_ring": "annotated hero photo; bullets name the annotatable parts",
     "infographic_hero": "full selling-point infographic: a specific product headline, a complete supporting sentence and three distinct factual buyer benefits in the left panel; bottom close-up labels are separate and must not replace the selling points with bare part names",
@@ -291,14 +292,12 @@ def parse_copy_set_response(text: str, templates: Sequence[str]) -> dict[str, Ma
     keys = [str(item).strip() for item in (templates or []) if str(item or "").strip()]
     if not raw or not keys:
         return {}
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
+    from .marketing_gen import _first_json_dict  # noqa: PLC0415
+
+    data = _first_json_dict(raw, ("copies",))
+    if data is None:
         return {}
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {}
-    items = data.get("copies") if isinstance(data, dict) else None
+    items = data.get("copies")
     if not isinstance(items, list):
         return {}
     wanted = set(keys)
@@ -436,14 +435,10 @@ def parse_copy_response(text: str) -> MarketingCopy | None:
     raw = str(text or "").strip()
     if not raw:
         return None
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
+    from .marketing_gen import _first_json_dict  # noqa: PLC0415
+
+    data = _first_json_dict(raw, ("headline",))
+    if data is None:
         return None
     headline = str(data.get("headline") or "").strip()
     bullets_raw = data.get("bullets")
@@ -613,14 +608,10 @@ def build_category_messages(title: str, image_data_urls: Sequence[str]) -> list[
 def parse_category_response(text: str) -> tuple[str, str]:
     """解析品类结论 → (category_id, confidence)；非法返回空串由调用方回退规则。"""
     raw = str(text or "").strip()
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        return "", ""
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return "", ""
-    if not isinstance(data, dict):
+    from .marketing_gen import _first_json_dict  # noqa: PLC0415
+
+    data = _first_json_dict(raw, ("category_id",))
+    if data is None:
         return "", ""
     category_id = str(data.get("category_id") or "").strip().lower()
     if category_id not in CATEGORY_LABELS:

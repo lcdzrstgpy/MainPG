@@ -120,8 +120,6 @@ def _visual_design_values(
     frame_style = str(design.get("frame_style") or "minimal").strip().lower()
     if frame_style not in {"minimal", "soft", "geometric", "editorial"}:
         frame_style = "minimal"
-    if isinstance(visual_design, dict) and "accent" in supplied_palette and "dark" not in supplied_palette:
-        palette["dark"] = palette["accent"]
     return palette, fonts, icon_style, frame_style
 
 
@@ -412,7 +410,7 @@ _FEATURE_TEMPLATE = """<!doctype html>
                                         outline:none;box-shadow:none;clip-path:polygon(0 0,100% 0,100% calc(100% - .7vw),calc(100% - .7vw) 100%,0 100%); }
   .stage.frame-editorial .detail-card { border:1px solid var(--card-border);border-radius:.2vw;
                                         outline:none;box-shadow:inset 0 0 0 .15vw var(--card-fill),0 .4vw 1vw rgba(32,41,45,.12); }
-  .hero img { position:absolute; image-orientation:none; }
+  .hero-photo { display:block; width:100%; height:100%; object-fit:cover; }
   .thumb { display:block; width:100%; height:calc(100% - var(--caption)); object-fit:cover; }
   .single-detail.side-rail .thumb { object-fit:contain; background:#eeefec; }
   .card-copy { display:grid; height:var(--caption); place-items:center;
@@ -434,7 +432,7 @@ _FEATURE_TEMPLATE = """<!doctype html>
     <h1 data-max-height="@@TITLE_HEIGHT@@" data-min-height="@@TITLE_MIN@@">@@HEADLINE@@</h1>
     @@SUB@@
   </div>
-  <div class="hero" style="@@HERO_BOX@@"><img src="@@HERO@@" alt="" style="@@PHOTO_BOX@@"></div>
+  <div class="hero" style="@@HERO_BOX@@"><img class="hero-photo" src="@@HERO@@" alt=""></div>
   @@CARDS@@
   @@MARKERS@@
 </div></body></html>"""
@@ -492,19 +490,27 @@ def build_feature_cards_html(
 
     from PIL import Image
 
-    from .premium_composer import feature_card_items, feature_cards_layout, filter_copy
+    from .premium_composer import (
+        feature_card_items,
+        feature_cards_layout,
+        feature_hero_slot_image,
+        filter_copy,
+    )
 
     items = feature_card_items(cards, callout_parts)
     lines = [line for raw in str(headline or "").splitlines() if (line := filter_copy(raw))]
-    subline, kicker = str(subline or "").strip(), str(kicker or "").strip()
+    subline, kicker = filter_copy(str(subline or "")).strip(), filter_copy(str(kicker or "")).strip()
     with Image.open(BytesIO(hero)) as opened:
         source = opened.convert("RGB")
     layout = feature_cards_layout(
         source, [part for _, _, part in items], size, title_lines=len(lines),
         subline=bool(subline), kicker=bool(kicker),
     )
-    x0, y0, x1, y1 = layout.source_box
-    sx, sy = layout.hero[2] / (x1 - x0), layout.hero[3] / (y1 - y0)
+    slot = layout.hero_slot or layout.hero
+    slot_image = feature_hero_slot_image(source, layout)
+    slot_buffer = BytesIO()
+    slot_image.save(slot_buffer, format="JPEG", quality=92, subsampling=0)
+    hero_data = "data:image/jpeg;base64," + base64.b64encode(slot_buffer.getvalue()).decode()
     cards_html = "".join(
         f'<div class="card detail-card" style="{_feature_box_css(box)}">'
         f'<img class="thumb" src="{_data_url(content)}" alt="">'
@@ -542,9 +548,9 @@ def build_feature_cards_html(
             if background_bytes else ""
         ),
         "BACKGROUND_WASH": '<div class="background-wash"></div>' if background_bytes else "",
-        "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": _data_url(hero),
-        "HEADER_BOX": _feature_box_css(layout.header), "HERO_BOX": _feature_box_css(layout.hero),
-        "PHOTO_BOX": _feature_box_css((-x0 * sx, -y0 * sy, source.width * sx, source.height * sy)),
+        "HEAD_FONT": head_font, "BODY_FONT": body_font, "HERO": hero_data,
+        "HEADER_BOX": _feature_box_css(layout.header),
+        "HERO_BOX": _feature_box_css(slot),
         "HEADLINE": _headline_html("\n".join(lines[:2])), "TITLE_HEIGHT": round(title_height),
         "TITLE_MIN": max(1, round(size * .019)), "CARDS": cards_html,
         "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",
@@ -580,6 +586,127 @@ def render_feature_cards(
         hero=hero, cards=cards, headline=headline, callout_parts=callout_parts,
         subline=subline, kicker=kicker, size=size, category_id=category_id,
         visual_design=visual_design, background_bytes=background_bytes,
+    )
+    return render_html(document, width=size, height=size)
+
+
+# ── 材质工艺海报：AI 微距主图 + 深色标题带 + 材质标签 ──────────────
+
+_MATERIAL_TEMPLATE = """<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:@@SIZE@@px; height:@@SIZE@@px; overflow:hidden; background:#0a0b0d; }
+  .stage { position:relative; width:100%; height:100%; background:#0a0b0d;
+           font-family:@@BODY_FONT@@; color:#fff; --accent:@@ACCENT@@;
+           --accent-light:@@ACCENT_LIGHT@@; }
+  .photo { position:absolute; left:0; top:0; width:100%; height:@@PHOTO_H@@%;
+           overflow:hidden; background:#101114; }
+  .photo img { width:100%; height:100%; object-fit:cover; display:block; }
+  .photo-veil { position:absolute; left:0; top:0; width:100%; height:@@PHOTO_H@@%;
+                pointer-events:none;
+                background:linear-gradient(180deg, rgba(0,0,0,.24) 0%, rgba(0,0,0,0) 20%,
+                rgba(0,0,0,0) 72%, rgba(10,11,13,.72) 100%); }
+  .band { position:absolute; left:0; right:0; bottom:0; min-height:@@BAND_H@@%;
+          background:linear-gradient(180deg, #17191d 0%, #0a0b0d 100%);
+          border-top:.38vw solid var(--accent);
+          padding:2.4vw 4vw 2.6vw; display:flex; flex-direction:column; overflow:hidden; }
+  .kicker { display:flex; align-items:center; gap:.8vw; font-family:@@BODY_FONT@@;
+            font-size:1.5vw; font-weight:700; letter-spacing:.32vw; text-transform:uppercase;
+            color:var(--accent-light); margin-bottom:1.1vw; }
+  .kicker::before { content:""; display:block; width:2.6vw; height:.4vw; flex:none;
+                    background:var(--accent); transform:skewX(-24deg); }
+  h1 { font-family:@@HEAD_FONT@@; font-weight:800; font-style:italic;
+       font-size:6vw; line-height:.98; letter-spacing:-.1vw; text-transform:uppercase;
+       color:#fff; overflow-wrap:anywhere; }
+  h1 span { color:var(--accent-light); }
+  .sub { margin-top:.85vw; font-size:1.85vw; line-height:1.28; font-style:italic;
+         color:#b4b8c0; }
+  .footer { margin-top:auto; display:flex; align-items:flex-end; }
+  .chips { display:flex; flex-wrap:wrap; gap:1vw; }
+  .chip { display:flex; align-items:center; gap:.65vw; height:4.8vw; padding:0 1.9vw 0 .7vw;
+          border-radius:999px; background:rgba(255,255,255,.07);
+          border:1px solid rgba(255,255,255,.18); }
+  .chip-num { width:3.2vw; height:3.2vw; border-radius:50%; display:flex; align-items:center;
+              justify-content:center; background:var(--accent); color:#fff;
+              font-size:1.65vw; font-weight:800; flex:none; }
+  .chip-label { font-size:1.95vw; font-weight:800; letter-spacing:.1vw;
+                text-transform:uppercase; white-space:nowrap; }
+</style></head>
+<body><div class="stage">
+  <div class="photo"><img src="@@HERO@@" alt=""></div>
+  <div class="photo-veil"></div>
+  <div class="band">
+    <div class="kicker">Material &amp; Craftsmanship</div>
+    <h1 data-max-height="@@TITLE_MAX@@" data-min-height="40">@@HEADLINE@@</h1>
+    @@SUB@@
+    <div class="footer">
+      <div class="chips">@@CHIPS@@</div>
+    </div>
+  </div>
+</div></body></html>"""
+
+
+def build_material_macro_html(
+    *,
+    hero: bytes,
+    copy: Any,
+    labels: Sequence[str] = (),
+    size: int = DEFAULT_SIZE,
+    category_id: str = "",
+    style_template: str = "auto",
+) -> str:
+    """材质工艺海报：AI 微距主图 + 深色标题带 + 1–3 个材质标签。"""
+    from .premium_composer import filter_copy  # noqa: PLC0415
+
+    if not hero:
+        raise ValueError("material_macro layout needs a hero image")
+    lines = [
+        line for raw in str(getattr(copy, "headline", "") or "").splitlines()
+        if (line := filter_copy(raw))
+    ]
+    headline = "\n".join(lines) if lines else "Built To Last"
+    subline = filter_copy(str(getattr(copy, "subline", "") or ""))
+    chips = [str(label or "").strip() for label in labels if str(label or "").strip()][:3]
+    head_font, body_font = font_pair(category_id)
+    palette = _promo_palette(category_id, hero)
+    chips_html = "".join(
+        f'<div class="chip"><span class="chip-num">{index}</span>'
+        f'<span class="chip-label">{_escape(label.upper())}</span></div>'
+        for index, label in enumerate(chips, 1)
+    )
+    fields = {
+        "SIZE": int(size),
+        "PHOTO_H": 66,
+        "BAND_H": 34,
+        "TITLE_MAX": max(48, int(size * 0.19)),
+        "HEAD_FONT": head_font,
+        "BODY_FONT": body_font,
+        "ACCENT": palette["accent"],
+        "ACCENT_LIGHT": palette["light"],
+        "HERO": _data_url(hero),
+        "HEADLINE": _headline_html(headline),
+        "CHIPS": chips_html,
+        "SUB": f'<p class="sub">{_escape(subline)}</p>' if subline else "",
+    }
+    return re.sub(r"@@([A-Z_]+)@@", lambda match: str(fields[match[1]]), _MATERIAL_TEMPLATE)
+
+
+def render_material_macro(
+    *,
+    hero: bytes,
+    copy: Any,
+    labels: Sequence[str] = (),
+    size: int = DEFAULT_SIZE,
+    category_id: str = "",
+    style_template: str = "auto",
+) -> bytes:
+    """渲染材质工艺海报；浏览器不可用时抛异常，调用方回退 PIL 海报。"""
+    if not html_layout_enabled():
+        raise RuntimeError("html layout disabled")
+    document = build_material_macro_html(
+        hero=hero, copy=copy, labels=labels, size=size,
+        category_id=category_id, style_template=style_template,
     )
     return render_html(document, width=size, height=size)
 
@@ -2067,9 +2194,12 @@ def build_skeleton_html(
         left_ratio, top_ratio, right_ratio, bottom_ratio = bbox
         center_x = (left_ratio + right_ratio) / 2
         center_y = (top_ratio + bottom_ratio) / 2
-        # S2 照片卡可见宽度 62.2%，S4 可见高度 72.1%
-        pos_x = 0.5 + (center_x - 0.5) / 0.622
-        pos_y = 0.5 + (center_y - 0.5) / 0.721
+        # S2 照片卡可见宽度 62.2%，S4 可见高度 72.1%。
+        # object-fit:cover 可见窗口为 [p*(1-f), p*(1-f)+f]，中心对齐 center 时：
+        # p = (center - f/2) / (1 - f)。
+        f_x, f_y = 0.622, 0.721
+        pos_x = (center_x - f_x / 2) / (1 - f_x)
+        pos_y = (center_y - f_y / 2) / (1 - f_y)
         s2_position = f"{max(0.0, min(1.0, pos_x)) * 100:.1f}% center"
         s4_position = f"center {max(0.0, min(1.0, pos_y)) * 100:.1f}%"
 
@@ -2300,6 +2430,7 @@ html,body {{ width:{size}px; height:{size}px; }}
 .copy_left {{ grid-template-columns:minmax(0,43%) minmax(0,1fr); grid-template-areas:"copy figure"; padding:6%;gap:3% }}
 .copy_left .studio-copy {{grid-area:copy; min-width:0; max-height:100%; overflow:hidden}}
 .copy_left .studio-figure {{grid-area:figure}}
+.copy_left .studio-photo {{object-position:center center}}
 .copy_left .studio-title {{font-size:calc(7.0 * var(--u)); line-height:1.03; overflow-wrap:anywhere; text-wrap:pretty}}
 .fusion_copy_left {{ display:block; padding:0; background:{background}; }}
 .fusion_copy_left::before {{ content:""; position:absolute; inset:0; z-index:0; pointer-events:none;

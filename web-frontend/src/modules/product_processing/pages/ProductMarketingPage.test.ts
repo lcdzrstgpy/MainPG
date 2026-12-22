@@ -85,7 +85,7 @@ test("精选版式收敛到 4 个（功能细节卡与编号标注合并）", ()
 test("精选版式说明与标题、场景说明和材质证据数量一致", () => {
   const page = readFileSync(new URL("./ProductMarketingPage.tsx", import.meta.url), "utf8");
   assert.match(page, /key: 'infographic_details'.*hint: '满幅真实使用照片，配简短标题和一句场景说明'/);
-  assert.match(page, /key: 'material_macro'.*hint: '展示 1–3 张真实材质证据，保持原始纹理、不放大低清裁片；无可靠纹理时不出图'/);
+  assert.match(page, /key: 'material_macro'.*hint: '以原图真实材质证据为参考，AI 生成微距质感主图并配 1–3 个材质工艺标签；无可靠纹理时不出图'/);
 });
 
 test("套装专属版式只在套装模式提供（6 个各司其职）", () => {

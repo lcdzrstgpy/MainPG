@@ -3710,9 +3710,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         requested = list(completion.get("requested") or [])
         completed = list(completion.get("completed") or [])
         missing = [key for key in requested if key not in completed]
-        no_material_evidence = (
-            "material_macro" in missing
-            and "marketing:material_macro:skipped:no-evidence" in ai_notes
+        material_info = completion.get("material")
+        material_reason = (
+            str(material_info.get("reason") or "") if isinstance(material_info, Mapping) else ""
+        )
+        evidence_notes = {
+            f"marketing:material_macro:skipped:{material_reason}" if material_reason else "",
+            "marketing:material_macro:skipped:no-evidence",
+            "marketing:material_macro:skipped:no-visible-evidence",
+        }
+        no_material_evidence = "material_macro" in missing and any(
+            note in ai_notes for note in evidence_notes if note
         )
         if (
             no_material_evidence and missing == ["material_macro"]
@@ -3744,6 +3752,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "手动重新处理会重新制作该商品，并非只补缺图。"
                 ),
                 "debug_hint": reference_problem or "参考图读取或主体锁定未通过",
+                "retryable": True,
+            }
+        auto_gaps = [
+            label for flag, label in (
+                (completion.get("auto_detail"), "普通详情图"),
+                (completion.get("auto_person"), "人物使用图"),
+            ) if flag is False
+        ]
+        if requested and not missing and auto_gaps:
+            return {
+                "failure_class": "technical_retryable",
+                "error_type": "marketing_auto_media_incomplete",
+                "operator_hint": (
+                    f"精选版式已全部产出，仅{'、'.join(auto_gaps)}未生成。"
+                    "按结算规则只有版式失败才参与退款，本次按完整版式结算；"
+                    "可重新处理补图或直接使用现有图片。"
+                ),
                 "retryable": True,
             }
         return {
@@ -4337,6 +4362,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 {"items": items},
             )
             _forget_batch_freeze(freeze_id)
+        except CustomerAuthRejected as exc:
+            # 4xx 是终态拒绝：同参数重试永远失败，直接作废 open 记录避免永久滞留。
+            _abandon_batch_freeze(freeze_id, f"rejected {exc.status_code}: {exc.message}")
+            _LOGGER.warning(
+                "combo freeze abandoned after terminal rejection: freeze=%s code=%s",
+                freeze_id,
+                exc.status_code,
+            )
         except Exception as exc:
             # 保留 open 记录供后续对账/服务端 TTL 兜底，避免「结算失败被静默吞掉」。
             _mark_freeze_settle_failure(freeze_id, str(exc)[:200])
@@ -5189,6 +5222,42 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if source:
                         fallback_origin = "padded-reference-subject"
         if not source:
+            # 无可抠主体时，尝试把布局被拒的 AI 融合候选原图直接做「满版影棚照 + 标题」兜底：
+            # 不依赖抠图、不再额外生图，成图仍需通过终检。
+            for _candidate, raw, _photo, _candidate_issues, _qc_failed in candidates:
+                if not raw:
+                    continue
+                try:
+                    # 与正常影棚主视觉保持同一套左侧文案排版与字体风格。
+                    poster = overlay_studio_fusion(raw, copy, backdrop)
+                except _TaskControlStopped:
+                    raise
+                except Exception:  # noqa: BLE001
+                    poster = b""
+                if not poster:
+                    continue
+                try:
+                    passed, rescue_issues = self._marketing_qc_composed(
+                        poster, judge_refs, "headline_hero", "S2", ai_notes,
+                        people_ok=False, usage_action="",
+                    )
+                except _TaskControlStopped:
+                    raise
+                except Exception:  # noqa: BLE001
+                    passed, rescue_issues = False, ["composed quality check unavailable"]
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:headline_hero:raw-rescue:{'pass' if passed else 'fail'}"
+                    )
+                if passed:
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:headline_hero:raw-rescue-fallback")
+                    return poster, False, raw
+                retain_failed(
+                    poster, list(rescue_issues or []),
+                    "local-synthesis", "studio-raw-rescue",
+                    qc_rejected=rescue_issues != ["composed quality check unavailable"],
+                )
             if ai_notes is not None:
                 ai_notes.append("marketing:headline_hero:local-fallback:skipped-no-cutout")
             return b"", False, b""
@@ -5792,8 +5861,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if scoped_budgets:
             image_budget.protect("white-main", 1)
             for template in selected:
-                if template != "material_macro":
-                    image_budget.protect("hero:" + template, 1)
+                image_budget.protect("hero:" + template, 1)
             if "feature_cards" in selected:
                 image_budget.protect("feature-details", 4)
             if "infographic_hero" in selected:
@@ -6668,15 +6736,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 structure_hint = template_judge_hint(template, skeleton)
                 # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
                 # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-                # 套装仍禁人物（套装精选不能有模特）。
-                people_ok = not is_set_mode
+                # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
+                people_ok = not is_set_mode and template != "material_macro"
                 qc_sink: list[str] = []
                 rejected_candidates: list[bytes] = []
                 usage_action = usage_actions[template]
                 render = _make_render(
                     structure_hint,
                     qc_issues=qc_sink,
-                    refs_override=template_refs if use_alternate_color else None,
+                    refs_override=template_refs if use_alternate_color and template != "material_macro" else None,
                     judge_override=template_judge_refs if use_alternate_color else None,
                     verify=lambda candidate: self._marketing_candidate_is_clean(
                         candidate,
@@ -6698,12 +6766,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     rejected_out=rejected_candidates,
                 )
 
-                if not is_set_mode and template != "material_macro":
-                    candidate_recipes[template] = dict(
+                if not is_set_mode:
+                    recipe = dict(
                         plan=replace(plan, candidates=1), copy=copy, refs=template_refs,
                         skeleton=skeleton, pose=pose, structure_hint=structure_hint,
                         usage_action=usage_action, judge_refs=template_judge_refs,
                     )
+                    if template == "material_macro":
+                        # 材质版式依赖真实证据裁片；无证据时不进候选修复队列。
+                        if material_cards:
+                            recipe.update(
+                                material_cards=list(material_cards), skeleton="", pose="",
+                            )
+                        else:
+                            recipe = {}
+                    if recipe:
+                        candidate_recipes[template] = recipe
                 set_template_hero = b""
                 if template in _SET_TEMPLATES:
                     set_template_hero = (
@@ -6850,7 +6928,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     composed
                     and template_judge_refs
                     and template not in _SET_TEMPLATES
-                    and template != "material_macro"
                 ):
                     # 套装版式是本地位图（全家福/清单/件卡/价值），版式判据（S1-S4）
                     # 与它们结构无关，终检必然报 layout 不符后又被 qc-keep 保留——
@@ -6875,7 +6952,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         repair_render = _make_render(
                             structure_hint,
                             qc_issues=repair_qc_sink,
-                            refs_override=template_refs if use_alternate_color else None,
+                            refs_override=template_refs if use_alternate_color and template != "material_macro" else None,
                             judge_override=template_judge_refs if use_alternate_color else None,
                             verify=lambda candidate: self._marketing_candidate_is_clean(
                                 candidate, template_judge_refs, skeleton, ai_notes,
@@ -6891,14 +6968,41 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             usage_action=usage_action,
                             rejected_out=repair_rejected_candidates,
                         )
+                        repair_refs = template_refs
+                        repair_instructions = instruction_text
+                        repair_skeleton = skeleton
+                        repair_pose = pose
+                        if template == "material_macro" and material_cards:
+                            from .domain.detail_specs import png_data_url  # noqa: PLC0415
+
+                            labels = [
+                                str(label or "").strip()
+                                for _content, label in material_cards if str(label or "").strip()
+                            ]
+                            repair_refs = [
+                                png_data_url(content) for content, _label in material_cards
+                            ] + list(template_refs)
+                            focus = (
+                                f"Material focus: showcase the real {', '.join(labels)} material "
+                                "and workmanship visible in the first reference close-ups; keep "
+                                "the exact colour, texture and finish."
+                                if labels else
+                                "Material focus: showcase the real material and workmanship "
+                                "visible in the reference images."
+                            )
+                            repair_instructions = " ".join(
+                                part for part in (focus, str(instruction_text or "").strip()) if part
+                            )
+                            repair_skeleton = ""
+                            repair_pose = ""
                         repaired_hero = render_hero_block(
-                            replace(plan, candidates=1), copy=copy, refs=template_refs,
+                            replace(plan, candidates=1), copy=copy, refs=repair_refs,
                             render=lambda prompt, block_refs, _count=1: repair_render(
                                 f"{prompt}\n{correction}", block_refs, 1
                             ),
                             category_id=category_id, category_seed=category_seed,
-                            subject=str(vision_subject or ""), instructions=instruction_text,
-                            skeleton=skeleton, set_count=set_count, pose=pose,
+                            subject=str(vision_subject or ""), instructions=repair_instructions,
+                            skeleton=repair_skeleton, set_count=set_count, pose=repair_pose,
                             style_template=style_template, ai_notes=ai_notes,
                         )
                         if not repaired_hero:
@@ -7355,22 +7459,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if context["ai_notes"] is not None:
                     context["ai_notes"].append("marketing:infographic_hero:topup:missing-selling-details")
                 return ""
+        material_mode = template == "material_macro"
         plan, skeleton = recipe["plan"], recipe["skeleton"]
         usage_action = recipe["usage_action"]
         notes = context["ai_notes"]
         judge_refs = recipe.get("judge_refs") or context["judge_refs"]
-        use_alternate_color = template == context.get("alternate_color_template")
+        people_ok = not material_mode
+        use_alternate_color = template == context.get("alternate_color_template") and not material_mode
         qc_issues: list[str] = []
         render = context["make_render"](
             recipe["structure_hint"], tier=context["tier"], qc_issues=qc_issues,
             refs_override=recipe["refs"] if use_alternate_color else None,
             judge_override=judge_refs if use_alternate_color else None,
             verify=lambda candidate: self._marketing_candidate_is_clean(
-                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
                 issue_sink=qc_issues, usage_action=usage_action, template=template,
             ),
             gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
-            people_ok=True, retry_allowed=False, usage_action=usage_action,
+            people_ok=people_ok, retry_allowed=False, usage_action=usage_action,
         )
         def render_hero(corrective_prompt: str = "") -> bytes:
             def render_candidate(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -7386,26 +7492,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 style_template=context["style_template"], ai_notes=notes,
             )
 
-        recovered_hero = recipe.get("hero", b"") if restored_details else b""
-        hero = studio_hero or recovered_hero or render_hero()
+        recovered_hero = (recipe.get("hero", b"") if restored_details else b"") if not material_mode else b""
+        hero = b"" if material_mode else (studio_hero or recovered_hero or render_hero())
         if (
-            not hero and not studio_hero and qc_issues
+            not material_mode and not hero and not studio_hero and qc_issues
             and context["image_budget"].remaining > 0
         ):
             correction = _qc_correction_prompt(qc_issues[-4:])
             if notes is not None:
                 notes.append(f"marketing:{template}:topup:vision-correction")
             hero = render_hero(correction)
-        if not hero:
-            return ""
-        if not studio_hero and not recovered_hero:
-            hero = _marketing_lift_hero(hero)
+        if not material_mode:
+            if not hero:
+                return ""
+            if not studio_hero and not recovered_hero:
+                hero = _marketing_lift_hero(hero)
         previous = context["winners"].get(template)
-        if previous and pick_best(
+        if previous and hero and pick_best(
             [previous[0], hero],
             complete=lambda messages: context["judge"].complete(messages, timeout=VISION_TIMEOUT_SECONDS),
             structure_hint=recipe["structure_hint"], reference_data_urls=judge_refs,
-            set_count=1, people_ok=True, usage_action=usage_action,
+            set_count=1, people_ok=people_ok, usage_action=usage_action,
         ) != 1:
             return ""
         # 额度紧张时，细节卡可用同一张合格主视觉的真实部位裁片。
@@ -7426,16 +7533,21 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 style_template=context["style_template"], image_tier=context["tier"],
                 reference_data_url=self._marketing_reference_data_url(context["reference_bytes"])
                 if context["reference_bytes"] else "",
-                ai_notes=notes, pro_state=context["pro_state"], allow_people=True,
+                ai_notes=notes, pro_state=context["pro_state"], allow_people=people_ok,
             )) if (template == "feature_cards" and not use_verified_crops) or (
                 template == "infographic_hero" and len(context["detail_images"]) < plan.details
             ) else None,
             specs_factory=(lambda candidate: context["detail_specs_for"](
                 candidate, int(plan.details), callout=template == "feature_cards",
-            )) if int(plan.details) > 0 else None,
-            style_template=context["style_template"], hero_override=hero,
-            skip_hero=True, ai_notes=notes,
+            )) if int(plan.details) > 0 and not material_mode else None,
+            material_cards=(list(recipe.get("material_cards") or []) if material_mode else None),
+            style_template=context["style_template"],
+            hero_override=(b"" if material_mode else hero),
+            skip_hero=(False if material_mode else True), ai_notes=notes,
         )
+        hero = blocks.get("hero") or hero
+        if not hero:
+            return ""
         blocks["set_count"] = 1
         blocks["visual_design"] = context.get("visual_design")
         if template == "infographic_hero":
@@ -7465,10 +7577,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             repair_render = context["make_render"](
                 recipe["structure_hint"],
                 verify=lambda candidate: self._marketing_candidate_is_clean(
-                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=True,
+                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
                     usage_action=usage_action, template=template,
                 ),
-                tier=context["tier"], people_ok=True,
+                tier=context["tier"], people_ok=people_ok,
                 budget_key="qc-repair", retry_allowed=False, usage_action=usage_action,
             )
             correction = _qc_correction_prompt(issues)
@@ -7524,14 +7636,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             details = list(blocks.get("details") or [])
             composed = self._marketing_validate_composed(
                 composed, judge_refs, template, skeleton, recompose=recompose,
-                alternatives=[], set_count=1, people_ok=True, ai_notes=notes,
+                alternatives=[], set_count=1, people_ok=people_ok, ai_notes=notes,
                 usage_action=usage_action, detail_count=len(details),
                 recompose_without_detail=lambda index: compose(
                     plan=plan, copy=recipe["copy"],
                     blocks={**blocks, "details": details[:index] + details[index + 1:]},
                     skeleton=skeleton, style_template=context["style_template"],
                 ),
-                targeted_repair=repair_composed,
+                targeted_repair=(None if material_mode else repair_composed),
             )
         if not composed:
             return ""
@@ -8518,11 +8630,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     ai_notes.append("marketing:material:vision-retry")
         if not picked:
             # 合法空列表才是模型确认无素材；无效候选不能当成素材不足放行。
-            import json  # noqa: PLC0415
-            import re  # noqa: PLC0415
+            from .domain.marketing_gen import _iter_json_values  # noqa: PLC0415
 
-            payload = json.loads(re.search(r"\{.*\}", str(text), re.DOTALL).group(0))
-            no_evidence = payload["items"] == []
+            payload = next(
+                (
+                    value for value in _iter_json_values(text)
+                    if isinstance(value, dict) and "items" in value
+                ),
+                None,
+            )
+            no_evidence = payload is not None and payload.get("items") == []
             material_outcome.update(
                 status="skipped" if no_evidence else "failed",
                 reason="no-visible-evidence" if no_evidence else "candidates-rejected",
@@ -9862,6 +9979,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """
         if not content:
             return False
+        if template == "material_macro":
+            # 材质微距注定贴边满幅，留白/占比预检不适用；保真由视觉 QC 把关。
+            return True
         try:
             from .domain.dimension_source_reuse import subject_bbox_ratios  # noqa: PLC0415
 
@@ -11057,8 +11177,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         judge_refs = self._marketing_judge_reference_urls(refs)
         # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
         # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-        # 套装仍禁人物（套装精选不能有模特）。
-        people_ok = not is_set_mode
+        # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
+        people_ok = not is_set_mode and template != "material_macro"
 
         def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
             def _one(text: str, refs_in: list[str]) -> bytes:
@@ -11262,7 +11382,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
-        if composed and not is_set_mode and template != "material_macro":
+        if composed and not is_set_mode:
             if not judge_refs:
                 raise ProductProcessingValidationError("没有可读取的商品质检参考图")
             composed = self._marketing_validate_composed(
@@ -11274,7 +11394,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 alternatives=["S1"] if skeleton != "S1" else [],
                 set_count=set_count, people_ok=people_ok, ai_notes=ai_notes,
             )
-        elif composed and judge_refs and template not in _SET_TEMPLATES and template != "material_macro":
+        elif composed and judge_refs and template not in _SET_TEMPLATES:
             composed = self._marketing_validate_composed(
                 composed, judge_refs, template, skeleton,
                 recompose=lambda layout, contain: compose_plan(
@@ -12562,13 +12682,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 scope.append("detail_images")
             if s.get("image_rewrite", True):
                 scope.append("sku_images")
+            if _as_bool(s.get("marketing_images"), default=False):
+                scope.append("marketing_images")
             qm = s.get("qualification_mode", False)
             if isinstance(qm, bool) and qm:
                 scope.append("qualification")
             elif isinstance(qm, str) and qm in {"standard", "strict"}:
                 scope.append("qualification")
 
+        # 精选一口价/冻结 scope 以 marketing_images 为准：只传布尔或只传 scope 的
+        # 旧调用方在这里归一成同一口径，避免「实际按精选执行、预估/结算却按普通子项」。
+        marketing_enabled = (
+            "marketing_images" in scope
+            or _as_bool(s.get("marketing_images"), default=False)
+        )
+        if marketing_enabled and "marketing_images" not in scope:
+            scope.append("marketing_images")
         s["processing_scope"] = scope
+        s["marketing_images"] = marketing_enabled
 
         qm = s.get("qualification_mode", False)
         if isinstance(qm, bool):
@@ -12635,11 +12766,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         # 一键随机模板：开启后忽略上面选定的模板，本批次每条链接稳定随机分配生图/描述模板。
         s["random_template"] = _as_bool(s.get("random_template"), default=False)
-        # 精选出图模式：set=套装（多件套）；其它一律 single。历史按 settings_json
-        # LIKE 过滤依赖这里落的是规范值。
+        # 精选出图模式：set=套装（多件套）；其它一律 single（非精选强制 single）。
+        # 历史按 settings_json LIKE 过滤依赖这里落的是规范值。
         s["marketing_mode"] = (
             "set"
-            if str(s.get("marketing_mode") or "").strip().lower() == "set"
+            if marketing_enabled and str(s.get("marketing_mode") or "").strip().lower() == "set"
             else "single"
         )
         # 精选版式列表：字符串按逗号拆（直接迭代字符串会逐字符当版式）；去重、
@@ -17107,14 +17238,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         billing = settings.get("_billing") if isinstance(settings.get("_billing"), dict) else {}
         account_id = self._text(billing.get("account_id"))
         pending = [item for item in task["items"] if item["status"] in {"pending", "running"}]
-        link_count = max(1, len(pending))
+        if not pending:
+            # 没有待处理条目就不冻结批次，避免空转仍锁 1 条积分。
+            return self._execute_task_impl(
+                task_id, workspace_id, preserve_image_budget=preserve_image_budget
+            )
+        link_count = len(pending)
         client = _batch_billing_client()
         freeze = _billing_call_with_retry(
             client.freeze_batch_points,
             token,
             {
                 "link_count": link_count,
-                # 精选处理一口价：只按专属计费项冻结（45/商品，待服务端确认定价项）；
+                # 精选处理一口价：只按专属计费项冻结（40/商品，待服务端确认定价项）；
                 # 其余商品处理仍按处理范围的原始 scope 冻结，保持计费口径不变。
                 "scope": _billing_freeze_scope(settings),
                 # 冻结批次与处理任务唯一关联：消费流水/后台可据此对账滞留冻结。
@@ -17245,6 +17381,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             task = self._require_task(task_id, workspace_id)
             record = _open_batch_freeze_record(freeze_id) or {}
+            if not record:
+                # 侧车记录已结算/已作废/缺失：不要拿全部 task_items 盲报（条数可能与冻结不符），
+                # 留给对账或服务端 TTL 兜底。
+                _LOGGER.info(
+                    "batch freeze record missing; skip settlement: task=%s freeze=%s",
+                    task_id,
+                    freeze_id,
+                )
+                return
             client = _batch_billing_client()
             # 结算模式：paid=手动付费重试（无论成败全价扣）；free=系统自动重试轮
             # （不加重试溢价）；空=首次正常处理。仅首次正常处理保留「重试溢价」，
@@ -18062,9 +18207,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 marketing = (result.get("media_integrity") or {}).get("marketing") or {}
                 if "headline_hero" in (marketing.get("single_attempt_templates") or []):
                     return False
-                partial = bool(result.get("partial_result")) or (
-                    (result.get("provider_status_classes") or {}).get("marketing_images") == "partial"
-                )
+                partial = bool(result.get("partial_result"))
                 if partial and (marketing.get("completed") or result.get("carousel_image_paths")):
                     return False
             return True
@@ -18231,6 +18374,44 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     except Exception:
                         pass
                     return
+                # 精选处理：上轮 0 个版式产出时允许自动补跑使用新一轮图片预算，
+                # 否则复用已耗尽的预算必然再次失败；已有部分成品且预算耗尽时不自动补跑。
+                preserve_budget = True
+                if (task.get("settings") or {}).get("marketing_images"):
+                    from .domain.image_budget import peek_budget  # noqa: PLC0415
+
+                    retry_drafts = {int(draft_id) for draft_id in draft_ids}
+                    previous_items = [
+                        item for item in task.get("items") or []
+                        if int(item.get("product_draft_id") or 0) in retry_drafts
+                    ]
+                    produced = any(
+                        bool(
+                            (((item.get("result") or {}).get("media_integrity") or {})
+                             .get("marketing") or {}).get("completed")
+                        )
+                        for item in previous_items
+                    )
+                    if not produced:
+                        preserve_budget = False
+                    else:
+                        exhausted = all(
+                            peek_budget(task_id, int(item.get("product_draft_id") or 0)) is None
+                            or peek_budget(task_id, int(item.get("product_draft_id") or 0)).remaining <= 0
+                            for item in previous_items
+                            if item.get("product_draft_id")
+                        )
+                        if exhausted:
+                            state = dict((task.get("settings") or {}).get("_auto_repull") or {})
+                            state.update(
+                                status="completed",
+                                message="已有部分成品但图片额度已用完，未自动补跑；请在结果页手动重新处理",
+                                updated_at=_iso_utc_now(),
+                            )
+                            self.repository.merge_task_settings(
+                                task_id, workspace_id, _auto_repull=state
+                            )
+                            return
                 self._reset_failed_task_items(task_id, workspace_id, draft_ids=draft_ids, retry_mode="free")
                 try:
                     business_logger("ai_processing").info(
@@ -18262,7 +18443,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if remote_token:
                     with self._submission_lock:
                         self._task_remote_tokens[task_id] = remote_token
-                self._execute_task(task_id, workspace_id, preserve_image_budget=True)
+                self._execute_task(task_id, workspace_id, preserve_image_budget=preserve_budget)
             except Exception:
                 try:
                     task = self._require_task(task_id, workspace_id)
@@ -20638,8 +20819,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             self._note_media_unconfigured(ai_notes, "four_grid")
 
         media_blockers: list[str] = []
-        if marketing_enabled:
-            # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 45 积分
+        if marketing_enabled and not preflight_only:
+            # 精选处理：营销图全挂时不能判 completed——否则用户 0 张图仍按 40 积分
             # 全价扣费（审计 P0）。判 attention_required → 结算按 no_return 全额退。
             completed_templates = list(marketing_completion.get("completed") or [])
             requested_templates = list(marketing_completion.get("requested") or [])
@@ -25589,7 +25770,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
           不动，主链路失败时仍按原凭据兜底。
         - key 为空时沿用服务端图片凭据；精选仍使用独立并发闸门，不影响其它图片链路。
         """
-        key = str(marketing_image_api_key() or "").strip()
         if getattr(self, "_marketing_media_instance", None) is not None:
             return self._marketing_media_instance
         lock = self.__dict__.setdefault("_marketing_media_lock", threading.Lock())
@@ -25601,6 +25781,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 processor_cls, _, _ = media_types
 
                 def _marketing_config() -> dict[str, Any]:
+                    # 每次取配置时重新读取精选 key，运行期更新 key 无需重启进程。
+                    key = str(marketing_image_api_key() or "").strip()
                     config = dict(self._media_config_provider() or {})
                     image_section = dict(config.get("image") or {})
                     if key and image_section:
@@ -25772,9 +25954,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 media=part,
             )
             preview_url = str(asset.get("preview_url") or "")
-            values.append(preview_url)
-            unified_asset_id = self.preview_images.media_asset_id_for_preview_url(
-                preview_url, workspace_id
+            if preview_url:
+                values.append(preview_url)
+            unified_asset_id = (
+                self.preview_images.media_asset_id_for_preview_url(preview_url, workspace_id)
+                if preview_url else ""
             )
             slot = carousel_slots.get(str(getattr(part, "stage", "") or ""))
             if slot and unified_asset_id:

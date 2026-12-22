@@ -6105,6 +6105,12 @@ def test_marketing_missing_material_is_not_retryable_link_failure() -> None:
     assert verdict["retryable"] is False
     assert verdict["error_type"] == "marketing_material_evidence_missing"
     assert "换链接" not in verdict["operator_hint"]
+    actual = ProductProcessingService._marketing_incomplete_failure(
+        {**completion, "material": {"status": "skipped", "reason": "no-visible-evidence"}},
+        ["marketing:material_macro:skipped:no-visible-evidence"],
+    )
+    assert actual["error_type"] == "marketing_material_evidence_missing"
+    assert actual["retryable"] is False
     technical = ProductProcessingService._marketing_incomplete_failure(completion, [])
     assert technical["retryable"] is True
     assert technical["error_type"] == "marketing_images_incomplete"

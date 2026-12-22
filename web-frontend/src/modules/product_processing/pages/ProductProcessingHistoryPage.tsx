@@ -175,7 +175,7 @@ export function ProductProcessingHistoryPage({ onOpenTask, onOpenPrecheck, kind 
   };
 
   return (
-    <div className="verify-page processing-history-page">
+    <div className={`verify-page processing-history-page${marketing ? " is-marketing-history" : ""}`}>
       <header className="verify-commandbar">
         <div className="verify-command-title">
           <h1>{marketing ? "精选处理历史" : "历史记录"}</h1>

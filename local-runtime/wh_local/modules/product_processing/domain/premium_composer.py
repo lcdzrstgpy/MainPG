@@ -975,6 +975,9 @@ class FeatureCardsLayout:
     tiles: list[tuple[int, int, int, int]]
     caption_height: int
     markers: list[tuple[int, float, float]]
+    # 主图可用槽位（通常比 hero 画幅宽/高）：槽位空余部分用模糊延展图铺满，
+    # 避免主图缩成居中孤立方块。旧调用方不传时退回 hero 本身。
+    hero_slot: tuple[int, int, int, int] | None = None
 
 
 def feature_card_items(
@@ -1062,6 +1065,10 @@ def feature_cards_layout(
     height = min(hero_height, max(1, round(hero_width / aspect)))
     image_left = margin + (hero_width - width) // 2
     image_top = body_top + (hero_height - height) // 2
+    hero_slot = (
+        (margin, body_top, hero_width, hero_height)
+        if side_rail else (margin, body_top, body_width, hero_height)
+    )
     return FeatureCardsLayout(
         mode="side-rail" if side_rail else "bottom-row",
         header=(margin, margin, body_width, header_height),
@@ -1069,7 +1076,75 @@ def feature_cards_layout(
         tiles=tiles, caption_height=max(1, round(canvas * .042)),
         markers=[(number, image_left + (x - left) * width / (right - left),
                   image_top + (y - top) * height / (bottom - top)) for number, x, y in points],
+        hero_slot=hero_slot,
     )
+
+
+def feature_hero_slot_image(source: Image.Image, layout: FeatureCardsLayout) -> Image.Image:
+    """主图槽位成品：清晰主图居中，空余处用边缘拉伸 + 高斯模糊延展成自然背景。
+
+    与镜像延展不同，边缘拉伸只延续主图最外圈的背景色/渐变，不会把商品本体
+    复制成模糊鬼影；与清晰图交界处像素连续，再叠加透明渐变柔边消除硬边，
+    避免「主图缩成居中孤立方块」。HTML 与 PIL 两个渲染器共用这一张图。
+    """
+    slot = layout.hero_slot or layout.hero
+    slot_left, slot_top, slot_w, slot_h = slot
+    hero_left, hero_top, hero_w, hero_h = layout.hero
+    sharp = source.crop(layout.source_box).resize((hero_w, hero_h), Image.LANCZOS)
+    if (hero_w, hero_h) == (slot_w, slot_h):
+        return sharp
+    rel_left, rel_top = hero_left - slot_left, hero_top - slot_top
+    extended = Image.new("RGB", (slot_w, slot_h))
+    if hero_w < slot_w:
+        if rel_left > 0:
+            edge = max(2, int(hero_w * 0.025))
+            left = sharp.crop((0, 0, edge, hero_h)).resize((rel_left, hero_h), Image.LANCZOS)
+            extended.paste(left, (0, rel_top))
+        right_gap = slot_w - rel_left - hero_w
+        if right_gap > 0:
+            edge = max(2, int(hero_w * 0.025))
+            right = sharp.crop((hero_w - edge, 0, hero_w, hero_h)).resize(
+                (right_gap, hero_h), Image.LANCZOS
+            )
+            extended.paste(right, (rel_left + hero_w, rel_top))
+    else:
+        if rel_top > 0:
+            edge = max(2, int(hero_h * 0.025))
+            top = sharp.crop((0, 0, hero_w, edge)).resize((hero_w, rel_top), Image.LANCZOS)
+            extended.paste(top, (rel_left, 0))
+        bottom_gap = slot_h - rel_top - hero_h
+        if bottom_gap > 0:
+            edge = max(2, int(hero_h * 0.025))
+            bottom = sharp.crop((0, hero_h - edge, hero_w, hero_h)).resize(
+                (hero_w, bottom_gap), Image.LANCZOS
+            )
+            extended.paste(bottom, (rel_left, rel_top + hero_h))
+    extended.paste(sharp, (rel_left, rel_top))
+    backdrop = extended.filter(
+        ImageFilter.GaussianBlur(max(8, int(min(slot_w, slot_h) * 0.03)))
+    )
+    # 沿「与槽位有空隙」的那条轴做透明渐变，边缘 alpha=0，与模糊延展无缝衔接。
+    feather = max(6, int(min(hero_w, hero_h) * 0.05))
+    mask = Image.new("L", (hero_w, hero_h), 255)
+    pixels = mask.load()
+    if hero_w < slot_w:
+        for x in range(feather):
+            alpha = int(255 * x / float(feather))
+            for y in range(hero_h):
+                if pixels[x, y] > alpha:
+                    pixels[x, y] = alpha
+                if pixels[hero_w - 1 - x, y] > alpha:
+                    pixels[hero_w - 1 - x, y] = alpha
+    else:
+        for y in range(feather):
+            alpha = int(255 * y / float(feather))
+            for x in range(hero_w):
+                if pixels[x, y] > alpha:
+                    pixels[x, y] = alpha
+                if pixels[x, hero_h - 1 - y] > alpha:
+                    pixels[x, hero_h - 1 - y] = alpha
+    backdrop.paste(sharp, (rel_left, rel_top), mask)
+    return backdrop
 
 
 def compose_material_macro(
@@ -1138,6 +1213,116 @@ def compose_material_macro(
     return buffer.getvalue()
 
 
+def compose_material_macro_poster(
+    hero_bytes: bytes,
+    copy: MarketingCopy,
+    labels: Sequence[str] = (),
+    *,
+    canvas_size: int = CANVAS_SIZE,
+) -> bytes:
+    """材质工艺海报（PIL 降级）：AI 微距主图铺底 + 深色标题带 + 材质标签。
+
+    与 HTML 版同一构图：照片占上方约 66%，底部深色带承载 kicker、标题、副文案
+    与 1–3 个材质标签；文字全部落在色带内，不压商品。
+    """
+    if not hero_bytes:
+        raise ValueError("material macro poster needs a hero image")
+    with Image.open(BytesIO(hero_bytes)) as opened:
+        source = opened.convert("RGB")
+    canvas = int(canvas_size)
+    photo_height = int(round(canvas * 0.66))
+    accent = (217, 130, 43)
+    accent_light = (245, 190, 132)
+    image = Image.new("RGB", (canvas, canvas), (10, 11, 13))
+    photo = _cover_resize(source, canvas, photo_height)
+    image.paste(photo, ((canvas - photo.width) // 2, (photo_height - photo.height) // 2))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, photo_height, canvas, canvas), fill=(13, 14, 17))
+    draw.rectangle(
+        (0, photo_height, canvas, photo_height + max(2, int(canvas * 0.004))), fill=accent
+    )
+    margin = int(canvas * 0.045)
+    content_width = canvas - margin * 2
+    y = photo_height + int(canvas * 0.024)
+    # kicker
+    bar_w, bar_h = int(canvas * 0.042), max(2, int(canvas * 0.005))
+    draw.rectangle(
+        (margin, y + int(canvas * 0.011), margin + bar_w, y + int(canvas * 0.011) + bar_h),
+        fill=accent,
+    )
+    kicker_font = _font(max(1, int(canvas * 0.022)), bold=True)
+    draw.text(
+        (margin + bar_w + int(canvas * 0.014), y), "MATERIAL & CRAFTSMANSHIP",
+        font=kicker_font, fill=accent_light, anchor="la",
+    )
+    y += int(canvas * 0.047)
+    headline = "\n".join(
+        line for raw in str(copy.headline or "").splitlines() if (line := filter_copy(raw))
+    ).upper()
+    lines, head_font = _fit_lines(
+        draw, headline or "BUILT TO LAST", base_size=int(canvas * 0.062), bold=True,
+        max_width=content_width, max_lines=2, min_size=max(1, int(canvas * 0.04)),
+    )
+    line_step = int(head_font.size * 1.04) if hasattr(head_font, "size") else int(canvas * 0.064)
+    for line in lines:
+        draw.text((margin, y), line, font=head_font, fill=(255, 255, 255))
+        y += line_step
+    subline = filter_copy(str(copy.subline or ""))
+    if subline:
+        fitted, sub_font = _fit_label_to_cell(
+            draw, subline, base_size=max(1, int(canvas * 0.024)),
+            min_size=max(1, int(canvas * 0.018)), max_width=content_width, bold=False,
+        )
+        draw.text(
+            (margin, y + int(canvas * 0.004)), fitted, font=sub_font, fill=(180, 184, 192)
+        )
+    # 材质标签胶囊：编号圆点 + 大写标签，最多 3 个；一行放不下时统一缩字号。
+    chips = [str(label or "").strip() for label in labels if str(label or "").strip()][:3]
+    if chips:
+        chip_h = int(canvas * 0.056)
+        chip_y = canvas - margin - chip_h
+        num_r = int(chip_h * 0.3)
+        pad_left = int(chip_h * 0.22)
+        pad_right = int(chip_h * 0.45)
+        inner_gap = int(chip_h * 0.2)
+        gap = int(canvas * 0.01)
+        chip_font = _font(max(1, int(canvas * 0.026)), bold=True)
+        widths: list[int] = []
+        for ratio in (0.026, 0.024, 0.022, 0.02, 0.018, 0.016):
+            chip_font = _font(max(1, int(canvas * ratio)), bold=True)
+            widths = [
+                pad_left + num_r * 2 + inner_gap
+                + int(draw.textlength(label.upper(), font=chip_font)) + pad_right
+                for label in chips
+            ]
+            if sum(widths) + gap * (len(chips) - 1) <= content_width:
+                break
+        num_font_size = (
+            max(1, int(chip_font.size * 0.78))
+            if hasattr(chip_font, "size") else max(1, int(canvas * 0.02))
+        )
+        num_font = _font(num_font_size, bold=True)
+        x = margin
+        for index, (label, chip_w) in enumerate(zip(chips, widths, strict=True), 1):
+            if x + chip_w > canvas - margin:
+                break
+            draw.rounded_rectangle(
+                (x, chip_y, x + chip_w, chip_y + chip_h), radius=chip_h // 2,
+                fill=(24, 26, 31), outline=(64, 67, 74), width=max(1, int(canvas * 0.0015)),
+            )
+            cx, cy = x + pad_left + num_r, chip_y + chip_h // 2
+            draw.ellipse((cx - num_r, cy - num_r, cx + num_r, cy + num_r), fill=accent)
+            draw.text((cx, cy), str(index), font=num_font, fill=(255, 255, 255), anchor="mm")
+            draw.text(
+                (cx + num_r + inner_gap, cy), label.upper(),
+                font=chip_font, fill=(240, 240, 242), anchor="lm",
+            )
+            x += chip_w + gap
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=92, subsampling=0)
+    return buffer.getvalue()
+
+
 def compose_feature_cards(
     hero_bytes: bytes,
     cards: list[tuple[bytes, str]],
@@ -1151,18 +1336,29 @@ def compose_feature_cards(
     items = feature_card_items(cards, callout_parts)
     title_lines = [line for raw in copy.headline.splitlines() if (line := filter_copy(raw))]
     title_lines = title_lines or ["Premium Quality"]
+    subline = filter_copy(str(copy.subline or ""))
     with Image.open(BytesIO(hero_bytes)) as opened:
         source = opened.convert("RGB")
-    layout = feature_cards_layout(source, [part for _, _, part in items], canvas, title_lines=len(title_lines))
+    layout = feature_cards_layout(
+        source, [part for _, _, part in items], canvas,
+        title_lines=len(title_lines), subline=bool(subline),
+    )
     image = Image.new("RGB", (canvas, canvas), "white")
-    left, top, width, height = layout.hero
-    hero = source.crop(layout.source_box).resize((width, height), Image.Resampling.LANCZOS)
-    image.paste(hero, (left, top))
+    # 主图槽位铺满：清晰主图居中，其余用同源镜像延展 + 模糊铺满并柔边融合。
+    slot_left, slot_top, slot_w, slot_h = layout.hero_slot or layout.hero
+    hero_slot = feature_hero_slot_image(source, layout)
+    slot_mask = Image.new("L", (slot_w, slot_h), 0)
+    ImageDraw.Draw(slot_mask).rounded_rectangle(
+        (0, 0, slot_w - 1, slot_h - 1), radius=max(2, round(canvas * .015)), fill=255
+    )
+    image.paste(hero_slot, (slot_left, slot_top), slot_mask)
     draw = ImageDraw.Draw(image)
     accent = (180, 71, 10)
     left, top, width, height = layout.header
     lines = title_lines[:2]
-    line_height = height / len(lines)
+    sub_height = max(1, round(canvas * .028)) if subline else 0
+    title_height = max(1, height - sub_height)
+    line_height = title_height / len(lines)
     for index, line in enumerate(lines):
         title, font = _fit_label_to_cell(
             draw, line.upper(), base_size=max(1, round(canvas * .047)),
@@ -1170,6 +1366,13 @@ def compose_feature_cards(
         )
         draw.text((left, top + (index + .5) * line_height), title,
                   font=font, fill=accent if index else _LIGHT_TEXT, anchor="lm")
+    if subline:
+        sub_text, sub_font = _fit_label_to_cell(
+            draw, subline, base_size=max(1, round(canvas * .019)),
+            min_size=max(1, round(canvas * .013)), max_width=width, bold=False,
+        )
+        draw.text((left, top + title_height + sub_height / 2), sub_text,
+                  font=sub_font, fill=(77, 69, 66), anchor="lm")
 
     badge_r = max(3, round(canvas * .017))
     badge_font = _font(max(1, round(canvas * .021)), bold=True)

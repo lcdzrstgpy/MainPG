@@ -38,6 +38,20 @@ test("history date inputs omit visible start and end labels", () => {
   assert.match(styles, /\.processing-history-date-divider\s*\{[^}]*margin-top:\s*0/);
 });
 
+test("marketing history shows partial failure in yellow instead of red", () => {
+  assert.match(source, /is-marketing-history/);
+  assert.match(
+    styles,
+    /\.processing-history-page\.is-marketing-history \.processing-history-items li\.status-partial_failure \.processing-history-status\s*\{[^}]*#b26a00/,
+  );
+  assert.match(
+    styles,
+    /\.processing-history-page\.is-marketing-history \.verify-badge\.status-partial_failure\s*\{[^}]*#a86b00/,
+  );
+  // 整单失败仍保持红色
+  assert.match(styles, /\.verify-badge\.status-failed,\s*\.verify-badge\.status-partial_failure\s*\{[^}]*#c0392b/);
+});
+
 test("marketing history filters by set/single mode", () => {
   // 精选历史共用一个入口，按出图模式（全部/单件/套装）筛选；老任务归单件。
   assert.match(source, /className="processing-history-mode-filter"/);

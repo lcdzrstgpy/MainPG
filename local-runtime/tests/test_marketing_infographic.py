@@ -66,19 +66,46 @@ def test_verified_full_detail_set_composes_without_generating_more(monkeypatch) 
     assert compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks) == b"composed"
 
 
-def test_material_evidence_composes_without_unused_hero_generation() -> None:
+def test_material_evidence_generates_ai_macro_hero_and_composes_poster() -> None:
     plan = plan_for("material_macro")
+    assert plan.hero is True
+    seen: list[tuple[str, list[str], int]] = []
+
+    def fake_render(prompt: str, refs: list[str], count: int = 1) -> bytes:
+        seen.append((prompt, list(refs), count))
+        return _photo()
+
     blocks = render_blocks(
-        plan=plan, copy=_copy(), refs=[], material_cards=_details(3),
-        render=lambda *_a, **_k: pytest.fail("材质证据合成不得调用生图"),
+        plan=plan, copy=_copy(), refs=["https://example.test/ref.jpg"],
+        material_cards=_details(3), render=fake_render,
     )
-    assert plan.hero is False
-    assert not blocks["hero"]
+    assert blocks["detail_source"] == "material-source"
+    assert blocks["hero"]
+    assert [label for _content, label in blocks["details"]] == ["Jaws", "Pivot", "Grip"]
+    assert len(seen) == 1
+    prompt, refs, count = seen[0]
+    assert "Extreme macro close-up" in prompt
+    assert "Material focus: showcase the real Jaws, Pivot, Grip" in prompt
+    assert all(url.startswith("data:image/png;base64,") for url in refs[:3])
+    assert refs[3] == "https://example.test/ref.jpg"
+    assert count == plan.candidates
     output = compose(plan=plan, copy=_copy(), blocks=blocks)
     assert output
     with Image.open(BytesIO(output)) as rendered:
         assert rendered.size == (1600, 1600)
     assert compose(plan=plan, copy=_copy(), blocks={"hero": _photo(), "details": []}) is None
+
+
+def test_material_evidence_without_cards_never_generates_or_composes() -> None:
+    plan = plan_for("material_macro")
+    blocks = render_blocks(
+        plan=plan, copy=_copy(), refs=[], material_cards=[],
+        render=lambda *_a, **_k: pytest.fail("无真实材质证据不得调用生图"),
+    )
+    assert blocks["details"] == []
+    assert blocks["detail_source"] == "material-missing"
+    assert not blocks["hero"]
+    assert compose(plan=plan, copy=_copy(), blocks=blocks) is None
 
 
 def test_material_evidence_is_never_upscaled(monkeypatch) -> None:
@@ -640,13 +667,40 @@ def test_compose_routes_infographic_templates(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("count", [2, 3])
-def test_material_macro_preview_renders_only_evidence_labels(monkeypatch, count) -> None:
-    from wh_local.modules.product_processing.domain import infographic_composer
+def test_material_macro_preview_renders_ai_poster_with_evidence_labels(monkeypatch, count) -> None:
+    from wh_local.modules.product_processing.domain import html_composer
 
-    def unexpected_render(*_args, **_kwargs):
-        pytest.fail("材质预览必须直接合成现有裁片")
+    rendered_docs: list[str] = []
 
-    monkeypatch.setattr(infographic_composer, "render_infographic", unexpected_render)
+    def fake_render_html(document: str, **_kwargs):
+        rendered_docs.append(document)
+        return _photo()
+
+    monkeypatch.setattr(html_composer, "render_html", fake_render_html)
+    plan = plan_for("material_macro")
+    copy = _copy()
+    evidence = _details(count)
+    blocks = render_blocks(
+        plan=plan, copy=copy, refs=[], hero_override=_photo(),
+        render=lambda *_a, **_k: pytest.fail("已有英雄图时不得重复生图"),
+        material_cards=evidence,
+        detail_images=[(_photo(), "Unverified Part")],
+    )
+    notes = []
+    output = compose(plan=plan, copy=copy, blocks=blocks, engine_notes=notes)
+
+    assert blocks["detail_source"] == "material-source"
+    assert notes == ["material_macro:html"]
+    assert output and output.startswith(b"\xff\xd8")
+    assert len(rendered_docs) == 1
+    document = rendered_docs[0]
+    assert "Material &amp; Craftsmanship" in document
+    for _content, label in evidence:
+        assert f">{label.upper()}<" in document
+    assert "Unverified Part" not in document
+
+
+def test_material_macro_preview_falls_back_to_real_evidence_when_hero_missing(monkeypatch) -> None:
     drawn_labels = []
     original_text = ImageDraw.ImageDraw.text
 
@@ -657,16 +711,15 @@ def test_material_macro_preview_renders_only_evidence_labels(monkeypatch, count)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
     plan = plan_for("material_macro")
     copy = _copy()
-    evidence = _details(count)
+    evidence = _details(2)
     blocks = render_blocks(
-        plan=plan, copy=copy, refs=[], hero_override=_photo(),
-        render=unexpected_render, material_cards=evidence,
-        detail_images=[(_photo(), "Unverified Part")],
+        plan=plan, copy=copy, refs=[], material_cards=evidence,
+        render=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("offline")),
     )
     notes = []
     output = compose(plan=plan, copy=copy, blocks=blocks, engine_notes=notes)
 
-    assert blocks["detail_source"] == "material-source"
+    assert not blocks["hero"]
     assert notes == ["material_macro:source-contain"]
     assert output and output.startswith(b"\xff\xd8")
     assert drawn_labels == [label for _, label in evidence]

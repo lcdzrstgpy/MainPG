@@ -24,7 +24,11 @@ Rephotograph the product from Reference 1 inside a seamless professional studio 
 matches Reference 2's placement and Reference 3's backdrop color and tone. Keep the
 product on the right side of the frame, same scale and position as Reference 2, and keep
 the left 40 percent of the frame completely clean, empty seamless backdrop for later
-typography. The backdrop must extend seamlessly to every edge: absolutely no white box,
+typography. Center the product vertically: its vertical midpoint must sit at about 50
+percent of the frame height, with balanced empty backdrop above and below it, and the
+product must stay large and prominent rather than shrinking into a bottom corner. Never
+push the product toward the bottom edge or the top edge. The backdrop must extend
+seamlessly to every edge: absolutely no white box,
 no inset rectangle, no border, no frame, no panel, no collage and no pasted cutout look.
 Light the product with a soft key light from the upper left, a gentle rim light, natural
 perspective, a realistic contact shadow and subtle floor reflection so it looks
@@ -288,6 +292,9 @@ def studio_fusion_layout_issue(raw: bytes) -> str:
         return "studio fusion product not placed on right"
     if right - left > .62:
         return "studio fusion product too wide"
+    vertical_center = (top + bottom) / 2
+    if vertical_center < .38 or vertical_center > .62:
+        return "studio fusion product not vertically centered"
     if right > .985 or top < .015 or bottom > .992:
         return "studio fusion product margins too tight"
     return ""

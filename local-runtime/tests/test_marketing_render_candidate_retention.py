@@ -85,6 +85,7 @@ def render_harness(monkeypatch):
             from wh_local.modules.product_processing.domain import detail_specs
 
             monkeypatch.setattr(service, "_marketing_white_main_from_bytes", lambda *_, **__: b"")
+            monkeypatch.setattr(service, "_marketing_extra_crop_complete", lambda *_: True)
             monkeypatch.setattr(service, "_marketing_reference_score", lambda *_: 0.0)
             monkeypatch.setattr(service, "_marketing_vision_data_url", lambda *_: "offline-crop")
             monkeypatch.setattr(service, "_marketing_lock_references", lambda *_, **__: ["offline-ref"])
@@ -113,7 +114,7 @@ def render_harness(monkeypatch):
                 workspace_id="offline", templates=["side_rail"], ai_notes=notes,
                 distinct_items=[
                     {"name": "main", "bbox": [0.0, 0.0, 0.5, 1.0], "primary": True},
-                    {"name": "extra", "bbox": [0.5, 0.0, 1.0, 1.0]},
+                    {"name": "extra", "bbox": [0.55, 0.10, 0.90, 0.90]},
                 ] if target == "extra-white" else None,
                 item_source_url="offline-ref" if target == "extra-white" else "",
             )
