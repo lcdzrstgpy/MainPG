@@ -9221,72 +9221,151 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             budget = None
         results: dict[int, bytes] = {}
         failures: dict[int, list[str]] = {}
-        for attempt in range(2):
-            for index, (crop, plan) in enumerate(crops):
-                if index in results:
-                    continue
-                lighting = _promo_lighting(category_id, style_template)
-                prompt = build_detail_styled_prompt(
-                    plan["part"], lighting, allow_people=True
+
+        def _generate_card(
+            index: int,
+            crop: bytes,
+            plan: dict[str, Any],
+            attempt: int,
+            previous_failures: list[str],
+        ) -> tuple[str, bytes, Any]:
+            """单卡生图（线程安全：只读参数、预算由 _marketing_render 加锁占用）。"""
+            lighting = _promo_lighting(category_id, style_template)
+            prompt = build_detail_styled_prompt(
+                plan["part"], lighting, allow_people=True
+            )
+            prompt += "\nVISIBLE SELLING POINT: " + plan["selling_point"]
+            direction = " ".join(
+                sentence for sentence in re.split(r"(?<=[.!?])\s+", plan["prompt"])
+                if not re.search(
+                    r"\b(background|lighting|light|surface|palette|props?|scene|mood|atmosphere|style|colour scheme|color scheme)\b",
+                    sentence, re.IGNORECASE,
                 )
-                prompt += "\nVISIBLE SELLING POINT: " + plan["selling_point"]
-                direction = " ".join(
-                    sentence for sentence in re.split(r"(?<=[.!?])\s+", plan["prompt"])
-                    if not re.search(
-                        r"\b(background|lighting|light|surface|palette|props?|scene|mood|atmosphere|style|colour scheme|color scheme)\b",
-                        sentence, re.IGNORECASE,
-                    )
-                )
-                prompt += "\nPART AND FRAMING DIRECTION: " + (
-                    direction or "Use a close macro view that keeps the evidenced target part clearly visible and in focus."
-                )
+            )
+            prompt += "\nPART AND FRAMING DIRECTION: " + (
+                direction or "Use a close macro view that keeps the evidenced target part clearly visible and in focus."
+            )
+            prompt += (
+                "\nFIXED BACKGROUND AND LIGHTING (selected template controls these): " + lighting
+            )
+            if attempt:
                 prompt += (
-                    "\nFIXED BACKGROUND AND LIGHTING (selected template controls these): " + lighting
+                    "\nCorrect only these reported problems: "
+                    + " | ".join(previous_failures)
                 )
-                if attempt:
-                    prompt += "\nCorrect only these reported problems: " + " | ".join(failures.get(index, []))
-                if budget is not None and budget.remaining <= 0:
-                    if ai_notes is not None:
-                        ai_notes.append("marketing:selling-detail:budget-exhausted")
-                    break
+            try:
+                media = self._marketing_render(
+                    processor, prompt, [png_data_url(crop), png_data_url(reference_bytes)],
+                    ai_notes, pro_state, tier=image_tier,
+                )
+            except ImageBudgetExhausted:
+                return "budget", b"", None
+            except Exception as exc:  # noqa: BLE001 - 单卡失败不影响已通过的卡
+                return "error", b"", str(exc)[:80]
+            content = bytes(getattr(media, "content", b"") or b"")
+            if not content or not detail_crop_usable(content):
+                return "empty", b"", None
+            return "ok", content, None
+
+        def _run_card_qc(
+            index: int,
+            crop: bytes,
+            plan: dict[str, Any],
+            content: bytes,
+        ) -> None:
+            messages = build_selling_detail_qc_messages(
+                png_data_url(crop), self._marketing_vision_data_url(content), plan
+            )
+            passed, issues = False, []
+            for verification in range(2):
                 try:
-                    media = self._marketing_render(
-                        processor, prompt, [png_data_url(crop), png_data_url(reference_bytes)],
-                        ai_notes, pro_state, tier=image_tier,
+                    verdict = judge.complete(messages, timeout=VISION_TIMEOUT_SECONDS)
+                    passed, issues = parse_qc_response(verdict, strict=True)
+                    if issues != ["invalid quality check response"]:
+                        break
+                except Exception:  # noqa: BLE001 - 对同图重试技术故障
+                    issues = ["detail quality check unavailable"]
+            if passed:
+                results[index] = content
+            elif detail_issues_tolerable(issues):
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"marketing:selling-detail:{index}:relaxed-tolerated:"
+                        f"{'|'.join(issues)[:120]}"
                     )
-                    content = bytes(getattr(media, "content", b"") or b"")
-                    if not content or not detail_crop_usable(content):
-                        failures[index] = ["Keep the target part clearly visible and adequately lit."]
-                        continue
-                    messages = build_selling_detail_qc_messages(
-                        png_data_url(crop), self._marketing_vision_data_url(content), plan
-                    )
-                    passed, issues = False, []
-                    for verification in range(2):
-                        try:
-                            verdict = judge.complete(messages, timeout=VISION_TIMEOUT_SECONDS)
-                            passed, issues = parse_qc_response(verdict, strict=True)
-                            if issues != ["invalid quality check response"]:
-                                break
-                        except Exception:  # noqa: BLE001 - 对同图重试技术故障
-                            issues = ["detail quality check unavailable"]
-                    if passed:
-                        results[index] = content
-                    elif detail_issues_tolerable(issues):
+                results[index] = content
+            else:
+                failures[index] = issues
+
+        for attempt in range(2):
+            pending = [index for index in range(len(crops)) if index not in results]
+            if not pending:
+                break
+            if budget is not None and budget.remaining <= 0:
+                if ai_notes is not None:
+                    ai_notes.append("marketing:selling-detail:budget-exhausted")
+                break
+            # 仅当预算足够覆盖本轮全部待生成卡片时才并发生图，保证预算紧张时
+            # 仍按原卡片顺序占用名额；QC 始终按索引顺序逐张执行，判定与重试顺序不变。
+            parallel = len(pending) > 1 and (
+                budget is None or budget.remaining >= len(pending)
+            )
+            generated: dict[int, tuple[str, bytes, Any]] = {}
+            if parallel:
+                from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+                with ThreadPoolExecutor(
+                    max_workers=min(3, len(pending)),
+                    thread_name_prefix="marketing-selling-detail",
+                ) as pool:
+                    futures = {
+                        index: pool.submit(
+                            contextvars.copy_context().run,
+                            _generate_card,
+                            index,
+                            crops[index][0],
+                            crops[index][1],
+                            attempt,
+                            list(failures.get(index, [])),
+                        )
+                        for index in pending
+                    }
+                    for index in pending:
+                        generated[index] = futures[index].result()
+            else:
+                for index in pending:
+                    if budget is not None and budget.remaining <= 0:
                         if ai_notes is not None:
-                            ai_notes.append(
-                                f"marketing:selling-detail:{index}:relaxed-tolerated:"
-                                f"{'|'.join(issues)[:120]}"
-                            )
-                        results[index] = content
-                    else:
-                        failures[index] = issues
-                except ImageBudgetExhausted:
+                            ai_notes.append("marketing:selling-detail:budget-exhausted")
+                        break
+                    generated[index] = _generate_card(
+                        index, crops[index][0], crops[index][1], attempt,
+                        list(failures.get(index, [])),
+                    )
+            for index in pending:
+                if index not in generated:
                     break
+                status, content, detail = generated[index]
+                if status == "budget":
+                    break
+                if status == "error":
+                    failures[index] = ["Keep the original visible part and product design."]
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:selling-detail:{index}:generation-error:{str(detail)[:80]}"
+                        )
+                    continue
+                if status == "empty":
+                    failures[index] = ["Keep the target part clearly visible and adequately lit."]
+                    continue
+                try:
+                    _run_card_qc(index, crops[index][0], crops[index][1], content)
                 except Exception as exc:  # noqa: BLE001 - 单卡失败不影响已通过的卡
                     failures[index] = ["Keep the original visible part and product design."]
                     if ai_notes is not None:
-                        ai_notes.append(f"marketing:selling-detail:{index}:generation-error:{str(exc)[:80]}")
+                        ai_notes.append(
+                            f"marketing:selling-detail:{index}:generation-error:{str(exc)[:80]}"
+                        )
             if len(results) == len(crops):
                 break
         output = []

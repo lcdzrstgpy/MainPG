@@ -4459,6 +4459,7 @@ def test_marketing_judge_uses_up_to_three_readable_managed_references(tmp_path) 
 def selling_detail_pipeline(monkeypatch):
     import json
     import socket
+    import threading
     from types import SimpleNamespace
 
     from wh_local.modules.product_processing import doubao_ark, provider_config
@@ -4506,11 +4507,28 @@ def selling_detail_pipeline(monkeypatch):
     monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_kwargs: ark)
     generations = []
     photos = [_photo_bytes(240, (90 + index * 20, 150, 180)) for index in range(6)]
+    generation_lock = threading.Lock()
+    generation_counts: dict[int, int] = {}
+
+    def plan_index_for_prompt(prompt: str) -> int:
+        for index, plan in enumerate(plans):
+            part = str(plan.get("part") or "")
+            if part and part in prompt:
+                return index
+        return -1
 
     def generate(**kwargs):
-        generations.append(kwargs)
-        assert len(generations) <= len(photos), "出现未预期的生图调用"
-        return SimpleNamespace(content=photos[len(generations) - 1], model="fake-flash")
+        prompt = str(kwargs.get("prompt") or "")
+        with generation_lock:
+            index = plan_index_for_prompt(prompt)
+            if index < 0:
+                index = len(generations) % len(plans)
+            attempt_no = generation_counts.get(index, 0)
+            generation_counts[index] = attempt_no + 1
+            generations.append(kwargs)
+            photo_index = index + attempt_no * len(plans)
+            assert photo_index < len(photos), "出现未预期的生图调用"
+            return SimpleNamespace(content=photos[photo_index], model="fake-flash")
 
     processor = SimpleNamespace(generate=generate)
     service = object.__new__(service_module.ProductProcessingService)
@@ -4530,7 +4548,13 @@ def selling_detail_pipeline(monkeypatch):
             "image_tier": "standard",
         }
         options.update(kwargs)
-        return service._marketing_selling_detail_images(options.pop("values", []), **options)
+        result = service._marketing_selling_detail_images(options.pop("values", []), **options)
+        # 并发生成的返回顺序不稳定；测试按「先首轮、后重试，再按计划顺序」重排记录。
+        generations.sort(key=lambda item: (
+            1 if "Correct only these reported problems" in str(item.get("prompt") or "") else 0,
+            max(0, plan_index_for_prompt(str(item.get("prompt") or ""))),
+        ))
+        return result
 
     return SimpleNamespace(
         run=run, service=service, plans=plans, plans_out=plans_out, notes=notes,
@@ -4576,6 +4600,30 @@ def test_marketing_selling_detail_images_plan_once_and_confirm_crops_in_batch(se
         assert "basic local QA" in qc[0]["content"]
         assert json.loads(qc[1]["content"][-1]["text"].split("\n", 1)[1]) == plan
     assert "marketing:selling-detail:approved:3/3" in fake.notes
+    assert not fake.responses
+
+
+def test_marketing_selling_detail_images_generate_in_parallel_but_qc_serial(monkeypatch, selling_detail_pipeline) -> None:
+    import threading
+
+    fake = selling_detail_pipeline
+    barrier = threading.Barrier(3, timeout=5)
+    original_render = fake.service._marketing_render
+
+    def synced_render(*args, **kwargs):
+        # 串行实现会在第一张就卡在 barrier，5 秒后失败；三张都能到齐说明并发生图生效。
+        barrier.wait()
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(fake.service, "_marketing_render", synced_render)
+    fake.responses.extend([fake.passed] * 3)
+
+    output = fake.run()
+
+    assert output == list(zip(fake.photos[:3], [plan["label"] for plan in fake.plans]))
+    assert fake.plans_out == fake.plans
+    assert len(fake.generations) == 3
+    assert len(fake.vision_calls) == 5
     assert not fake.responses
 
 
