@@ -1061,6 +1061,35 @@ def build_selling_detail_crop_check_messages(
     ]
 
 
+def parse_selling_detail_crop_check_response(text: str, count: int) -> set[int]:
+    """解析批量裁片确认响应，返回通过确认的 0-based 裁片下标集合。
+
+    仅接受 ``pass is True`` 且无 ``issues`` 的条目；容忍代码围栏、说明文字与
+    响应里的无关大括号/JSON。解析失败返回空集合，绝不把不可用响应当作通过。
+    """
+    from .marketing_gen import _iter_json_values  # noqa: PLC0415
+
+    if not isinstance(text, str) or type(count) is not int or count <= 0:
+        return set()
+    verdicts: list[Any] | None = None
+    for value in _iter_json_values(text):
+        if isinstance(value, dict) and isinstance(value.get("items"), list):
+            verdicts = value["items"]
+            break
+    if not verdicts:
+        return set()
+    approved: set[int] = set()
+    for item in verdicts:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if type(index) is not int or not 0 <= index < count:
+            continue
+        if item.get("pass") is True and not item.get("issues"):
+            approved.add(index)
+    return approved
+
+
 def build_selling_detail_qc_messages(
     crop_url: str, candidate_url: str, plan: dict
 ) -> list[dict[str, Any]]:

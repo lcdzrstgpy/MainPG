@@ -4579,6 +4579,28 @@ def test_marketing_selling_detail_images_plan_once_and_confirm_crops_in_batch(se
     assert not fake.responses
 
 
+def test_marketing_selling_detail_images_parse_noisy_crop_check_response(selling_detail_pipeline) -> None:
+    import json
+
+    fake = selling_detail_pipeline
+    valid = {"items": [
+        {"index": index, "pass": True, "issues": []} for index in range(3)
+    ]}
+    fake.responses[1] = (
+        "Crop confirmation {not valid JSON}:\n```json\n"
+        + json.dumps(valid)
+        + "\n```\n"
+    )
+    fake.responses.extend([fake.passed] * 3)
+
+    output = fake.run()
+
+    assert output == list(zip(fake.photos[:3], [plan["label"] for plan in fake.plans]))
+    assert fake.plans_out == fake.plans
+    assert len(fake.generations) == 3
+    assert not any("planning-error" in note for note in fake.notes)
+
+
 def test_marketing_selling_detail_images_keep_selected_style_over_model_style_words(monkeypatch, selling_detail_pipeline) -> None:
     from wh_local.modules.product_processing.domain import detail_specs
 

@@ -9115,6 +9115,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             crop_reference_bytes,
             detail_crop_usable,
             detail_issues_tolerable,
+            parse_selling_detail_crop_check_response,
             parse_selling_detail_plan,
             parse_selling_detail_plan_lenient,
             png_data_url,
@@ -9201,14 +9202,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             response = judge.complete(
                 build_selling_detail_crop_check_messages(crops), timeout=VISION_TIMEOUT_SECONDS,
             )
-            match = re.search(r"\{.*\}", str(response or ""), re.DOTALL)
-            parsed = json.loads(match.group(0)) if match else {}
-            verdicts = parsed.get("items", []) if isinstance(parsed, dict) else []
-            approved = {
-                item["index"] for item in verdicts if isinstance(item, dict)
-                and type(item.get("index")) is int and item.get("pass") is True
-                and not item.get("issues")
-            }
+            approved = parse_selling_detail_crop_check_response(response, len(crops))
             crops = [item for index, item in enumerate(crops) if index in approved]
             if not crops:
                 if ai_notes is not None:
