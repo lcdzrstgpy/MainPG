@@ -946,13 +946,14 @@ def composed_qc_rule(
             + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
             + " layout and keeps the product complete.",
             "4. layout — a complete main product photo with readable benefit copy and "
-            "2-3 reliable real-detail close-up cards. Accept all three local layouts: scene "
+            "2-3 reliable real-detail close-up cards (a single reliable detail card is still "
+            "acceptable). Accept all three local layouts: scene "
             "(a natural scene with copy on the left and the product on the right), studio "
             "(a clean studio product on the right with copy on the left), or stack "
             "(headline above, complete product in the middle, a benefit strip below the product "
-            "and detail cards at the bottom). Accept 2 or 3 reliable cards; do not demand "
-            "three cards or invent missing details. Fewer than 2 reliable detail cards is "
-            "a failure. Visible blank or unreliable cards fail; do not require a generic S1-S4 arrangement. "
+            "and detail cards at the bottom). Accept 1, 2 or 3 reliable cards; do not demand "
+            "three cards or invent missing details. Fail only when no reliable detail card "
+            "is shown. Visible blank or unreliable cards fail; do not require a generic S1-S4 arrangement. "
             "For defects confined to one card, prefix the issue with Detail card N, "
             "numbered from left to right starting at 1. Report any main photo defect separately. "
             "Detail cards use BASIC LOCAL FIDELITY acceptance: the target part must be visible, "

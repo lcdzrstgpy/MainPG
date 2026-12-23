@@ -1050,12 +1050,12 @@ def _compose_infographic(
     contain: bool = False,
     visual_design: dict[str, Any] | None = None,
 ) -> bytes:
-    """Strict hero infographics require 2-3 reliable details and one generated detail."""
+    """Strict hero infographics require at least one reliable generated detail."""
 
     strict_hero = kind == "infographic_hero" and strict_details
     if strict_hero and (
         required_details <= 0
-        or not 2 <= len(details) <= required_details
+        or not 1 <= len(details) <= required_details
         or any(not content or not str(label or "").strip() for content, label in details)
         or generated_detail_count < 1
     ):

@@ -5551,9 +5551,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             kind = "contain:" if contain else ""
                             ai_notes.append(f"marketing:{template}:qc-fallback:{kind}{replacement_layout}:verified")
                         return replacement
-        # 细节卡最终必须保持 2-3 张：只有 3 张时允许删掉 1 张问题卡（3→2），
-        # 2 张时删卡会掉到 1 张，不能走省略路径。
-        if template == "infographic_hero" and recompose_without_detail is not None and detail_count > 2 and issues:
+        # 终检发现单张问题细节卡时允许删掉该卡（3→2 或 2→1）；没有细节卡才算失败，
+        # 1 张时不再删。
+        if template == "infographic_hero" and recompose_without_detail is not None and detail_count > 1 and issues:
             matches = [re.match(r"detail (?:card|panel)\s+(\d+)\b", issue, re.I) for issue in issues]
             if all(matches):
                 indices = {int(match.group(1)) for match in matches if match}

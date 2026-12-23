@@ -725,7 +725,7 @@ def test_material_macro_preview_falls_back_to_real_evidence_when_hero_missing(mo
     assert drawn_labels == [label for _, label in evidence]
 
 
-@pytest.mark.parametrize("count", [0, 1, 4])
+@pytest.mark.parametrize("count", [0, 4])
 def test_strict_infographic_rejects_empty_or_excess_details(monkeypatch, count) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 
@@ -774,7 +774,7 @@ def test_strict_infographic_accepts_generated_detail_with_crop_fallbacks(monkeyp
     assert rendered == [details]
 
 
-@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("count", [1, 2, 3])
 def test_strict_infographic_accepts_available_real_details(monkeypatch, count) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer
 
@@ -890,7 +890,7 @@ def test_selling_details_partial_cards_fill_with_real_crops_when_redraw_fails(mo
     assert compose(plan=plan_for("infographic_hero"), copy=MarketingCopy("Product"), blocks=blocks) == b"infographic"
 
 
-def test_infographic_omit_detail_only_when_three_cards_remain_two() -> None:
+def test_infographic_omit_detail_can_drop_to_one_but_not_zero() -> None:
     from wh_local.modules.product_processing.service import ProductProcessingService
 
     service = object.__new__(ProductProcessingService)
@@ -904,30 +904,34 @@ def test_infographic_omit_detail_only_when_three_cards_remain_two() -> None:
     notes: list[str] = []
     omitted: list[int] = []
 
+    # 2 张删掉 1 张问题卡后剩 1 张，允许（有一个就不算失败）。
     result = service._marketing_validate_composed(
         b"composed", ["ref"], "infographic_hero", "S1",
-        recompose=lambda *_args: pytest.fail("两张卡不能删成一张"),
+        recompose=lambda *_args: pytest.fail("no layout fallback"),
         alternatives=[], ai_notes=notes,
         recompose_without_detail=lambda index: omitted.append(index) or b"one-card",
         detail_count=2,
         initial_verdict=(False, ["Detail card 2 is blank"]),
     )
-    assert result == b""
-    assert omitted == []
-    assert checked == []
+    assert result == b"one-card"
+    assert omitted == [1]
+    assert checked == [b"one-card"]
+    assert "marketing:infographic_hero:qc-fallback:omit-detail:2:verified" in notes
 
+    # 1 张时不能再删成 0 张。
+    omitted.clear()
+    checked.clear()
     result = service._marketing_validate_composed(
         b"composed", ["ref"], "infographic_hero", "S1",
         recompose=lambda *_args: pytest.fail("no layout fallback"),
         alternatives=[], ai_notes=notes,
-        recompose_without_detail=lambda index: omitted.append(index) or b"two-cards",
-        detail_count=3,
-        initial_verdict=(False, ["Detail card 2 is blank"]),
+        recompose_without_detail=lambda index: omitted.append(index) or b"zero-card",
+        detail_count=1,
+        initial_verdict=(False, ["Detail card 1 is blank"]),
     )
-    assert result == b"two-cards"
-    assert omitted == [1]
-    assert checked == [b"two-cards"]
-    assert "marketing:infographic_hero:qc-fallback:omit-detail:2:verified" in notes
+    assert result == b""
+    assert omitted == []
+    assert checked == []
 
 
 @pytest.mark.parametrize("failure", ["empty", "exception"])
@@ -991,8 +995,8 @@ def test_strict_infographic_build_to_compose_keeps_real_details(monkeypatch, cou
         lambda *_a, **kwargs: seen.append(kwargs["details"]) or b"full-infographic",
     )
     output = compose(plan=plan_for("infographic_hero"), copy=_copy(), blocks=blocks)
-    assert bool(output) is (count >= 2)
-    assert seen == ([blocks["details"]] if count >= 2 else [])
+    assert bool(output) is (count > 0)
+    assert seen == ([blocks["details"]] if count > 0 else [])
 
 
 @pytest.mark.parametrize("failure", ["empty", "exception"])
