@@ -52,6 +52,7 @@ from .domain.preview_images import (
     MANIFEST_KEY,
     SLOT_INDEX,
     PreviewImageManifest,
+    marketing_partial_exportable,
     snapshot_hash,
     task_item_result_version,
 )
@@ -1227,7 +1228,7 @@ class PreviewImageService:
                 isinstance(media_integrity, Mapping)
                 and media_integrity.get("ok") is False
             )
-        )
+        ) and not marketing_partial_exportable(result)
         blockers: list[str] = []
         if not title:
             blockers.append("标题未生成")
@@ -1290,7 +1291,7 @@ class PreviewImageService:
                 isinstance(media_integrity, Mapping)
                 and media_integrity.get("ok") is False
             )
-        )
+        ) and not marketing_partial_exportable(result)
         # 同上：四格回退来源图是我们自己的生图失败，不能归因成上游识别不到。
         grid_status = str(
             ((result.get("provider_status_classes") or {}).get("four_grid") or "")
@@ -2897,7 +2898,7 @@ class PreviewImageService:
                 isinstance(media_integrity, Mapping)
                 and media_integrity.get("ok") is False
             )
-        ):
+        ) and not marketing_partial_exportable(result):
             title = str(result.get("optimized_title") or "").strip()
             # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
             grid_status = str(

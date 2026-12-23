@@ -1837,7 +1837,8 @@ def test_process_marketing_material_skip_keeps_other_template_failure_retryable(
     assert marketing["auto_person"] is True
     assert payload["failure_class"] == "technical_retryable"
     assert payload["retryable"] is True
-    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is False
+    # 部分版式失败但已有成功版式且详情/人物图齐全：允许预检导出已成功版式
+    assert PreviewImageService.lazy_export_readiness(payload)["exportable"] is True
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])

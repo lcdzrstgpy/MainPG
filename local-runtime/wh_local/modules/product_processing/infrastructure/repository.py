@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import StaticPool
 
 from ..domain import sku_availability
+from ..domain.preview_images import marketing_partial_exportable
 from .database import ProductProcessingDatabase
 from .orm import (
     AiStageCacheRow,
@@ -1714,6 +1715,7 @@ class ProductProcessingRepository:
         再 ``json.loads``，几百条链接的轮询开销从「解析全部结果」降到「读几个标量」。
         """
         result_json = ProcessingTaskItemRow.result_json
+        json_document = func.coalesce(func.nullif(result_json, ""), "{}")
         with self.database.sessions() as session:
             statement = select(
                 ProcessingTaskItemRow.id,
@@ -1726,6 +1728,18 @@ class ProductProcessingRepository:
                 _json_scalar(
                     result_json, "$.provider_status_classes.four_grid"
                 ).label("four_grid"),
+                func.json_array_length(
+                    json_document, "$.media_integrity.marketing.requested"
+                ).label("marketing_requested_count"),
+                func.json_array_length(
+                    json_document, "$.media_integrity.marketing.completed"
+                ).label("marketing_completed_count"),
+                _json_scalar(
+                    result_json, "$.media_integrity.marketing.auto_detail"
+                ).label("marketing_auto_detail"),
+                _json_scalar(
+                    result_json, "$.media_integrity.marketing.auto_person"
+                ).label("marketing_auto_person"),
             ).where(ProcessingTaskItemRow.task_id == int(task_id))
             if completed_only:
                 statement = statement.where(ProcessingTaskItemRow.status == "completed")
@@ -1742,6 +1756,10 @@ class ProductProcessingRepository:
                 "partial_result": bool(row.partial_result),
                 "media_ok": None if row.media_ok is None else bool(row.media_ok),
                 "four_grid": row.four_grid or "",
+                "marketing_requested_count": int(row.marketing_requested_count or 0),
+                "marketing_completed_count": int(row.marketing_completed_count or 0),
+                "marketing_auto_detail": row.marketing_auto_detail,
+                "marketing_auto_person": row.marketing_auto_person,
             }
             for row in rows
         ]
@@ -2539,9 +2557,19 @@ class ProductProcessingRepository:
                 item.result_json = dumps(result.get("result") or {})
                 item.updated_at = now
             statuses = [item.status for item in items.values()]
-            success_count = sum(value == "completed" for value in statuses)
+            partial_marketing_ids = {
+                item.id
+                for item in items.values()
+                if item.status == "attention_required"
+                and marketing_partial_exportable(loads(item.result_json, {}))
+            }
+            success_count = sum(value == "completed" for value in statuses) + len(partial_marketing_ids)
             skipped_count = sum(value == "skipped" for value in statuses)
-            failed_count = sum(value not in {"pending", "running", "completed", "skipped"} for value in statuses)
+            failed_count = sum(
+                value not in {"pending", "running", "completed", "skipped"}
+                for item_id, value in ((item.id, item.status) for item in items.values())
+                if item_id not in partial_marketing_ids
+            )
             unfinished_count = sum(value in {"pending", "running"} for value in statuses)
             task.success_count = success_count
             task.failed_count = failed_count
@@ -2552,7 +2580,7 @@ class ProductProcessingRepository:
                 # （failed_count==0）→ 任务被标 completed，未处理项在 UI 上完全消失。
                 # 这里保持可恢复的暂停态，等用户「继续处理」从断点续跑。
                 task.status = "paused"
-            elif failed_count == 0:
+            elif failed_count == 0 and not partial_marketing_ids:
                 task.status = "completed"
             elif success_count == 0:
                 task.status = "failed"

@@ -834,6 +834,106 @@ def test_strict_infographic_rejects_empty_detail_content_or_label(monkeypatch, i
     )
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_selling_details_partial_cards_are_topped_up_to_three(count) -> None:
+    hero = _photo()
+    specs = [
+        DetailSpec(
+            feature_id=f"hero-part-{index}",
+            part=f"Hero Part {index}",
+            crop=(0.25 + index * 0.10, 0.20, 0.75 + index * 0.05, 0.70),
+        )
+        for index in range(3)
+    ]
+    base = [(f"selling-{index}".encode(), f"Selling {index}") for index in range(count)]
+    seen: list[str] = []
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=MarketingCopy("Product", bullets=[label for _, label in base]),
+        refs=[], hero_override=hero, render=lambda *_a, **_k: pytest.fail("已有 hero 不得重复生成"),
+        detail_images=base, verified_detail_images=True, selling_details=True,
+        specs_factory=lambda _hero: specs,
+        detail_render=lambda _crop, label: seen.append(label) or (b"ai-" + label.encode()),
+    )
+
+    assert blocks["strict_details"] is True
+    assert len(blocks["details"]) == 3
+    assert blocks["details"][:count] == base
+    assert len(seen) == 3 - count
+    assert blocks["detail_source"] == "generated"
+    assert blocks["generated_detail_count"] == 3
+
+
+def test_selling_details_partial_cards_fill_with_real_crops_when_redraw_fails(monkeypatch) -> None:
+    from wh_local.modules.product_processing.domain import infographic_composer
+
+    monkeypatch.setattr(infographic_composer, "render_infographic", lambda *_a, **_k: b"infographic")
+    hero = _photo(product_top=0.0, product_bottom=1.0)
+    specs = [
+        DetailSpec(
+            feature_id=f"hero-part-{index}",
+            part=f"Hero Part {index}",
+            crop=(0.25 + index * 0.10, 0.20, 0.75 + index * 0.05, 0.70),
+        )
+        for index in range(3)
+    ]
+    base = [(b"selling-0", "Selling 0"), (b"selling-1", "Selling 1")]
+    blocks = render_blocks(
+        plan=plan_for("infographic_hero"), copy=MarketingCopy("Product", bullets=["Selling 0", "Selling 1"]),
+        refs=[], hero_override=hero, render=lambda *_a, **_k: pytest.fail("已有 hero 不得重复生成"),
+        detail_images=base, verified_detail_images=True, selling_details=True,
+        specs_factory=lambda _hero: specs, detail_render=lambda *_args: b"",
+    )
+
+    assert len(blocks["details"]) == 3
+    assert blocks["generated_detail_count"] == 2
+    assert blocks["detail_source"] == "generated+crop-fallback"
+    assert compose(plan=plan_for("infographic_hero"), copy=MarketingCopy("Product"), blocks=blocks) == b"infographic"
+
+
+def test_infographic_omit_detail_can_drop_to_one_but_not_zero() -> None:
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    service = object.__new__(ProductProcessingService)
+    checked: list[bytes] = []
+
+    def qc(image, *_args, **_kwargs):
+        checked.append(image)
+        return True, []
+
+    service._marketing_qc_composed = qc
+    notes: list[str] = []
+    omitted: list[int] = []
+
+    # 2 张删掉 1 张问题卡后剩 1 张，允许（有一个就不算失败）。
+    result = service._marketing_validate_composed(
+        b"composed", ["ref"], "infographic_hero", "S1",
+        recompose=lambda *_args: pytest.fail("no layout fallback"),
+        alternatives=[], ai_notes=notes,
+        recompose_without_detail=lambda index: omitted.append(index) or b"one-card",
+        detail_count=2,
+        initial_verdict=(False, ["Detail card 2 is blank"]),
+    )
+    assert result == b"one-card"
+    assert omitted == [1]
+    assert checked == [b"one-card"]
+    assert "marketing:infographic_hero:qc-fallback:omit-detail:2:verified" in notes
+
+    # 1 张时不能再删成 0 张。
+    omitted.clear()
+    checked.clear()
+    result = service._marketing_validate_composed(
+        b"composed", ["ref"], "infographic_hero", "S1",
+        recompose=lambda *_args: pytest.fail("no layout fallback"),
+        alternatives=[], ai_notes=notes,
+        recompose_without_detail=lambda index: omitted.append(index) or b"zero-card",
+        detail_count=1,
+        initial_verdict=(False, ["Detail card 1 is blank"]),
+    )
+    assert result == b""
+    assert omitted == []
+    assert checked == []
+
+
 @pytest.mark.parametrize("failure", ["empty", "exception"])
 def test_strict_infographic_render_failure_never_drops_details(monkeypatch, failure) -> None:
     from wh_local.modules.product_processing.domain import infographic_composer, marketing_pipeline
@@ -1005,7 +1105,9 @@ def test_service_infographic_requires_at_least_one_real_detail(monkeypatch, coun
             2, "infographic_hero", style_template="dark"
         )["template"] == "infographic_hero"
         assert len(rendered) == len(persisted) == 1
-        assert rendered[0] == [(photo + part["label"].encode(), part["label"]) for part in parts]
+        # 卖点细节卡不足时自动补图，最终固定保持 2-3 张。
+        assert 2 <= len(rendered[0]) <= 3
+        assert rendered[0][:count] == [(photo + part["label"].encode(), part["label"]) for part in parts]
         assert selling_detail_calls[0]["style_template"] == "dark"
         service._marketing_qc_composed = lambda *_a, **_k: (False, ["商品部件错误"])
         with pytest.raises(service_module.ProductProcessingValidationError):

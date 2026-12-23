@@ -100,6 +100,50 @@ def test_studio_success_renders_once_and_verifies_overlaid_candidate(studio):
     studio.layout_issue.assert_called_once_with(studio.raw)
 
 
+def test_studio_prepared_candidate_skips_first_render_when_batch_passes(studio):
+    prepared = studio.service._marketing_studio_prepare(
+        processor=studio.processor, refs=["offline-ref"], copy=studio.copy,
+        variant_seed=37, render_state=studio.state, tier="highest",
+        task_id=11, draft_id=22, workspace_id="offline", ai_notes=studio.notes,
+    )
+
+    assert prepared and prepared["candidate"] == studio.candidate
+    assert studio.render.call_count == 1
+    assert studio.qc.call_count == 0
+    assert studio.run(prepared=prepared, prepared_verdict=(True, [])) == (
+        studio.candidate, True, studio.raw,
+    )
+    assert studio.render.call_count == 1
+    assert studio.qc.call_count == 0
+    assert "marketing:headline_hero:candidate:1:pass" in studio.notes
+
+
+def test_studio_prepared_candidate_resumes_second_attempt_when_batch_fails(studio):
+    studio.render.side_effect = [
+        SimpleNamespace(content=studio.raw, provider="offline-provider", model="offline-model"),
+        SimpleNamespace(content=b"second-ai-photo", provider="offline-provider", model="offline-model"),
+    ]
+    studio.overlay.side_effect = [studio.candidate, b"second-overlaid-candidate"]
+    studio.qc.return_value = (True, [])
+    prepared = studio.service._marketing_studio_prepare(
+        processor=studio.processor, refs=["offline-ref"], copy=studio.copy,
+        variant_seed=37, render_state=studio.state, tier="highest",
+        task_id=11, draft_id=22, workspace_id="offline", ai_notes=studio.notes,
+    )
+
+    assert prepared and prepared["candidate"] == studio.candidate
+    result = studio.run(prepared=prepared, prepared_verdict=(False, ["wrong product identity"]))
+
+    assert result == (b"second-overlaid-candidate", True, b"second-ai-photo")
+    assert studio.render.call_count == 2
+    studio.qc.assert_called_once_with(
+        b"second-overlaid-candidate", ["judge-ref"], "headline_hero", "S2", studio.notes,
+        people_ok=False, usage_action="",
+    )
+    assert "marketing:headline_hero:candidate:1:fail" in studio.notes
+    assert "marketing:headline_hero:candidate:2:pass" in studio.notes
+
+
 def test_studio_layout_rejection_retains_raw_and_tries_second_candidate(studio):
     studio.layout_issue.side_effect = ["studio fusion product intrudes into left copy zone", ""]
 

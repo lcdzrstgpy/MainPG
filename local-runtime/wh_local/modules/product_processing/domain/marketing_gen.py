@@ -859,21 +859,31 @@ def verify_candidate_messages(
     )
 
 
-def verify_composed_messages(
-    reference_urls: list[str],
-    composed_url: str,
-    skeleton: str,
+_QC_REVIEW_INTRO = (
+    "The first image is the primary REAL product reference. Any following images before the last "
+    "are additional real references of the same product. The last image is the image under review.\n"
+    "Check all references before assessing the image under review:"
+)
+_QC_BATCH_REVIEW_INTRO = (
+    "At the top are the REAL product references (the first is primary; any following references are "
+    "additional views of the same product). The image immediately after this rule is the image under review.\n"
+    "Check all references before assessing the image under review:"
+)
+_QC_RETURN_LINE = 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
+
+
+def composed_qc_rule(
+    template: str = "",
+    skeleton: str = "S1",
     set_count: int = 1,
     people_ok: bool = False,
     *,
-    template: str = "",
     usage_action: str = "",
-) -> list[dict[str, Any]]:
-    """成图终检：商品保真 + 文字安全 + 可读性。"""
+    batch: bool = False,
+) -> str:
+    """构造单张/批量成图终检共用的判据文本。"""
 
-    messages = _qc_messages(
-        reference_urls, composed_url, skeleton, set_count, people_ok, usage_action=usage_action,
-    )
+    messages = _qc_messages([], "", skeleton, set_count, people_ok, usage_action=usage_action)
     rule = messages[1]["content"][-1]["text"]
     rule = rule.replace(
         "Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.",
@@ -936,13 +946,14 @@ def verify_composed_messages(
             + _QC_SKELETON_HINTS.get(str(skeleton or "S1").strip().upper(), _DEFAULT_JUDGE_HINT)
             + " layout and keeps the product complete.",
             "4. layout — a complete main product photo with readable benefit copy and "
-            "1-3 reliable real-detail close-up cards. Accept all three local layouts: scene "
+            "2-3 reliable real-detail close-up cards (a single reliable detail card is still "
+            "acceptable). Accept all three local layouts: scene "
             "(a natural scene with copy on the left and the product on the right), studio "
             "(a clean studio product on the right with copy on the left), or stack "
             "(headline above, complete product in the middle, a benefit strip below the product "
-            "and detail cards at the bottom). Accept the actual number of reliable "
-            "cards shown; do not demand three cards or invent missing details. Visible "
-            "blank or unreliable cards fail; do not require a generic S1-S4 arrangement. "
+            "and detail cards at the bottom). Accept 1, 2 or 3 reliable cards; do not demand "
+            "three cards or invent missing details. Fail only when no reliable detail card "
+            "is shown. Visible blank or unreliable cards fail; do not require a generic S1-S4 arrangement. "
             "For defects confined to one card, prefix the issue with Detail card N, "
             "numbered from left to right starting at 1. Report any main photo defect separately. "
             "Detail cards use BASIC LOCAL FIDELITY acceptance: the target part must be visible, "
@@ -1009,8 +1020,122 @@ def verify_composed_messages(
         "a full-bleed product photo with separately added marketing typography; "
         "the product remains fully visible and the copy readable",
     )
-    messages[1]["content"][-1]["text"] = rule
+    if batch:
+        rule = rule.replace(_QC_REVIEW_INTRO, _QC_BATCH_REVIEW_INTRO)
+        rule = rule.replace(_QC_RETURN_LINE, "")
+    return rule
+
+
+def verify_composed_messages(
+    reference_urls: list[str],
+    composed_url: str,
+    skeleton: str,
+    set_count: int = 1,
+    people_ok: bool = False,
+    *,
+    template: str = "",
+    usage_action: str = "",
+) -> list[dict[str, Any]]:
+    """成图终检：商品保真 + 文字安全 + 可读性。"""
+
+    messages = _qc_messages(
+        reference_urls, composed_url, skeleton, set_count, people_ok, usage_action=usage_action,
+    )
+    messages[1]["content"][-1]["text"] = composed_qc_rule(
+        template, skeleton, set_count, people_ok, usage_action=usage_action,
+    )
     return messages
+
+
+def build_composed_batch_messages(
+    reference_urls: list[str],
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """多版式成图终检合并成一次视觉调用；每个版式独立判定。"""
+
+    content: list[dict[str, Any]] = []
+    for url in list(reference_urls or [])[:3]:
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    content.append({
+        "type": "text",
+        "text": (
+            "The first images above are REAL product references of the same product. "
+            "Below, each image under review is preceded by a label with its index, template and layout. "
+            f"There are exactly {len(items)} images under review, indexed 0 through {len(items) - 1}. "
+            "Judge each image independently against the real references; never let one image affect "
+            "another image's verdict."
+        ),
+    })
+    for index, item in enumerate(items):
+        template = str(item.get("template") or "")
+        skeleton = str(item.get("skeleton") or "S1")
+        rule = composed_qc_rule(
+            template,
+            skeleton,
+            int(item.get("set_count") or 1),
+            bool(item.get("people_ok")),
+            usage_action=str(item.get("usage_action") or ""),
+            batch=True,
+        )
+        content.append({
+            "type": "text",
+            "text": f"Image {index} — template: {template}, layout: {skeleton.upper()}\n{rule}",
+        })
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": str(item.get("composed_url") or "")},
+        })
+    content.append({
+        "type": "text",
+        "text": (
+            "Return ONLY JSON with one verdict for every image index 0 through "
+            f"{len(items) - 1}:\n"
+            '{"items": [{"index": 0, "pass": true or false, "issues": ["short issue", ...]}, ...]}\n'
+            "Use the same acceptance threshold and issue wording as a single-image review. "
+            "Each index must appear exactly once."
+        ),
+    })
+    return [{"role": "system", "content": _QC_SYSTEM}, {"role": "user", "content": content}]
+
+
+def parse_composed_batch_response(
+    text: str, count: int
+) -> dict[int, tuple[bool, list[str]]]:
+    """解析批量终检结果；缺失或不合法的下标不返回，由调用方回退单张终检。"""
+
+    if count <= 0:
+        return {}
+    for value in _iter_json_values(text):
+        if not isinstance(value, dict):
+            continue
+        items = value.get("items")
+        if not isinstance(items, list):
+            continue
+        verdicts: dict[int, tuple[bool, list[str]]] = {}
+        duplicates: set[int] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            index = item.get("index")
+            if type(index) is not int or index < 0 or index >= count:
+                continue
+            if type(item.get("pass")) is not bool:
+                continue
+            issues = item.get("issues") or []
+            if isinstance(issues, str):
+                issues = [issues]
+            elif not isinstance(issues, list):
+                continue
+            parsed = [str(entry).strip()[:160] for entry in issues if str(entry or "").strip()][:4]
+            if index in verdicts:
+                duplicates.add(index)
+                continue
+            verdicts[index] = (item["pass"], parsed)
+        for index in duplicates:
+            verdicts.pop(index, None)
+        if verdicts:
+            return verdicts
+    return {}
 
 
 def _iter_json_values(text: str) -> list[Any]:
@@ -1706,6 +1831,104 @@ def parse_callout_refine_response(text: str) -> tuple[float, float] | None:
             continue
         return x, y
     return None
+
+
+_CALLOUT_REFINE_BATCH_SYSTEM = (
+    "You refine the locations of several product parts inside their own close-up crops."
+)
+
+_CALLOUT_REFINE_BATCH_USER = """The message contains {count} close-up crop images, each preceded by its image number and part label.
+For EACH image, locate its named part and return the centre point inside THAT image's own crop,
+with coordinates 0-1000 from the top-left of that crop.
+Return ONLY JSON: {{"items": [{{"index": 1, "x": <0-1000>, "y": <0-1000>}}, ...]}}
+Include exactly one item for every image, where index is the 1-based image number.
+If a part is not visible in its image, return {{"index": n, "x": -1, "y": -1}} for that image.
+Never borrow or copy coordinates from another image."""
+
+
+def build_callout_refine_batch_messages(
+    crops: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """一次请求精修多个部位的局部裁片，减少多次往返调用。
+
+    每个裁片后紧跟它的编号与部位名（与细节选图消息同一约定），并在末尾
+    再列一遍编号清单，降低多图场景下模型把裁片与部位对应错位的概率。
+    """
+    items = list(crops or [])
+    content: list[dict[str, Any]] = []
+    for index, (crop_data_url, label) in enumerate(items, start=1):
+        content.append({"type": "image_url", "image_url": {"url": crop_data_url}})
+        content.append({
+            "type": "text",
+            "text": f"Image {index} — part: {str(label or 'the part')[:60]}",
+        })
+    labels = "; ".join(
+        f"{index} = {str(label or 'the part')[:60]}"
+        for index, (_url, label) in enumerate(items, start=1)
+    )
+    content.append({
+        "type": "text",
+        "text": _CALLOUT_REFINE_BATCH_USER.format(count=len(items))
+        + (f"\nImage order: {labels}." if labels else ""),
+    })
+    return [
+        {"role": "system", "content": _CALLOUT_REFINE_BATCH_SYSTEM},
+        {"role": "user", "content": content},
+    ]
+
+
+def parse_callout_refine_batch_response(
+    text: str, count: int
+) -> dict[int, tuple[float, float]]:
+    """解析批量精修响应；返回 {0-based 序号: (x, y)}，未看见/非法项直接跳过。"""
+    total = max(0, int(count))
+    if total <= 0:
+        return {}
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    values = [*_iter_json_values(raw), *_iter_json_values(repaired)]
+    result: dict[int, tuple[float, float]] = {}
+    for data in values:
+        entries: list[Any] | None = None
+        if isinstance(data, dict):
+            for key in ("items", "parts", "results", "points"):
+                if isinstance(data.get(key), list):
+                    entries = data[key]
+                    break
+            if entries is None and any(key in data for key in ("index", "image", "i")):
+                entries = [data]
+        elif isinstance(data, list) and any(isinstance(entry, dict) for entry in data):
+            entries = data
+        if not entries:
+            continue
+        indexed: list[tuple[Any, int]] = []
+        for position, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            raw_index = entry.get("index", entry.get("image", entry.get("i", position + 1)))
+            try:
+                number = int(raw_index)
+            except (TypeError, ValueError):
+                number = position + 1
+            indexed.append((entry, number))
+        # 个别模型会返回 0 起始下标；只要出现 0 就按 0 起始解释，避免整体错位。
+        zero_based = any(number == 0 for _entry, number in indexed)
+        for position, (entry, number) in enumerate(indexed):
+            slot = number if zero_based else number - 1
+            if not (0 <= slot < total):
+                continue
+            if slot in result:
+                continue
+            pair = _callout_xy(entry)
+            if pair is None:
+                continue
+            x, y = pair
+            if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+                x, y = x * 1000.0, y * 1000.0
+            if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+                continue
+            result[slot] = (x, y)
+    return result
 
 
 # ── 参考图选择：从原始轮播里挑最干净的 1–2 张给生图模型 ─────────────────

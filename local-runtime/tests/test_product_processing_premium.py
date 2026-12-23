@@ -1079,6 +1079,155 @@ def test_marketing_callout_refines_grid_anchor(monkeypatch) -> None:
     assert any(note.startswith("marketing:callout:refined:1/1") for note in notes)
 
 
+def test_marketing_callout_refine_batches_parts_into_single_vision_call(monkeypatch) -> None:
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain import detail_specs
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    calls: list[str] = []
+
+    class _Fake:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, messages, timeout=None):
+            content = messages[1]["content"]
+            labels = [item.get("text") for item in content if item.get("type") == "text"]
+            if any(str(text).startswith("Image 1 —") for text in labels):
+                calls.append("batch")
+                return '{"items": [{"index": 1, "x": 750, "y": 500}, {"index": 2, "x": 250, "y": 250}]}'
+            calls.append("single")
+            return '{"x": 500, "y": 500}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _Fake)
+    monkeypatch.setattr(detail_specs, "crop_reference_bytes", lambda *_a, **_k: b"crop")
+    service = object.__new__(ProductProcessingService)
+    service._marketing_vision_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+
+    refined = service._marketing_refine_callout_parts(
+        b"hero",
+        [
+            {"label": "Jaws", "x": 500, "y": 500},
+            {"label": "Pivot", "x": 200, "y": 800},
+        ],
+        ai_notes=notes,
+        limit=4,
+    )
+
+    assert calls == ["batch"]
+    assert len(refined) == 2 and all(part.get("precise") for part in refined)
+    assert (refined[0]["x"], refined[0]["y"]) == pytest.approx((585.0, 500.0))
+    assert (refined[1]["x"], refined[1]["y"]) == pytest.approx((115.0, 715.0))
+    assert "marketing:callout:refine-batch:parsed:2/2" in notes
+    assert "marketing:callout:refined:2/2" in notes
+
+
+def test_marketing_callout_refine_batch_falls_back_for_missing_items(monkeypatch) -> None:
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain import detail_specs
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    calls: list[str] = []
+
+    class _Fake:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, messages, timeout=None):
+            content = messages[1]["content"]
+            labels = [item.get("text") for item in content if item.get("type") == "text"]
+            if any(str(text).startswith("Image 1 —") for text in labels):
+                calls.append("batch")
+                # 第二张裁片模型说看不见，必须回退逐张精修补回
+                return '{"items": [{"index": 1, "x": 750, "y": 500}, {"index": 2, "x": -1, "y": -1}]}'
+            calls.append("single")
+            return '{"x": 250, "y": 250}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _Fake)
+    monkeypatch.setattr(detail_specs, "crop_reference_bytes", lambda *_a, **_k: b"crop")
+    service = object.__new__(ProductProcessingService)
+    service._marketing_vision_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+
+    refined = service._marketing_refine_callout_parts(
+        b"hero",
+        [
+            {"label": "Jaws", "x": 500, "y": 500},
+            {"label": "Pivot", "x": 200, "y": 800},
+        ],
+        ai_notes=notes,
+        limit=4,
+    )
+
+    assert calls == ["batch", "single"]
+    assert len(refined) == 2 and all(part.get("precise") for part in refined)
+    assert "marketing:callout:refine-batch:parsed:1/2" in notes
+    assert (refined[1]["x"], refined[1]["y"]) == pytest.approx((115.0, 715.0))
+
+
+def test_marketing_callout_refine_batch_guards_overlapping_markers(monkeypatch) -> None:
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.domain import detail_specs
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    calls: list[str] = []
+
+    class _Fake:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def complete(self, messages, timeout=None):
+            content = messages[1]["content"]
+            labels = [item.get("text") for item in content if item.get("type") == "text"]
+            if any(str(text).startswith("Image 1 —") for text in labels):
+                calls.append("batch")
+                # 批量模型把两个相近部位都定位到了同一点，必须触发重叠保护
+                return '{"items": [{"index": 1, "x": 500, "y": 500}, {"index": 2, "x": 500, "y": 500}]}'
+            calls.append("single")
+            return '{"x": 250, "y": 750}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", _Fake)
+    monkeypatch.setattr(detail_specs, "crop_reference_bytes", lambda *_a, **_k: b"crop")
+    service = object.__new__(ProductProcessingService)
+    service._marketing_vision_data_url = lambda _content: "data:image/jpeg;base64,AA"
+    notes: list[str] = []
+
+    refined = service._marketing_refine_callout_parts(
+        b"hero",
+        [
+            {"label": "Jaws", "x": 500, "y": 500},
+            {"label": "Pivot", "x": 505, "y": 505},
+        ],
+        ai_notes=notes,
+        limit=4,
+    )
+
+    assert calls == ["batch", "single"]
+    assert len(refined) == 2 and all(part.get("precise") for part in refined)
+    assert "marketing:callout:refine-batch:duplicate-guard" in notes
+    assert abs(refined[0]["x"] - refined[1]["x"]) > 1 or abs(refined[0]["y"] - refined[1]["y"]) > 1
+
+
+def test_callout_refine_batch_parser_skips_invisible_and_invalid() -> None:
+    from wh_local.modules.product_processing.domain.marketing_gen import (
+        parse_callout_refine_batch_response,
+    )
+
+    parsed = parse_callout_refine_batch_response(
+        '{"items": [{"index": 1, "x": 750, "y": 500}, {"index": 2, "x": -1, "y": -1}, '
+        '{"index": 5, "x": 100, "y": 100}, {"index": 3, "x": 250, "y": 250.5}]}',
+        3,
+    )
+    assert parsed == {0: (750.0, 500.0), 2: (250.0, 250.5)}
+    # 0 起始下标也要按顺序映射，不能整体错位
+    zero_based = parse_callout_refine_batch_response(
+        '{"items": [{"index": 0, "x": 100, "y": 200}, {"index": 1, "x": 300, "y": 400}]}',
+        2,
+    )
+    assert zero_based == {0: (100.0, 200.0), 1: (300.0, 400.0)}
+
+
 def test_marketing_callout_retries_with_structured_prompt_when_first_empty(monkeypatch) -> None:
     """首套通用提示词空响应时，换结构化标注提示词仍能拿回可用部位。"""
     from wh_local.modules.product_processing import doubao_ark
@@ -4645,6 +4794,7 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
     from types import SimpleNamespace
     from wh_local.modules.product_processing import service as module
     from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+    from wh_local.modules.product_processing.domain.detail_specs import DetailSpec
     from wh_local.modules.product_processing.domain.image_budget import ImageBudget
     from wh_local.modules.product_processing.domain import infographic_composer
 
@@ -4663,7 +4813,10 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
         return True
     context["recover_selling_details"] = recover
     context["make_render"] = lambda *_a, **_k: lambda *_a, **_k: pytest.fail("恢复细节后不可重画已有合格主图")
-    context["detail_specs_for"] = lambda *_a, **_k: pytest.fail("卖点证据不能替换为另一张主图坐标")
+    context["detail_specs_for"] = lambda *_a, **_k: [
+        DetailSpec(feature_id="hero-part", part="Hero Part", crop=(0.2, 0.2, 0.8, 0.8)),
+    ]
+    service._marketing_style_detail = lambda _crop, label, **_kwargs: b"ai-" + label.encode()
     rendered = []
     monkeypatch.setattr(infographic_composer, "render_infographic", lambda _kind, **kwargs: rendered.append(kwargs) or hero)
     checked = []
@@ -4672,7 +4825,10 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
 
     assert service._marketing_candidate_attempt(context, "infographic_hero") == "preview://recovered"
     assert len(rendered) == 1
-    assert rendered[0]["details"] == [(detail, "Soft Lining")]
+    details = rendered[0]["details"]
+    assert len(details) == 2
+    assert details[0] == (detail, "Soft Lining")
+    assert details[1][1] == "Hero Part"
     assert checked == [hero]
     assert context["image_budget"].used == 0
 
@@ -5139,9 +5295,22 @@ def marketing_background_pipeline(monkeypatch, tmp_path):
         assert "original_hero" not in kwargs["blocks"]
         return kwargs["blocks"].get("hero")
 
+    def composed_batch(items, _notes=None):
+        return {
+            index: service._marketing_qc_composed(
+                item["composed"], item["reference_urls"], item["template"],
+                item["skeleton"], None,
+                set_count=item.get("set_count", 1),
+                people_ok=item.get("people_ok", False),
+                usage_action=item.get("usage_action", ""),
+            )
+            for index, item in enumerate(items)
+        }
+
     service._marketing_render = render
     service._marketing_candidate_is_clean = candidate_qc
     service._marketing_qc_composed = composed_qc
+    service._marketing_qc_composed_batch = composed_batch
     monkeypatch.setattr(background_composite, "overlay_subject_on_background", overlay)
     monkeypatch.setattr(pipeline, "render_hero_block", lambda plan, **kwargs: kwargs["render"]("hero", kwargs["refs"], 1))
     monkeypatch.setattr(pipeline, "render_blocks", blocks)
@@ -6114,7 +6283,8 @@ def test_marketing_missing_material_is_not_retryable_link_failure() -> None:
     technical = ProductProcessingService._marketing_incomplete_failure(completion, [])
     assert technical["retryable"] is True
     assert technical["error_type"] == "marketing_images_incomplete"
-    assert "链接本身未被判定失效" in technical["operator_hint"]
+    assert "部分精选版式未生成" in technical["operator_hint"]
+    assert "可在预检中核对并导出已成功版式" in technical["operator_hint"]
 
 
 def test_marketing_reference_failure_preserves_stage_and_does_not_promise_missing_only_retry() -> None:
