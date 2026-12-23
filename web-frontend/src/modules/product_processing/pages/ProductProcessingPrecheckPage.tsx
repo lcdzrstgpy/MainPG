@@ -42,6 +42,7 @@ import {
   type VariantRef,
 } from '../components/PrecheckSkuManager';
 import { variantLabel } from '../utils/skuFilter';
+import { normalizeCdnImageUrl } from '../utils/cdnImage';
 import { REDRAW_CREDITS_PER_GROUP, summarizeItems } from '../utils/skuRedraw';
 import {
   addAssets,
@@ -1397,7 +1398,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
     const variants = Array.isArray(item.source_variant_records) ? item.source_variant_records : [];
     variants.forEach((variant, index) => {
-      const url = String(variant.image_url ?? variant.imageUrl ?? '').trim();
+      const url = normalizeCdnImageUrl(String(variant.image_url ?? variant.imageUrl ?? '').trim());
       if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
       seen.add(url);
       const label = variantLabel(variant) || variant.display_name || `SKU ${index + 1}`;
@@ -2140,6 +2141,9 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       compositionItem.carousel_images[0] ||
       ''
     : '';
+  const compositionProductImageSafe = compositionProductImage
+    ? normalizeCdnImageUrl(compositionProductImage)
+    : '';
   const compositionCore = compositionItem ? effectiveCoreFields(compositionItem) : {};
   const compositionSize = [
     compositionCore.length_cm,
@@ -2172,17 +2176,18 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       const mainAsset = assets.find(
         (asset) => asset.id === item.image_manifest.main_asset_id,
       );
-      const productImageUrl =
+      const productImageUrl = normalizeCdnImageUrl(
         mainAsset?.preview_url ||
-        assets.find(
-          (asset) =>
-            asset.bucket === 'processed' &&
-            asset.preview_url &&
-            !asset.preview_url.includes('grid_image_summary'),
-        )?.preview_url ||
-        item.main_image ||
-        item.carousel_images[0] ||
-        '';
+          assets.find(
+            (asset) =>
+              asset.bucket === 'processed' &&
+              asset.preview_url &&
+              !asset.preview_url.includes('grid_image_summary'),
+          )?.preview_url ||
+          item.main_image ||
+          item.carousel_images[0] ||
+          '',
+      );
       const core = effectiveCoreFields(item);
       const size = [core.length_cm, core.width_cm, core.height_cm]
         .filter((value) => value != null && String(value).trim() !== '')
@@ -3031,7 +3036,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
             )}
             subtitle={compositionSubtitle(compositionCategory)}
             category={compositionCategory}
-            productImageUrl={compositionProductImage}
+            productImageUrl={compositionProductImageSafe}
             specRows={compositionSpecRows}
             onClose={() => setCompositionDraftId(null)}
             onSave={async (file) => {

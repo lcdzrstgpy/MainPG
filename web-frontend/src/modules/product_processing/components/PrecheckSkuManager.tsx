@@ -17,6 +17,7 @@ import {
   summarizeRedraw,
 } from '../utils/skuRedraw';
 import { PrecheckSkuImageCropper } from './PrecheckSkuImageCropper';
+import { normalizeCdnImageUrl } from '../utils/cdnImage';
 
 export type VariantImageMode = 'source' | 'main' | 'auto' | 'ai';
 
@@ -110,7 +111,9 @@ function safeImageUrl(value: unknown): string {
   if (!raw) return '';
   try {
     const parsed = new URL(raw, window.location.origin);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? normalizeCdnImageUrl(parsed.href)
+      : '';
   } catch {
     return '';
   }

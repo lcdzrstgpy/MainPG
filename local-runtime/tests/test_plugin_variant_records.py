@@ -98,3 +98,62 @@ def test_plugin_selected_canonical_variant_weight_beats_other_variants() -> None
     )
 
     assert weight_text == "重量 300g"
+
+
+def test_plugin_draft_upgrades_cdn_thumbnail_urls_to_original_images() -> None:
+    """Temu 采集链接的 imageMogr2 thumbnail/50x9999 实测只返回 50px 缩略图，
+    入库前必须提升为原图；否则草稿池/预检里采集下来的 SKU 图全是糊图，
+    而原图本身是清晰的。"""
+    thumb_sku = (
+        "https://img.kwcdn.com/product/fancy/a772fc5a-5305.jpg"
+        "?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E"
+    )
+    original_sku = "https://img.kwcdn.com/product/fancy/a772fc5a-5305.jpg"
+    thumb_main = (
+        "https://img.kwcdn.com/product/fancy/main.jpg"
+        "?imageMogr2/format/avif/quality/50/thumbnail/150x9999%3E"
+    )
+    original_main = "https://img.kwcdn.com/product/fancy/main.jpg"
+
+    draft = _plugin_product_to_draft(
+        {
+            "platform": "temu",
+            "product_id": "temu-thumb",
+            "product_link": "https://www.temu.com/x.html",
+            "title": "Cat scratching post",
+            "currency": "USD",
+            "image_url": thumb_main,
+            "image_urls": [thumb_main],
+            "variant_combinations": [
+                {"source_sku_id": "color-gray", "attributes": {"颜色": "灰色"}, "image_url": thumb_sku},
+            ],
+        }
+    )
+
+    assert draft["image_url"] == original_main
+    assert draft["source_image_urls"] == [original_main]
+    assert draft["source_variant_records"][0]["image_url"] == original_sku
+    # 原始插件回传字段（raw_payload 里的 image_urls/variant_groups 等）也一并
+    # 归一化，避免前端其它路径再次渲染到缩略图。
+    assert draft["image_urls"] == [original_main]
+
+
+def test_plugin_draft_keeps_signed_image_urls_untouched() -> None:
+    signed = "https://img.kwcdn.com/product/a.jpg?x-oss-process=image/resize&Expires=1&Signature=ab"
+
+    draft = _plugin_product_to_draft(
+        {
+            "platform": "temu",
+            "product_id": "temu-signed",
+            "product_link": "https://www.temu.com/y.html",
+            "title": "Signed image",
+            "image_url": signed,
+            "image_urls": [signed],
+            "variant_combinations": [
+                {"source_sku_id": "s1", "attributes": {"颜色": "白"}, "image_url": signed},
+            ],
+        }
+    )
+
+    assert draft["image_url"] == signed
+    assert draft["source_variant_records"][0]["image_url"] == signed

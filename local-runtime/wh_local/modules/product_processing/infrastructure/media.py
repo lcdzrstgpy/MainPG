@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import requests
 
 from ..domain.policy import is_safe_external_url, resolve_safe_external_url
+from ....shared.cdn_image_url import is_cdn_thumbnail_query, normalize_image_url
 from ....media_enhance import EnhanceMetrics, EnhanceOptions, enhance_panel
 from ...ai_service.temporary_cos import (
     TemporaryCosStore,
@@ -2370,30 +2371,33 @@ def _plausible_public_http_url(value: str) -> bool:
     return True
 
 
+def _is_cdn_thumbnail_query(query: str) -> bool:
+    """查询串是否为纯 CDN 缩略管道（可安全丢弃、取回原图）。
+
+    Temu/1688 等采集链接常带两类缩略管道：
+    - ``imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E``（实测只返回 50x50 AVIF）
+    - ``imageView2/2/w/180/q/70/format/avif``
+
+    这类管道不参与鉴权与业务语义，去掉即返回原图/默认规格；带额外参数（如签名
+    ``x-oss-*``/``Expires``）的 URL 一律不动，避免拼坏签名。
+
+    具体规则见 ``wh_local/shared/cdn_image_url.py``，这里只做转调，保证采集入库、
+    前端兜底与预览下载三处口径一致。
+    """
+    return is_cdn_thumbnail_query(query)
+
+
 def _normalize_reference_url(value: str) -> str:
-    """把带 kwcdn imageView2 缩略参数的参考图 URL 提升为高清版本。
+    """把带 CDN 缩略参数的参考图 URL 提升为原图规格。
 
     Temu 采集保存的图片 URL 常形如
-    ``https://img.kwcdn.com/product/open/xxx.jpeg?imageView2/2/w/180/q/70/format/avif``，
-    实际只返回 180px 的 AVIF 缩略图，上游生图服务（image_gpt）无法据此生成
-    2K 商品图而直接失败。这里丢弃缩略管道并替换为 1200px JPEG 规格
-    （kwcdn 原图通常为 1500x2000+ 的 JPEG）。仅处理纯 imageView2 查询串，
-    带其他参数的 URL 保持原样以免破坏鉴权等语义。
+    ``https://img.kwcdn.com/product/fancy/xxx.jpg?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E``，
+    实测只返回 50px 的 AVIF 缩略图；用它做参考图时模型只能按缩略图重绘，成品必然发糊。
+    这里丢弃缩略管道取回原图（同源原图实测为 800x800 JPEG）；纯 ``imageView2`` 管道
+    仍显式提升为 1200px JPEG（kwcdn 原图通常为 1500x2000+）。带其他参数的 URL 保持
+    原样以免破坏鉴权等语义。
     """
-    text = str(value or "").strip()
-    if not text:
-        return text
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return text
-    hostname = str(parts.hostname or "").lower()
-    query = parts.query or ""
-    if not hostname.endswith("kwcdn.com") or "imageView2" not in query or "&" in query:
-        return text
-    if not query.startswith("imageView2/"):
-        return text
-    return parts._replace(query="imageView2/2/w/1200/q/90").geturl()
+    return normalize_image_url(value)
 
 
 def _normalize_model_key(value: str) -> str:

@@ -45,6 +45,7 @@ from .handoff import DailySelectionConfirmResult, DailySelectionHandoff
 from .link_collection import canonical_platform_url
 from .normalizer import normalize_detail_response, sanitize_raw_payload
 from ..weight_filter import active_weight_limit, weight_limit_message
+from ..shared.cdn_image_url import normalize_image_url
 from .plugin_queue import DataCollectionPluginQueue, PluginCommand
 from .progress import (
     DailySelectionProgressTracker,
@@ -1482,6 +1483,22 @@ def _plugin_apply_onebound_detail(draft: dict[str, Any], detail: Mapping[str, An
     return True
 
 
+def _normalize_payload_image_urls(value: Any) -> Any:
+    """递归把 payload 里所有图片地址提升为原图规格。
+
+    插件回传的 URL 普遍带 CDN 实时缩图管道（Temu 的 imageMogr2 thumbnail/50x9999
+    实测只有 50px），若不归一化，草稿池/预检/导出/AI 重绘拿到的都是糊图。只有带
+    这类缩图管道的字符串才会被改写，其余文本原样保留，不会误伤商品标题等。
+    """
+    if isinstance(value, Mapping):
+        return {key: _normalize_payload_image_urls(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_payload_image_urls(item) for item in value]
+    if isinstance(value, str):
+        return normalize_image_url(value)
+    return value
+
+
 def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
     platform = str(product.get("platform") or "temu").strip().casefold() or "temu"
     product_id = str(product.get("product_id") or product.get("source_product_id") or "").strip()
@@ -1491,7 +1508,7 @@ def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
     title = str(product.get("title") or product.get("product_name") or "").strip()
     if not source_ref or not title:
         raise HTTPException(status_code=422, detail="product title and product_link are required")
-    sanitized_product = dict(sanitize_raw_payload(product))
+    sanitized_product = _normalize_payload_image_urls(dict(sanitize_raw_payload(product)))
     for key in ("product_link", "link", "url"):
         value = sanitized_product.get(key)
         if isinstance(value, str):
@@ -1505,13 +1522,13 @@ def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
         sanitized_product["captured_fields"] = sanitized_captured_fields
     images = product.get("image_urls") or product.get("product_image_urls") or []
     source_image_urls = [
-        str(value).strip()
+        normalize_image_url(str(value).strip())
         for value in images
         if isinstance(value, str) and _canonical_url(value)
     ] if isinstance(images, (list, tuple)) else []
-    image_url = str(
+    image_url = normalize_image_url(str(
         product.get("image_url") or product.get("imageUrl") or (source_image_urls[0] if source_image_urls else "")
-    ).strip()
+    ).strip())
     candidate_id = f"plugin:{platform}:{product_id or source_ref}"
     # 插件抓到的商品页售价就是货源价：CNY 货源站（1688/淘宝/天猫）直接落成本；
     # 非 CNY 页面（如 Temu 目的地）不写成本，避免把目的地售价当成货源成本。
@@ -1525,6 +1542,11 @@ def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
     # 1688/淘宝的规格图按维度值提供，尺寸轴常是唯一带图的一维；按值回填补齐
     # 逐 SKU 缩略图，避免整页记录都回落成同一张商品主图。
     _plugin_fill_record_images(product, source_variant_records)
+    # 记录图可能来自上面递归归一化之外的插件分支，这里再兜一次，保证入库的
+    # SKU 图都是原图而不是 CDN 缩略图（Temu 的 thumbnail/50x9999 只有 50px）。
+    for record in source_variant_records:
+        if isinstance(record, Mapping) and isinstance(record.get("image_url"), str):
+            record["image_url"] = normalize_image_url(record["image_url"])
     # SKU 面板里的真实价格/库存补到每个 SKU；商品级重量给缺重量的 SKU 兜底。
     # 面板价只对 CNY 货源站成立，非 CNY 页面（如 Temu）不覆盖，避免把目的地
     # 售价写成人民币价格。
