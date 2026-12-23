@@ -859,21 +859,31 @@ def verify_candidate_messages(
     )
 
 
-def verify_composed_messages(
-    reference_urls: list[str],
-    composed_url: str,
-    skeleton: str,
+_QC_REVIEW_INTRO = (
+    "The first image is the primary REAL product reference. Any following images before the last "
+    "are additional real references of the same product. The last image is the image under review.\n"
+    "Check all references before assessing the image under review:"
+)
+_QC_BATCH_REVIEW_INTRO = (
+    "At the top are the REAL product references (the first is primary; any following references are "
+    "additional views of the same product). The image immediately after this rule is the image under review.\n"
+    "Check all references before assessing the image under review:"
+)
+_QC_RETURN_LINE = 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
+
+
+def composed_qc_rule(
+    template: str = "",
+    skeleton: str = "S1",
     set_count: int = 1,
     people_ok: bool = False,
     *,
-    template: str = "",
     usage_action: str = "",
-) -> list[dict[str, Any]]:
-    """成图终检：商品保真 + 文字安全 + 可读性。"""
+    batch: bool = False,
+) -> str:
+    """构造单张/批量成图终检共用的判据文本。"""
 
-    messages = _qc_messages(
-        reference_urls, composed_url, skeleton, set_count, people_ok, usage_action=usage_action,
-    )
+    messages = _qc_messages([], "", skeleton, set_count, people_ok, usage_action=usage_action)
     rule = messages[1]["content"][-1]["text"]
     rule = rule.replace(
         "Added text that does not exist on the reference (headline, badge, watermark, UI) is a failure.",
@@ -1009,8 +1019,122 @@ def verify_composed_messages(
         "a full-bleed product photo with separately added marketing typography; "
         "the product remains fully visible and the copy readable",
     )
-    messages[1]["content"][-1]["text"] = rule
+    if batch:
+        rule = rule.replace(_QC_REVIEW_INTRO, _QC_BATCH_REVIEW_INTRO)
+        rule = rule.replace(_QC_RETURN_LINE, "")
+    return rule
+
+
+def verify_composed_messages(
+    reference_urls: list[str],
+    composed_url: str,
+    skeleton: str,
+    set_count: int = 1,
+    people_ok: bool = False,
+    *,
+    template: str = "",
+    usage_action: str = "",
+) -> list[dict[str, Any]]:
+    """成图终检：商品保真 + 文字安全 + 可读性。"""
+
+    messages = _qc_messages(
+        reference_urls, composed_url, skeleton, set_count, people_ok, usage_action=usage_action,
+    )
+    messages[1]["content"][-1]["text"] = composed_qc_rule(
+        template, skeleton, set_count, people_ok, usage_action=usage_action,
+    )
     return messages
+
+
+def build_composed_batch_messages(
+    reference_urls: list[str],
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """多版式成图终检合并成一次视觉调用；每个版式独立判定。"""
+
+    content: list[dict[str, Any]] = []
+    for url in list(reference_urls or [])[:3]:
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    content.append({
+        "type": "text",
+        "text": (
+            "The first images above are REAL product references of the same product. "
+            "Below, each image under review is preceded by a label with its index, template and layout. "
+            f"There are exactly {len(items)} images under review, indexed 0 through {len(items) - 1}. "
+            "Judge each image independently against the real references; never let one image affect "
+            "another image's verdict."
+        ),
+    })
+    for index, item in enumerate(items):
+        template = str(item.get("template") or "")
+        skeleton = str(item.get("skeleton") or "S1")
+        rule = composed_qc_rule(
+            template,
+            skeleton,
+            int(item.get("set_count") or 1),
+            bool(item.get("people_ok")),
+            usage_action=str(item.get("usage_action") or ""),
+            batch=True,
+        )
+        content.append({
+            "type": "text",
+            "text": f"Image {index} — template: {template}, layout: {skeleton.upper()}\n{rule}",
+        })
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": str(item.get("composed_url") or "")},
+        })
+    content.append({
+        "type": "text",
+        "text": (
+            "Return ONLY JSON with one verdict for every image index 0 through "
+            f"{len(items) - 1}:\n"
+            '{"items": [{"index": 0, "pass": true or false, "issues": ["short issue", ...]}, ...]}\n'
+            "Use the same acceptance threshold and issue wording as a single-image review. "
+            "Each index must appear exactly once."
+        ),
+    })
+    return [{"role": "system", "content": _QC_SYSTEM}, {"role": "user", "content": content}]
+
+
+def parse_composed_batch_response(
+    text: str, count: int
+) -> dict[int, tuple[bool, list[str]]]:
+    """解析批量终检结果；缺失或不合法的下标不返回，由调用方回退单张终检。"""
+
+    if count <= 0:
+        return {}
+    for value in _iter_json_values(text):
+        if not isinstance(value, dict):
+            continue
+        items = value.get("items")
+        if not isinstance(items, list):
+            continue
+        verdicts: dict[int, tuple[bool, list[str]]] = {}
+        duplicates: set[int] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            index = item.get("index")
+            if type(index) is not int or index < 0 or index >= count:
+                continue
+            if type(item.get("pass")) is not bool:
+                continue
+            issues = item.get("issues") or []
+            if isinstance(issues, str):
+                issues = [issues]
+            elif not isinstance(issues, list):
+                continue
+            parsed = [str(entry).strip()[:160] for entry in issues if str(entry or "").strip()][:4]
+            if index in verdicts:
+                duplicates.add(index)
+                continue
+            verdicts[index] = (item["pass"], parsed)
+        for index in duplicates:
+            verdicts.pop(index, None)
+        if verdicts:
+            return verdicts
+    return {}
 
 
 def _iter_json_values(text: str) -> list[Any]:

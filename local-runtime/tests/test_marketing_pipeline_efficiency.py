@@ -817,12 +817,37 @@ def _bind_marketing_repair(method, namespace, *, main_path):
     omit = next(kw.value for kw in validation.keywords if kw.arg == "recompose_without_detail")
     callout_name = "callout_parts" if main_path else "callouts"
     wrapper = f"def bind():\n    original_hero = initial_hero\n    {callout_name} = initial_callouts\n"
-    if not main_path:
+    if main_path:
+        # 主流程把修复闭包放进 _queue_template，用 state 承载可变结果。
+        wrapper += (
+            "    state = {'original_hero': original_hero, 'callout_parts': callout_parts,"
+            " 'details': details, 'blocks': blocks}\n"
+            "    _template = template\n"
+            "    _plan = plan\n"
+            "    _copy = copy\n"
+            "    _template_refs = template_refs\n"
+            "    _judge_refs = template_judge_refs\n"
+            "    _skeleton = skeleton\n"
+            "    _structure_hint = structure_hint\n"
+            "    _people_ok = people_ok\n"
+            "    _usage_action = usage_action\n"
+            "    _use_alternate_color = use_alternate_color\n"
+            "    _instruction_text = instruction_text\n"
+            "    _pose = pose\n"
+            "    _set_count = set_count\n"
+        )
+    else:
         nested_recompose = next(node for node in ast.walk(tree)
                                 if isinstance(node, ast.FunctionDef) and node.name == "recompose")
         wrapper += textwrap.indent(ast.get_source_segment(source, nested_recompose), "    ") + "\n"
     wrapper += textwrap.indent(ast.get_source_segment(source, repair), "    ") + "\n"
-    wrapper += f"    return repair_composed, {ast.unparse(recompose)}, {ast.unparse(omit)}, lambda: (original_hero, {callout_name})\n"
+    if main_path:
+        wrapper += (
+            f"    return repair_composed, {ast.unparse(recompose)}, {ast.unparse(omit)},"
+            " lambda: (state['original_hero'], state['callout_parts'])\n"
+        )
+    else:
+        wrapper += f"    return repair_composed, {ast.unparse(recompose)}, {ast.unparse(omit)}, lambda: (original_hero, {callout_name})\n"
     exec(wrapper, namespace)
     return namespace["bind"]()
 

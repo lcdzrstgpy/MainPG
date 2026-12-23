@@ -5288,9 +5288,22 @@ def marketing_background_pipeline(monkeypatch, tmp_path):
         assert "original_hero" not in kwargs["blocks"]
         return kwargs["blocks"].get("hero")
 
+    def composed_batch(items, _notes=None):
+        return {
+            index: service._marketing_qc_composed(
+                item["composed"], item["reference_urls"], item["template"],
+                item["skeleton"], None,
+                set_count=item.get("set_count", 1),
+                people_ok=item.get("people_ok", False),
+                usage_action=item.get("usage_action", ""),
+            )
+            for index, item in enumerate(items)
+        }
+
     service._marketing_render = render
     service._marketing_candidate_is_clean = candidate_qc
     service._marketing_qc_composed = composed_qc
+    service._marketing_qc_composed_batch = composed_batch
     monkeypatch.setattr(background_composite, "overlay_subject_on_background", overlay)
     monkeypatch.setattr(pipeline, "render_hero_block", lambda plan, **kwargs: kwargs["render"]("hero", kwargs["refs"], 1))
     monkeypatch.setattr(pipeline, "render_blocks", blocks)
@@ -6263,7 +6276,8 @@ def test_marketing_missing_material_is_not_retryable_link_failure() -> None:
     technical = ProductProcessingService._marketing_incomplete_failure(completion, [])
     assert technical["retryable"] is True
     assert technical["error_type"] == "marketing_images_incomplete"
-    assert "链接本身未被判定失效" in technical["operator_hint"]
+    assert "部分精选版式未生成" in technical["operator_hint"]
+    assert "可在预检中核对并导出已成功版式" in technical["operator_hint"]
 
 
 def test_marketing_reference_failure_preserves_stage_and_does_not_promise_missing_only_retry() -> None:
