@@ -532,8 +532,9 @@ def test_composed_qc_allows_part_numbers_minor_edge_contact_and_reliable_cards(s
     assert "Reject obvious clipping of the main product or key structure" in text
     assert "Minor edge contact or clipping of decorative details alone is not a failure" in text
     assert "even one endpoint" not in text
-    assert "1-3 reliable real-detail close-up cards" in text
+    assert "2-3 reliable real-detail close-up cards" in text
     assert "do not demand three cards" in text
+    assert "Fewer than 2 reliable detail cards is a failure" in text
     assert "Visible blank or unreliable cards fail" in text
     assert "scene (a natural scene with copy on the left and the product on the right)" in text
     assert "studio (a clean studio product on the right with copy on the left)" in text
@@ -734,7 +735,7 @@ def test_single_generation_prompt_does_not_copy_reference_display_count() -> Non
 @pytest.mark.parametrize(
     "template,expected_rule",
     [
-        ("infographic_hero", "1-3 reliable real-detail close-up cards"),
+        ("infographic_hero", "2-3 reliable real-detail close-up cards"),
         ("infographic_details", "a complete lifestyle product photo with a readable benefit caption"),
         ("feature_cards", "at least one accurate numbered part locator"),
     ],

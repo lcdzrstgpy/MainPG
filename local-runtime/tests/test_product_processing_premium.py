@@ -4794,6 +4794,7 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
     from types import SimpleNamespace
     from wh_local.modules.product_processing import service as module
     from wh_local.modules.product_processing.domain import marketing_pipeline as pipeline
+    from wh_local.modules.product_processing.domain.detail_specs import DetailSpec
     from wh_local.modules.product_processing.domain.image_budget import ImageBudget
     from wh_local.modules.product_processing.domain import infographic_composer
 
@@ -4812,7 +4813,10 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
         return True
     context["recover_selling_details"] = recover
     context["make_render"] = lambda *_a, **_k: lambda *_a, **_k: pytest.fail("恢复细节后不可重画已有合格主图")
-    context["detail_specs_for"] = lambda *_a, **_k: pytest.fail("卖点证据不能替换为另一张主图坐标")
+    context["detail_specs_for"] = lambda *_a, **_k: [
+        DetailSpec(feature_id="hero-part", part="Hero Part", crop=(0.2, 0.2, 0.8, 0.8)),
+    ]
+    service._marketing_style_detail = lambda _crop, label, **_kwargs: b"ai-" + label.encode()
     rendered = []
     monkeypatch.setattr(infographic_composer, "render_infographic", lambda _kind, **kwargs: rendered.append(kwargs) or hero)
     checked = []
@@ -4821,7 +4825,10 @@ def test_selling_detail_topup_recovers_dependency_before_reusing_hero(monkeypatc
 
     assert service._marketing_candidate_attempt(context, "infographic_hero") == "preview://recovered"
     assert len(rendered) == 1
-    assert rendered[0]["details"] == [(detail, "Soft Lining")]
+    details = rendered[0]["details"]
+    assert len(details) == 2
+    assert details[0] == (detail, "Soft Lining")
+    assert details[1][1] == "Hero Part"
     assert checked == [hero]
     assert context["image_budget"].used == 0
 

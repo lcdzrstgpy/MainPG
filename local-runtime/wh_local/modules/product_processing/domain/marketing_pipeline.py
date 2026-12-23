@@ -306,11 +306,8 @@ def render_blocks(
                     blocks["generated_detail_count"] = len(blocks["details"])
                 if len(confirmed_details) >= plan.details:
                     return blocks
-            if selling_details:
-                return blocks
-        if selling_details:
-            # 已按卖点独立验收的卡片不再用无对应卖点的主视觉裁片补齐。
-            return blocks
+        # 卖点场景图同样要保证最终 2-3 张细节卡：已验收的卖点卡不足时，沿用严格
+        # 细节补图链路（真实部位裁片 + 同风格重绘/真实裁片兜底）补足张数。
         confirmed_detail_count = len(confirmed_details)
         if detail_images:
             # 只对套装件卡使用外部细节素材。单件 feature_cards 必须从最终 hero
@@ -342,6 +339,9 @@ def render_blocks(
                 else ((spec.crop[1] + spec.crop[3]) / 2 if spec.crop else 1.0)
             )
         )
+        if confirmed_details:
+            existing_labels = {" ".join(label.lower().split()) for _, label in confirmed_details}
+            specs = [spec for spec in specs if " ".join(spec.display_label.lower().split()) not in existing_labels]
         parts = list(specs)
         from_specs = bool(specs)
         fallback_used = False
@@ -358,14 +358,23 @@ def render_blocks(
         if not from_specs and callable(detail_render):
             if not confirmed_details:
                 blocks["detail_source"] = "missing-detail-coords"
-            return blocks
+                return blocks
+            if not selling_details:
+                return blocks
         if not from_specs and callable(specs_factory):
-            # 普通非标注版式保留原有包围盒切段；严格 AI 特写已在上方关闭。
+            # 卖点场景图已验收卡片不足 2 张时，用真实商品区域裁切补足张数；
+            # 其他非标注版式保留原有包围盒切段。
             specs = fallback_detail_specs(
                 labels,
                 limit=plan.details,
                 bbox=_product_bbox_ratios(blocks["hero"]),
             )
+            if confirmed_details:
+                existing_labels = {" ".join(label.lower().split()) for _, label in confirmed_details}
+                specs = [
+                    spec for spec in specs
+                    if " ".join(spec.display_label.lower().split()) not in existing_labels
+                ]
             parts = list(specs)
             from_specs = bool(specs)
             fallback_used = from_specs
@@ -419,9 +428,6 @@ def render_blocks(
                 return None
             return index, lift_detail_exposure(content), spec.display_label, False
 
-        if confirmed_details:
-            existing_labels = {" ".join(label.lower().split()) for _, label in confirmed_details}
-            specs = [spec for spec in specs if " ".join(spec.display_label.lower().split()) not in existing_labels]
         target_specs = enumerate(specs)
         detail_results: list[tuple[int, bytes, str, bool]] = []
         needed = plan.details - len(confirmed_details)
@@ -452,7 +458,7 @@ def render_blocks(
             if plan.template == "infographic_hero" and blocks.get("strict_details")
             else 0
         )
-        if not selling_details and (mode == "generate" or blocks.get("strict_details")) and (
+        if (mode == "generate" or blocks.get("strict_details")) and (
             not detail_results
             or (
                 blocks.get("strict_details")
@@ -1044,12 +1050,12 @@ def _compose_infographic(
     contain: bool = False,
     visual_design: dict[str, Any] | None = None,
 ) -> bytes:
-    """Strict hero infographics require at least one quality-passed generated detail."""
+    """Strict hero infographics require 2-3 reliable details and one generated detail."""
 
     strict_hero = kind == "infographic_hero" and strict_details
     if strict_hero and (
         required_details <= 0
-        or not 1 <= len(details) <= required_details
+        or not 2 <= len(details) <= required_details
         or any(not content or not str(label or "").strip() for content, label in details)
         or generated_detail_count < 1
     ):
