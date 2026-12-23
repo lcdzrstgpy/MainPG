@@ -6,6 +6,7 @@ import secrets
 from typing import Protocol
 
 from .contracts import CustomerAuthResult, LocalSession
+from ..db import personal_workspace_id
 
 
 SESSION_TTL = timedelta(days=7)
@@ -40,16 +41,18 @@ class MemoryCustomerSessionStore:
 
     def upsert_customer_user(self, customer: CustomerAuthResult) -> tuple[str, str]:
         user_id = customer.customer_id or customer.email or customer.username
+        # 与 SQLite 存储保持一致：本机每个账号一个独立工作区。
+        workspace_id = personal_workspace_id(user_id)
         self.users_by_customer_id[user_id] = {
             "user_id": user_id,
             "username": customer.username,
             "email": customer.email,
             "role": customer.role,
-            "workspace_id": "default",
-            "workspace_code": customer.workspace_code,
+            "workspace_id": workspace_id,
+            "workspace_code": workspace_id,
             "workspace_name": customer.workspace_name,
         }
-        return user_id, "default"
+        return user_id, workspace_id
 
     def save_session(self, session: LocalSession, customer: CustomerAuthResult) -> None:
         self.sessions_by_token[session.token] = session

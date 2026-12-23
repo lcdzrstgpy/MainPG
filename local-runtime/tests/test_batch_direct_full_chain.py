@@ -253,7 +253,7 @@ def test_batch_route_enables_random_prices_only_for_pod_profile(
     )
     assert product.status_code == 200
     assert product.json()["freeze"]["billing_profile"] == "product_processing"
-    assert product.json()["freeze"]["frozen_points"] == 45
+    assert product.json()["freeze"]["frozen_points"] == 25
     assert product.json()["freeze"]["link_prices"] == []
 
     pod = client.post(

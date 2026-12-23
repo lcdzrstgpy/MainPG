@@ -318,7 +318,7 @@ def test_dxm_export_blocks_incomplete_carousel_or_detail() -> None:
     row["carousel_image_paths"] = ["https://cos.example.com/c1.jpg"]
     row["detail_image_paths"] = []
 
-    with pytest.raises(ValueError, match="轮播图需 4 张"):
+    with pytest.raises(ValueError, match="轮播图至少需 4 张"):
         _dxm_single_export_row(row, None)
 
     row["carousel_image_paths"] = [
@@ -326,6 +326,19 @@ def test_dxm_export_blocks_incomplete_carousel_or_detail() -> None:
     ]
     with pytest.raises(ValueError, match="详情图未生成"):
         _dxm_single_export_row(row, None)
+
+
+def test_dxm_export_allows_extra_carousel_images() -> None:
+    """四格允许追加额外轮播图（第 5 张起），不能因「不是恰好 4 张」整批失败。"""
+    row = _base_result()
+    row["processing_scope"] = ["title", "details", "four_grid"]
+    row["carousel_image_paths"] = [
+        f"https://cos.example.com/c{index}.jpg" for index in range(1, 8)
+    ]
+
+    exported = _dxm_single_export_row(row, None)
+
+    assert any("c7.jpg" in str(cell) for cell in exported)
 
 
 def test_dxm_export_never_falls_back_to_source_images_for_processing_scope() -> None:
@@ -340,7 +353,7 @@ def test_dxm_export_never_falls_back_to_source_images_for_processing_scope() -> 
         "detail_images": [],
     }
 
-    with pytest.raises(ValueError, match="轮播图需 4 张"):
+    with pytest.raises(ValueError, match="轮播图至少需 4 张"):
         _dxm_single_export_row(row, None)
 
 
@@ -654,6 +667,36 @@ def test_resolve_draft_usable_reports_not_square_keys_only_when_valid() -> None:
     assert never["not_square_variant_keys"] == []
 
 
+def test_resolve_draft_usable_carries_text_boxes_for_export_cropping() -> None:
+    """中文框必须随结论透出：导出侧的避让裁剪全靠这一项。
+
+    此前 ``resolve_draft_usable`` 只给了 ``text_box_variant_keys``（键名列表）却没给框坐标，
+    导出侧 ``sku_state['sku_text_boxes']`` 恒为空，避让裁剪整段被跳过——表现就是
+    「预览显示已裁字、导出仍是带中文的原图」。
+
+    另注：``status=unavailable + chinese_detected`` 时 ``_resolve`` 会带出细化原因，
+    这里按真实落库形态断言 ``usable_source`` 为真（文字位置已知即视为可用）。
+    """
+    stored = {
+        "status": sku_availability.STATUS_UNAVAILABLE,
+        "reason": "chinese_detected",
+        "fingerprint": "fp-1",
+        "sku_text_boxes": {"sku-a": "0,900,1500,1500", "sku-b": "0,880,1500,1500"},
+        "text_box_variant_keys": ["sku-a", "sku-b"],
+    }
+    valid = sku_availability.resolve_draft_usable(stored, current_fingerprint="fp-1")
+    assert valid["usable_source"] is True
+    assert valid["sku_text_boxes"] == {
+        "sku-a": "0,900,1500,1500",
+        "sku-b": "0,880,1500,1500",
+    }
+
+    # 指纹失效 / 未判定时不给框，避免拿过期坐标裁错图。
+    stale = sku_availability.resolve_draft_usable(stored, current_fingerprint="fp-2")
+    assert stale["sku_text_boxes"] == {}
+    assert sku_availability.resolve_draft_usable(None, current_fingerprint=None)["sku_text_boxes"] == {}
+
+
 def test_check_draft_sku_availability_flags_not_square_sku(tmp_path: Path) -> None:
     """任一规格原图非 1:1 即判不可用（店小秘「变种预览图」列强制方图），并跳过 OCR。"""
     service = _service(tmp_path)
@@ -682,7 +725,11 @@ def test_check_draft_sku_availability_flags_not_square_sku(tmp_path: Path) -> No
         AssertionError("非 1:1 的链接不应触发 OCR")
     )
 
-    plan = service.check_draft_sku_availability([draft_id], workspace_id="local")["results"][0]
+    # 严格模式（用户勾选「严格使用原 SKU 原图」）下非 1:1 才判不可用并跳过 OCR；
+    # 宽松模式会物理规范化到 800×800 后照常进 OCR，本用例覆盖严格口径。
+    plan = service.check_draft_sku_availability(
+        [draft_id], workspace_id="local", strict_sku_source=True
+    )["results"][0]
     assert plan["status"] == sku_availability.STATUS_UNAVAILABLE
     assert plan["reason"] == "not_square_image"
     assert plan["not_square_variant_keys"] == ["sku-b"]

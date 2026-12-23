@@ -87,7 +87,7 @@ export type PreviewSavePayload = {
     core_fields: PreviewCoreFields;
     image_manifest_v2: PreviewImageManifest;
     shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
-    variant_image_mode?: "source" | "main" | "auto";
+    variant_image_mode?: "source" | "main" | "auto" | "ai";
     /** 被整行剔除的 SKU 变种键：导出时该变种不产生表格行。 */
     excluded_variant_keys?: string[];
     /** 逐个 SKU 指定的规格图：键=变种键，值=预览资产 ID 或 http(s) 图片地址。 */
@@ -252,6 +252,54 @@ export function regeneratePreviewDetail(
   );
 }
 
+export type PreviewImageRegenRequestItem = {
+  asset_id: string;
+  /** 该图的修改提示词；留空时走「整体更清晰/更保真」的默认增强。 */
+  prompt: string;
+};
+
+export type PreviewImageRegenJobItem = {
+  asset_id: string;
+  status: "pending" | "running" | "completed" | "failed";
+  error: string;
+  new_asset_id?: string;
+};
+
+export type PreviewImageRegenJob = {
+  job_id: string;
+  status: "running" | "completed" | "partial" | "failed";
+  total: number;
+  done: number;
+  failed: number;
+  error: string;
+  items: PreviewImageRegenJobItem[];
+};
+
+export function regeneratePreviewImages(
+  ctx: ApiContext,
+  taskId: number,
+  draftId: number,
+  items: PreviewImageRegenRequestItem[],
+): Promise<{ job_id: string; status: string; total: number }> {
+  return ppRequest(
+    ctx,
+    `/api/product-processing/tasks/${taskId}/preview/items/${draftId}/regenerate-images`,
+    { method: "POST", body: { items } },
+  );
+}
+
+export function getPreviewImageRegenJob(
+  ctx: ApiContext,
+  taskId: number,
+  draftId: number,
+  jobId: string,
+): Promise<PreviewImageRegenJob> {
+  return ppRequest(
+    ctx,
+    `/api/product-processing/tasks/${taskId}/preview/items/${draftId}/regen-jobs/${encodeURIComponent(jobId)}`,
+  );
+}
+
 export function finalizeProductPreview(
   ctx: ApiContext,
   taskId: number,
@@ -358,17 +406,51 @@ export function retryMediaAsset(
 /**
  * 处理设置页「SKU 规格图可用性判断」：检测所选链接的 SKU 规格图是否含中文水印、是否为 1:1 方图。
  *
- * `skipTextCheck=true` 时只判 1:1 尺寸（读已存宽高元数据，零成本），跳过逐张中文 OCR
+ * `skipTextCheck=true` 时只判尺寸（读已存宽高元数据，零成本），跳过逐张中文 OCR
  * （实测约 277ms/张，4 并发下 1400 张约 98 秒）。
+ * `strictSkuSource=true`（严格使用原 SKU 原图）时，非 1:1 或最小边 < 800 的规格原图判不可用、
+ * 回退商品主图；默认宽松：这类原图不判死，导出时物理放大到 800×800 后仍用原图。
  */
 export function checkDraftSkuAvailability(
   ctx: ApiContext,
   draftIds: number[],
   force = false,
   skipTextCheck = false,
+  strictSkuSource = false,
 ): Promise<DraftSkuAvailabilityResponse> {
   return ppRequest(ctx, `/api/product-processing/drafts/sku-availability`, {
     method: "POST",
-    body: { draft_ids: draftIds, force, skip_text_check: skipTextCheck },
+    body: {
+      draft_ids: draftIds,
+      force,
+      skip_text_check: skipTextCheck,
+      strict_sku_source: strictSkuSource,
+    },
   });
+}
+
+/**
+ * 某个 SKU 导出时会写进表格的图（AI 重绘成品，重绘失败回退避让裁剪）。
+ *
+ * 预检页直接用它当缩略图，不必先导出表格才能判断效果；首次请求会触发生图并落盘缓存，
+ * 导出时复用同一份缓存；`revision` 只用于缓存击穿（判定指纹变化后重新取图）。
+ */
+export function variantExportPreviewUrl(
+  draftId: number,
+  variantKey: string,
+  revision?: string,
+  mode?: string,
+): string {
+  const ctx = productProcessingApiContext();
+  const base = ctx.baseUrl.replace(/\/$/, "");
+  // <img> 不会带 X-Workspace-ID 头，工作区改由查询参数传，否则会落到 "local" 空间查不到链接。
+  const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
+  // 预检页当前选择的策略可能只是本地编辑、尚未保存，必须显式带给后端，
+  // 否则后端仍按库里的 auto 处理（never_judged 时直接回退规格原图，不会触发重绘）。
+  if (mode) params.set("mode", mode);
+  // 缓存键带上处理算法版本与当前策略：改成 AI 重绘/切模式后旧图仍在浏览器缓存里
+  // （后端给了 10 分钟 max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级版本号。
+  const version = `sku5${mode ? `-${mode}` : ""}${revision ? `-${revision.slice(0, 12)}` : ""}`;
+  params.set("v", version);
+  return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
 }

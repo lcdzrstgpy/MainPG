@@ -10,15 +10,18 @@ import {
   finalizeProductPreview,
   getListingAdvice,
   getPreviewFinalizeRun,
+  getPreviewImageRegenJob,
   importPreviewAssetFromUrl,
   listPreviewFinalizeRuns,
   miaoshouDownloadUrl,
   miaoshouFileName,
+  regeneratePreviewImages,
   retryMediaAsset,
   retryPreviewFinalizeRun,
   saveProductPreview,
   uploadPreviewAssets,
   type PreviewSavePayload,
+  type PreviewImageRegenRequestItem,
   type ListingAdvice,
 } from '../api/productProcessingApi';
 import { DimensionChangeSetReview } from '../components/DimensionChangeSetReview';
@@ -39,6 +42,8 @@ import {
   type VariantRef,
 } from '../components/PrecheckSkuManager';
 import { variantLabel } from '../utils/skuFilter';
+import { normalizeCdnImageUrl } from '../utils/cdnImage';
+import { REDRAW_CREDITS_PER_GROUP, summarizeItems } from '../utils/skuRedraw';
 import {
   addAssets,
   assetThumbUrl,
@@ -326,6 +331,8 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   }, [preview]);
   const [edits, setEdits] = useState<Record<number, ItemEdits>>({});
   const [retryingMediaAssetIds, setRetryingMediaAssetIds] = useState<Set<string>>(new Set());
+  // 预检「重做 AI 底图」作业进度：draftId → 进度/错误（后台生成，前端轮询）。
+  const [regenJobs, setRegenJobs] = useState<Record<number, { running: boolean; done: number; total: number; error: string }>>({});
   const [loading, setLoading] = useState(false);
   const [pendingUploads, setPendingUploads] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -646,6 +653,63 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     [loadPreviewMedia],
   );
 
+  // 预检「重做 AI 底图」：起后台作业后轮询，完成后拉回最新图片清单。
+  // 单张 60-90s，批量排队执行；提示词由用户在弹窗里逐张填写。
+  const startImageRegen = async (draftId: number, items: PreviewImageRegenRequestItem[]) => {
+    if (!items.length) return;
+    setRegenJobs((current) => ({
+      ...current,
+      [draftId]: { running: true, done: 0, total: items.length, error: '' },
+    }));
+    try {
+      const started = await regeneratePreviewImages(ctx, taskId, draftId, items);
+      const deadline = Date.now() + 6 * 60 * 1000;
+      for (;;) {
+        if (Date.now() > deadline) throw new Error('重做超时，请稍后刷新页面查看结果');
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const job = await getPreviewImageRegenJob(ctx, taskId, draftId, started.job_id);
+        setRegenJobs((current) => ({
+          ...current,
+          [draftId]: {
+            running: job.status === 'running',
+            done: job.done,
+            total: job.total,
+            error: job.error || '',
+          },
+        }));
+        if (job.status === 'running') continue;
+        // 拉回最新图片清单与 revision；清掉本地未保存的清单覆盖，
+        // 避免旧的 edit.imageManifest 继续遮住服务端刚重做好的图。
+        await loadPreviewMedia([draftId]);
+        setEdits((current) => {
+          const entry = current[draftId];
+          if (!entry || !('imageManifest' in entry)) return current;
+          const rest = { ...entry };
+          delete rest.imageManifest;
+          return { ...current, [draftId]: rest };
+        });
+        if (job.status === 'failed') throw new Error(job.error || '重做失败');
+        if (job.failed > 0) {
+          notify(`重做完成：成功 ${job.done - job.failed} 张，失败 ${job.failed} 张`);
+        } else {
+          notify(`重做完成，共 ${job.done} 张`);
+        }
+        return;
+      }
+    } catch (err) {
+      setRegenJobs((current) => ({
+        ...current,
+        [draftId]: {
+          running: false,
+          done: current[draftId]?.done ?? 0,
+          total: current[draftId]?.total ?? items.length,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+      fail(err);
+    }
+  };
+
   // 存在仍在同步（pending/materializing）的原始源图时，持续静默轮询刷新，
   // 使后台物化完成后「等待同步」自动变为「可用」，无需手动重进页面。
   const hasPendingSourceSync = useMemo(() => {
@@ -926,7 +990,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
   );
   // 带失败标记的商品数：导出前提示先剔除，避免把回退来源图的商品一起导出去。
   const localFailedItemCount = useMemo(
-    () => allItems.filter(itemHasFailure).length,
+    () => allItems.filter((item) => !item.excluded && itemHasFailure(item)).length,
     [allItems, itemHasFailure],
   );
   const failedItemCount = itemsFullyLoaded
@@ -960,14 +1024,25 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         item.core_fields?.sku,
         String(item.item_id),
         item.product_draft_id != null ? String(item.product_draft_id) : '',
+        // 生成（AI 优化）标题同样可搜：用户通常记得的是处理后的标题。
+        item.title,
+        edits[item.item_id]?.title,
       ];
       return candidates.some((value) => value && value.toLowerCase().includes(keyword));
     });
-  }, [allItems, search, onlySuccess, onlyFailed, onlyEstimated, onlyDimensionIssues, itemHasFailure]);
+  }, [allItems, search, onlySuccess, onlyFailed, onlyEstimated, onlyDimensionIssues, itemHasFailure, edits]);
 
   useEffect(() => {
     setPage(1);
   }, [search, pageSize]);
+
+  // 只加载了首屏 30 条时，搜索和「只看失败链接」会漏掉后面页里的链接：
+  // 一旦用户开始筛选，先把全部元数据补齐（图片仍按页懒加载）。
+  useEffect(() => {
+    if (!preview || itemsLoading || allItems.length >= totalItemCount) return;
+    if (!search.trim() && !onlyFailed && !onlySuccess && !onlyEstimated && !onlyDimensionIssues) return;
+    void ensureAllItemsLoaded();
+  }, [preview, itemsLoading, allItems.length, totalItemCount, search, onlyFailed, onlySuccess, onlyEstimated, onlyDimensionIssues, ensureAllItemsLoaded]);
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -1323,7 +1398,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
     const variants = Array.isArray(item.source_variant_records) ? item.source_variant_records : [];
     variants.forEach((variant, index) => {
-      const url = String(variant.image_url ?? variant.imageUrl ?? '').trim();
+      const url = normalizeCdnImageUrl(String(variant.image_url ?? variant.imageUrl ?? '').trim());
       if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
       seen.add(url);
       const label = variantLabel(variant) || variant.display_name || `SKU ${index + 1}`;
@@ -1793,6 +1868,38 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         setMessage(`${missingMainItems.length} 个商品未选择主图，导出时将自动回退使用来源主图`);
       }
 
+      // 处理前提醒本批次要出多少张 SKU 重绘图：每 4 张一组，额外计费 2 积分/组。
+      const redraw = summarizeItems(
+        exportableItems,
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return !item || effectiveVariantImageMode(item) !== 'main';
+        },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveVariantImageOverrides(item) : {};
+        },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveExcludedVariants(item) : [];
+        },
+        (draftId) => {
+          const item = itemOfDraft(draftId);
+          return item ? effectiveVariantImageMode(item) === 'ai' : false;
+        },
+      );
+      if (redraw.images > 0) {
+        const confirmed = window.confirm(
+          `本批次需重做 ${redraw.images} 张 SKU 图（单张或不足 4 张也按 4 宫格出图，空白格自动留白）。\n`
+          + `每重做 4 张为一组，额外计费 ${REDRAW_CREDITS_PER_GROUP} 积分：共 ${redraw.groups} 组，合计 ${redraw.credits} 积分。\n\n`
+          + '确认继续完成预检并导出？',
+        );
+        if (!confirmed) {
+          setMessage('已暂缓导出：本次 SKU 图 AI 重绘需要确认额外积分后再继续。');
+          return;
+        }
+      }
+
       const submittedEdits = edits;
       const desiredItems = exportableItems.map(collectDesiredState);
       const request = await resolveFinalizeRequest({
@@ -1987,7 +2094,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       ...failedDraftIds,
       ...failedItems.map((item) => item.product_draft_id).filter((id): id is number => id != null),
     ])].filter((id) => !excludedIds.has(id));
-    if (targetIds.length === 0) return;
+    if (targetIds.length === 0) {
+      notify('当前没有可剔除的失败商品');
+      return;
+    }
     const previewLabels = targetIds
       .slice(0, 5)
       .map((id) => allItems.find((item) => item.product_draft_id === id)?.skc || `商品 #${id}`)
@@ -2031,6 +2141,9 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       compositionItem.carousel_images[0] ||
       ''
     : '';
+  const compositionProductImageSafe = compositionProductImage
+    ? normalizeCdnImageUrl(compositionProductImage)
+    : '';
   const compositionCore = compositionItem ? effectiveCoreFields(compositionItem) : {};
   const compositionSize = [
     compositionCore.length_cm,
@@ -2063,17 +2176,18 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       const mainAsset = assets.find(
         (asset) => asset.id === item.image_manifest.main_asset_id,
       );
-      const productImageUrl =
+      const productImageUrl = normalizeCdnImageUrl(
         mainAsset?.preview_url ||
-        assets.find(
-          (asset) =>
-            asset.bucket === 'processed' &&
-            asset.preview_url &&
-            !asset.preview_url.includes('grid_image_summary'),
-        )?.preview_url ||
-        item.main_image ||
-        item.carousel_images[0] ||
-        '';
+          assets.find(
+            (asset) =>
+              asset.bucket === 'processed' &&
+              asset.preview_url &&
+              !asset.preview_url.includes('grid_image_summary'),
+          )?.preview_url ||
+          item.main_image ||
+          item.carousel_images[0] ||
+          '',
+      );
       const core = effectiveCoreFields(item);
       const size = [core.length_cm, core.width_cm, core.height_cm]
         .filter((value) => value != null && String(value).trim() !== '')
@@ -2299,7 +2413,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           <input
             type="search"
             className="precheck-search"
-            placeholder="按序列号 / SKU / 商品编号搜索"
+            placeholder="按序列号 / SKU / 商品编号 / 生成标题搜索"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -2456,7 +2570,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       )}
 
       {filteredItems.length === 0 && allItems.length > 0 && !onlyFailed && (
-        <p className="verify-empty">没有匹配「{search}」的商品，请检查序列号 / SKU / 商品编号。</p>
+        <p className="verify-empty">没有匹配「{search}」的商品，请检查序列号 / SKU / 商品编号 / 生成标题。</p>
       )}
 
       {pagedItems.map((item) => {
@@ -2828,6 +2942,13 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
                     qcAcceptedAssetIds: toggleQcAcceptance(assets, manifest, effectiveQcAcceptedAssetIds(item), assetId),
                   })}
                   disabled={mutationsLocked || item.product_draft_id == null}
+                  imageRegen={item.image_regen ?? []}
+                  regenState={regenJobs[draftId]}
+                  onRegenerate={(items) => {
+                    if (item.product_draft_id != null) {
+                      void startImageRegen(item.product_draft_id, items);
+                    }
+                  }}
                   onAddFiles={(target, files) => {
                     if (item.product_draft_id != null) void uploadAssets(item.product_draft_id, target, files);
                   }}
@@ -2915,7 +3036,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
             )}
             subtitle={compositionSubtitle(compositionCategory)}
             category={compositionCategory}
-            productImageUrl={compositionProductImage}
+            productImageUrl={compositionProductImageSafe}
             specRows={compositionSpecRows}
             onClose={() => setCompositionDraftId(null)}
             onSave={async (file) => {

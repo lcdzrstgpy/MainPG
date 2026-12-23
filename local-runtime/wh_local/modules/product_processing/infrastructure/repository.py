@@ -1358,6 +1358,22 @@ class ProductProcessingRepository:
             session.refresh(row)
             return self._draft(row)
 
+    def list_drafts_for_sensitive_filter(
+        self, status: str = "draft", workspace_id: str = "local"
+    ) -> list[dict[str, Any]]:
+        """待处理草稿的标题与原始载荷，供一键敏感词剔除使用。"""
+        with self.database.sessions() as session:
+            statement = (
+                select(ProductDraftRow)
+                .where(
+                    ProductDraftRow.workspace_id == workspace_id,
+                    ProductDraftRow.status == status,
+                )
+                .order_by(ProductDraftRow.id.desc())
+            )
+            rows = session.scalars(statement).all()
+            return [self._draft(row) for row in rows]
+
     def delete_drafts(self, draft_ids: list[int] | None, workspace_id: str = "local") -> list[int]:
         with self.database.sessions.begin() as session:
             statement = select(ProductDraftRow).where(

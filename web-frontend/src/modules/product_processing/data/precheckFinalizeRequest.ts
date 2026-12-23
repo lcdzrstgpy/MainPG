@@ -88,6 +88,10 @@ export async function finalizeIdempotencyKey<T extends FinalizeDesiredState>(par
  *
  * 会话里缓存了同一份期望状态（指纹一致）时复用缓存——这样「同一次导出」的重复提交
  * 仍然是幂等的；指纹不一致说明期望状态变了，必须重新算键，否则会拿旧键撞后端冲突。
+ *
+ * 新建键时额外带一次性随机段：只用指纹做键时，只要请求体字段升级（服务端模型新增
+ * 默认值）或库里已存过同键的旧请求，重算出来的键永远相同，重新加载也无法脱困。
+ * 跨会话的真正去重交给服务端快照哈希：内容一致会直接返回已有 run。
  */
 export async function resolveFinalizeRequest<T extends FinalizeDesiredState>(params: {
   workspaceId: string;
@@ -114,7 +118,8 @@ export async function resolveFinalizeRequest<T extends FinalizeDesiredState>(par
       // 会话里那份坏了就往下重新算。
     }
   }
-  const idempotencyKey = `pp-preview-finalize-${params.taskId}-${fingerprint}`;
+  const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const idempotencyKey = `pp-preview-finalize-${params.taskId}-${fingerprint}-${nonce}`;
   const record: StoredFinalizeRequest = { fingerprint, idempotencyKey, items: params.items };
   params.storage.write(params.storageKey, JSON.stringify(record));
   return { idempotencyKey, items: params.items };

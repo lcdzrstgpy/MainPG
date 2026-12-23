@@ -466,6 +466,46 @@ export function SourcingLedgerPage({ isActive = true }: { isActive?: boolean }) 
     );
   };
 
+  const exportItems = async (scope: "all" | "selected") => {
+    setBusy("export");
+    setNotice("");
+    setError("");
+    try {
+      await sourcingLedgerApi.exportItems({
+        scope,
+        skcs: scope === "selected" ? selected : undefined,
+        migrateMode: "all",
+      });
+      setNotice(
+        scope === "selected"
+          ? `已导出选中 ${selected.length} 个商品的迁移文件（未核价 / 已核价两个 sheet）`
+          : "已导出全部商品的迁移文件（未核价 / 已核价两个 sheet）",
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const importItems = async (file: File) => {
+    setBusy("import");
+    setNotice("");
+    setError("");
+    try {
+      const result = await sourcingLedgerApi.importItems(file);
+      setNotice(
+        `导入完成：商品 ${result.products} 个、新增货源 ${result.sources} 条、申报价 ${result.declared} 条` +
+          (result.skipped ? `，跳过 ${result.skipped} 行` : ""),
+      );
+      reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy("");
+    }
+  };
+
   const pageSelected = items.length > 0 && items.every((item) => selected.includes(item.skc));
 
   const toggleSelectPage = () => {
@@ -633,15 +673,48 @@ export function SourcingLedgerPage({ isActive = true }: { isActive?: boolean }) 
         </div>
         <div className="ledger-head-actions">
           {selected.length > 0 && (
-            <button
-              type="button"
-              className="ledger-btn is-danger"
-              onClick={() => void removeItems(selected)}
-              disabled={Boolean(busy)}
-            >
-              {busy === "delete" ? "删除中…" : `删除已选 ${selected.length}`}
-            </button>
+            <>
+              <button
+                type="button"
+                className="ledger-btn is-primary"
+                onClick={() => void exportItems("selected")}
+                disabled={Boolean(busy)}
+              >
+                {busy === "export" ? "导出中…" : `导出已选 ${selected.length}`}
+              </button>
+              <button
+                type="button"
+                className="ledger-btn is-danger"
+                onClick={() => void removeItems(selected)}
+                disabled={Boolean(busy)}
+              >
+                {busy === "delete" ? "删除中…" : `删除已选 ${selected.length}`}
+              </button>
+            </>
           )}
+          <button
+            type="button"
+            className="ledger-btn"
+            onClick={() => void exportItems("all")}
+            disabled={Boolean(busy)}
+            title="导出全部商品（未核价 / 已核价），可用于产品库数据迁移"
+          >
+            导出全部
+          </button>
+          <label className={`ledger-btn${busy ? " is-disabled" : ""}`}>
+            {busy === "import" ? "导入中…" : "导入迁移文件"}
+            <input
+              type="file"
+              accept=".xlsx,.xlsm"
+              hidden
+              disabled={Boolean(busy)}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importItems(file);
+              }}
+            />
+          </label>
           <button type="button" className="ledger-btn" onClick={() => setRateOpen(true)}>
             站点费率设置
           </button>

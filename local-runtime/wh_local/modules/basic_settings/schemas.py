@@ -83,3 +83,16 @@ class SystemConfigUpdate(BaseModel):
     cos: CosConfig = Field(default_factory=CosConfig)
     limits: RuntimeLimits = Field(default_factory=RuntimeLimits)
     updates: UpdateConfig = Field(default_factory=UpdateConfig)
+
+
+class SensitiveWordsUpdate(BaseModel):
+    """敏感词库保存表单：一个词或短语一条，匹配时按子串（不区分大小写）。"""
+
+    words: list[str] = Field(default_factory=list)
+
+
+class WeightFilterUpdate(BaseModel):
+    """重量上限筛选保存表单：max_grams 为上限（克），enabled 控制是否启用。"""
+
+    enabled: bool = True
+    max_grams: float | None = None

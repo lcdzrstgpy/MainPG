@@ -212,9 +212,13 @@ def _parse(
                 "arrive_time": "",
                 "site": _text(_cell(row, index["site"])),
                 "trade_types": [],
+                "entry_ids": set(),
             }
             order.append(po)
         amount = _money(_cell(row, index["amount"])) or 0.0
+        flow_id = _text(_cell(row, index["flow_id"]))
+        if flow_id:
+            record["entry_ids"].add(flow_id)
         trade = _text(_cell(row, index["trade"]))
         record["settlement_amount"] += amount
         if trade:
@@ -256,6 +260,7 @@ def _parse(
 
     parsed = [records[po] for po in order]
     for record in parsed:
+        record["entry_count"] = len(record.pop("entry_ids", set()))
         for key in ("settlement_amount", "sales_payback", "freight_payback",
                     "sales_reversal", "freight_reversal"):
             record[key] = round(record[key], 2)

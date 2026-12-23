@@ -248,6 +248,19 @@
   cursor: not-allowed;
 }
 
+/* 导入按钮用 label 包一个隐藏 file input，外观与普通按钮一致。 */
+label.ledger-btn {
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+  font-size: 13px;
+}
+
+label.ledger-btn.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .ledger-btn.is-danger {
   border-color: #e0726b;
   color: #c2413a;

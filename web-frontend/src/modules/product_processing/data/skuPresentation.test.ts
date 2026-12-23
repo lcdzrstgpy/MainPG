@@ -49,3 +49,32 @@ test("uses the yuan symbol only for an actual CNY variant price", () => {
   assert.equal(variantPresentation({ source_price: 10.49, source_currency: "CAD" }).priceLabel, "CA$10.49");
   assert.equal(variantPresentation({ price_cny: 17.44 }, "USD").priceLabel, "$17.44");
 });
+
+// 采集下来的 SKU 图带 CDN 缩图管道（imageMogr2 thumbnail/50x9999 实测只有 50px），
+// 展示层必须提升为原图，否则抽屉/列表里全是糊图，而原图本身是清晰的。
+test("upgrades Temu CDN thumbnail query to the original SKU image", () => {
+  assert.equal(
+    variantPresentation({
+      attributes: { "颜色": "米色" },
+      image_url: "https://img.kwcdn.com/product/fancy/a772fc5a-5305.jpg?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E",
+    }).imageUrl,
+    "https://img.kwcdn.com/product/fancy/a772fc5a-5305.jpg",
+  );
+  assert.equal(
+    variantPresentation(
+      { attributes: { "颜色": "米色" } },
+      "",
+      "https://img.kwcdn.com/product/fancy/main.jpg?imageMogr2/format/avif/quality/50/thumbnail/150x9999%3E",
+    ).imageUrl,
+    "https://img.kwcdn.com/product/fancy/main.jpg",
+  );
+});
+
+test("keeps signed image URLs and rewrites kwcdn imageView2 to a usable size", () => {
+  const signed = "https://img.kwcdn.com/product/a.jpg?x-oss-process=image/resize&Expires=1&Signature=ab";
+  assert.equal(variantPresentation({ image_url: signed }).imageUrl, signed);
+  assert.equal(
+    variantPresentation({ image_url: "https://img.kwcdn.com/product/a.jpg?imageView2/2/w/180/q/70" }).imageUrl,
+    "https://img.kwcdn.com/product/a.jpg?imageView2/2/w/1200/q/90",
+  );
+});

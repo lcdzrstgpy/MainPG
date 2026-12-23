@@ -24,6 +24,15 @@ IMAGE_AI_BASE_URL = "https://api.wuyinkeji.com"
 ARK_IMAGE_AI_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 # 方舟域名，用于识别服务端下发的链路是否属于豆包（其余链路一律忽略）。
 ARK_IMAGE_HOST = "ark.cn-beijing.volces.com"
+# GPT 中转（gptcoming）生图：OpenAI 兼容 /images/generations，单次 n=1、图生图参考图支持
+# 公网 URL 与 base64 data URI。仅作为本地/实验链路，通过 WH_PP_IMAGE_PROVIDER=gptcoming
+# 显式启用，默认不生效、不影响现网豆包 Seedream 链路。该中转 4K 为超分渠道（非原生），
+# 每张约 ¥0.015。生图模型必须走 roles-multi（4 次并发、每张一份 role 提示词），
+# 不能在一次请求里塞 4 段 role（会把每张都画成四宫格拼图）。
+GPTOCOMING_IMAGE_AI_BASE_URL = "https://api.gptcoming.cn/v1"
+GPTOCOMING_IMAGE_HOST = "api.gptcoming.cn"
+GPTOCOMING_IMAGE_MODEL = "gpt-image-2.6-flare-稳定"
+GPTOCOMING_IMAGE_SIZE = "2880x2880"
 # 不再内置共享密钥：产品处理 AI 为转售模式，每个用户使用自己在系统配置中填写的 key；
 # 未配置时 engine/status 明确显示 ai_configured=false，任务对 AI 环节给出可读报错，不静默透传。
 AI_API_KEY = ""
@@ -148,25 +157,47 @@ def parse_image_chain(plan: Mapping[str, Any] | None) -> list[dict[str, str]]:
 
 
 def image_chain_supplied(plan: Mapping[str, Any] | None) -> bool:
-    """服务端策略里是否带出了可用的出图链路（含 base_url + api_key + model）。
+    """服务端策略里是否带出了可用的出图链路（方舟 ark / GPT 中转 gptcoming）。
 
-    2026-12-05：不再只认方舟。精选处理改用服务端下发的专属中转 key
-    （provider=gptcoming），链路地址不是方舟域名，旧的「只留 ark」过滤会把它
-    整条丢掉，导致下发形同虚设。
+    无印链路已被停用，即使服务端下发也不会被采用；此时仍需客户端拿到 ark 短期密钥
+    才能出图。方舟或 gptcoming 任一链路被采纳时返回 True，表示生图不依赖批次下发
+    的 ark 短期密钥（链路自带 api_key）。
     """
-    return bool(parse_image_chain(plan))
+    return bool(_ark_chain_entries(parse_image_chain(plan)))
+
+
+def _ark_chain_entries(chain: list[dict[str, str]]) -> list[dict[str, str]]:
+    """只保留受支持的出图链路条目：方舟（ark）与 GPT 中转（gptcoming）。
+
+    识图/文本固定走豆包（ark）；生图可由服务器在 ``image_plan`` 里下发生成链路，
+    支持 ark（豆包 Seedream）与 gptcoming（GPT 中转，OpenAI 兼容 /images/generations）。
+    无印（wuyin）链路已停用，仍被过滤掉。
+    """
+    supported_hosts = (ARK_IMAGE_HOST, GPTOCOMING_IMAGE_HOST)
+    return [
+        entry
+        for entry in chain
+        if any(
+            host in str(entry.get("base_url") or "").lower()
+            for host in supported_hosts
+        )
+    ]
 
 
 def _image_chain_from_plan() -> list[dict[str, str]]:
-    """当前任务上下文的出图链路（服务端下发，任意合规上游）。
+    """当前任务上下文的出图链路（服务端下发，仅接受方舟/gptcoming）。
 
     契约（服务端批次冻结响应 ``freeze.image_plan``）::
 
         {"mode": "primary|relay|auto",
          "providers": [{"role", "base_url", "api_key", "model", "reference_model"}, ...]}
 
-    链路开关与切换权在服务器：服务端下发什么就用什么（含精选专属中转 key）。
-    未下发（旧服务端）或字段不全时返回空列表，由调用方回落到内置链路。
+    历史上「链路开关与切换权完全在服务器」，客户端会照单执行；出图收敛到
+    豆包 Seedream（ark）或 GPT 中转（gptcoming）两条受支持链路，服务端即使仍下发
+    无印（wuyin）也会被 ``_ark_chain_entries`` 过滤掉，随后由 ``_chain_for_model``
+    回落到方舟直连（用批次下发的 ark 短期密钥）。
+
+    未下发（旧服务端）、字段不全或只有无印链路时返回空列表。
     """
     return parse_image_chain(granted_image_plan())
 
@@ -229,15 +260,24 @@ def resolve_ai_provider() -> dict[str, Any]:
     chain_provider = str((primary_chain or {}).get("provider") or "").strip()
     if not chain_provider:
         chain_base = str((primary_chain or {}).get("base_url") or "").lower()
-        chain_provider = "ark" if "ark.cn-beijing.volces.com" in chain_base else "wuyin"
+        if "gptcoming.cn" in chain_base:
+            chain_provider = "gptcoming"
+        elif "ark.cn-beijing.volces.com" in chain_base:
+            chain_provider = "ark"
+        else:
+            chain_provider = "wuyin"
     chain_api_key = str((primary_chain or {}).get("api_key") or "").strip()
     if not chain_api_key:
-        chain_api_key = direct_ark_key if chain_provider == "ark" else direct_wuyin_key
+        if chain_provider == "gptcoming":
+            # 实验链路：gptcoming 无服务端下发短期密钥，直接从本地环境变量读。
+            chain_api_key = str(os.environ.get("WH_PP_IMAGE_API_KEY") or "").strip()
+        else:
+            chain_api_key = direct_ark_key if chain_provider == "ark" else direct_wuyin_key
 
     image_model = str((primary_chain or {}).get("model") or selected_model)
     # 参考图编辑与主生图必须用同一个模型，否则切换后两条链路走不同上游。
     reference_image_model = str((primary_chain or {}).get("reference_model") or image_model)
-    premium_image_model = image_model if chain_provider == "ark" else PREMIUM_IMAGE_MODEL
+    premium_image_model = image_model if chain_provider in {"ark", "gptcoming"} else PREMIUM_IMAGE_MODEL
     premium_image_size = PREMIUM_IMAGE_SIZE
 
     fallback = list(TEXT_MODEL_FALLBACK_ORDER)
@@ -256,6 +296,8 @@ def resolve_ai_provider() -> dict[str, Any]:
 
     return {
         "provider": "ark" if chain_provider == "ark" else AI_PROVIDER,
+        # 实际选中的出图链路名（ark / wuyin / gptcoming），供上层判断是否强制单图模式。
+        "image_provider": chain_provider,
         "base_url": text_base_url,
         "api_key": text_api_key,
         "direct_mode": direct_mode,
@@ -268,7 +310,12 @@ def resolve_ai_provider() -> dict[str, Any]:
         # 模型池必须跟着下发策略走：media._providers 优先读 image_models，若这里仍写死
         # 内置模型名，服务端下发的 model（如切到无印 nanoBanana）会被静默忽略。
         "image_models": [primary_chain["model"]] if primary_chain else [image_model],
-        "image_size": os.environ.get("WH_AI_IMAGE_SIZE", IMAGE_SIZE).strip(),
+        # gptcoming 走字面像素尺寸（4K=2880x2880）；其余链路维持 2048 方图。
+        "image_size": (
+            os.environ.get("WH_PP_IMAGE_SIZE", GPTOCOMING_IMAGE_SIZE).strip()
+            if chain_provider == "gptcoming"
+            else os.environ.get("WH_AI_IMAGE_SIZE", IMAGE_SIZE).strip()
+        ),
         "image_quality": os.environ.get("WH_AI_IMAGE_QUALITY", IMAGE_QUALITY).strip(),
         # 精品模式 4K 四宫格配置（环境变量可覆盖，便于运营按中转实际能力调整）
         "premium_image_model": os.environ.get("WH_AI_PREMIUM_IMAGE_MODEL", premium_image_model).strip(),
@@ -350,10 +397,11 @@ def local_image_chain() -> dict[str, str] | None:
     正常运行时出图链路由服务端 ``freeze.image_plan`` 下发；本地想单独验证某个模型
     （例如切到火山方舟 Seedream 5.0 Flash）时，用环境变量强制指定：
 
-    - ``WH_PP_IMAGE_PROVIDER``：``ark`` / ``wuyin``（可选，按模型/地址自动推断）
+    - ``WH_PP_IMAGE_PROVIDER``：``ark`` / ``wuyin`` / ``gptcoming``（可选，按模型/地址自动推断）
     - ``WH_PP_IMAGE_MODEL``：模型名，例如 ``doubao-seedream-5-0-flash-260915``
-    - ``WH_PP_IMAGE_BASE_URL``：上游地址（默认按 provider 取方舟/无印）
+    - ``WH_PP_IMAGE_BASE_URL``：上游地址（默认按 provider 取方舟/无印/gptcoming）
     - ``WH_PP_IMAGE_API_KEY``：显式 key；不填时在任务内复用冻结下发的 provider key
+    - ``WH_PP_IMAGE_SIZE``：gptcoming 专用，像素串（默认 ``2880x2880`` 即 4K 档）
     """
     provider = str(os.environ.get("WH_PP_IMAGE_PROVIDER", "")).strip().lower()
     model = str(os.environ.get("WH_PP_IMAGE_MODEL", "")).strip()
@@ -361,16 +409,24 @@ def local_image_chain() -> dict[str, str] | None:
     api_key = str(os.environ.get("WH_PP_IMAGE_API_KEY", "")).strip()
     if not provider and not model and not base_url:
         return None
-    if provider not in {"ark", "wuyin"}:
-        provider = (
-            "ark"
-            if "seedream" in model.lower() or "ark" in base_url.lower()
-            else "wuyin"
-        )
+    if provider not in {"ark", "wuyin", "gptcoming"}:
+        if "gptcoming" in base_url.lower():
+            provider = "gptcoming"
+        else:
+            provider = (
+                "ark"
+                if "seedream" in model.lower() or "ark" in base_url.lower()
+                else "wuyin"
+            )
     if not model:
-        model = IMAGE_MODEL
+        model = GPTOCOMING_IMAGE_MODEL if provider == "gptcoming" else IMAGE_MODEL
     if not base_url:
-        base_url = ARK_IMAGE_AI_BASE_URL if provider == "ark" else IMAGE_AI_BASE_URL
+        if provider == "ark":
+            base_url = ARK_IMAGE_AI_BASE_URL
+        elif provider == "gptcoming":
+            base_url = GPTOCOMING_IMAGE_AI_BASE_URL
+        else:
+            base_url = IMAGE_AI_BASE_URL
     return {
         "role": "primary",
         "provider": provider,

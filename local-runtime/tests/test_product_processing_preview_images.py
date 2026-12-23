@@ -19,8 +19,12 @@ from wh_local.modules.product_processing.domain.preview_images import (
     PreviewImageManifest,
     replace_carousel_slot,
 )
+from wh_local.data_collection.public_image_fetch import FetchedPublicImage
 from wh_local.modules.product_processing import preview_image_service as preview_module
-from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+from wh_local.modules.product_processing.preview_image_service import (
+    PreviewExportInvalid,
+    PreviewImageService,
+)
 from wh_local.modules.product_processing.infrastructure.orm import ProductDraftRow
 from wh_local.modules.product_processing.infrastructure.assets import ProductProcessingAssets
 from wh_local.modules.product_processing.infrastructure.database import create_database
@@ -272,6 +276,32 @@ def test_source_detail_library_images_are_not_projected_as_detail_images(tmp_pat
     assert projected["detail_images"] == []
     # 来源素材本身仍保留（只是不再顶替详情图）
     assert media_assets.get_asset(str(source["id"]), "workspace-a") is not None
+
+
+def test_finalize_snapshot_replay_tolerates_request_metadata_drift(tmp_path: Path) -> None:
+    """同一份导出快照换一个幂等键重试时必须返回已有 run。
+
+    请求哈希里含 expected_preview_revision 等 CAS 元数据，客户端或服务端字段升级后
+    同一份内容会算出不同哈希；如果据此 409，用户重新加载（重新算键）也会永远卡住。
+    """
+    service, task, draft_id = _finished_service(tmp_path)
+    repository = service.preview_images.repository
+    snapshot = [{"product_draft_id": draft_id}]
+    first = repository.create_finalize_run(
+        workspace_id="workspace-a",
+        task_id=task["id"],
+        snapshot=snapshot,
+        request_hash="a" * 64,
+        idempotency_key="finalize-drift-1",
+    )
+    repeated = repository.create_finalize_run(
+        workspace_id="workspace-a",
+        task_id=task["id"],
+        snapshot=snapshot,
+        request_hash="b" * 64,
+        idempotency_key="finalize-drift-2",
+    )
+    assert repeated["id"] == first["id"]
 
 
 def test_user_acceptance_persists_for_selected_qc_failed_library_asset(tmp_path: Path) -> None:
@@ -1304,6 +1334,254 @@ def test_publish_with_retry_logs_each_failure_warning(
     assert all(f"attempt={n}/5" in record.getMessage() for n in range(1, 6) for record in [warnings[n - 1]])
 
 
+def test_export_rows_attributes_each_invalid_draft(tmp_path: Path) -> None:
+    """导出前的逐商品校验失败必须带 product_draft_id，且收集完所有失败再抛错。"""
+    service, task, draft_id = _finished_service(tmp_path)
+    other_draft_id = draft_id + 1
+    service.preview_images.product_repository.get_task = lambda *_args, **_kwargs: {
+        "items": [
+            {
+                "product_draft_id": draft_id,
+                "status": "failed",
+                "result": {"optimized_title": "Broken A"},
+            },
+            {
+                "product_draft_id": other_draft_id,
+                "status": "attention_required",
+                "result": {"optimized_title": "Broken B"},
+            },
+        ]
+    }
+
+    with pytest.raises(PreviewExportInvalid) as excinfo:
+        service.preview_images._export_rows(
+            task["id"],
+            [
+                {"product_draft_id": draft_id, "manifest": {}},
+                {"product_draft_id": other_draft_id, "manifest": {}},
+            ],
+            {},
+            "workspace-a",
+        )
+
+    assert {error["product_draft_id"] for error in excinfo.value.errors} == {
+        draft_id,
+        other_draft_id,
+    }
+    assert all(error["code"] == "preview_export_invalid" for error in excinfo.value.errors)
+
+
+def test_public_finalize_run_keeps_product_draft_id_on_failures(tmp_path: Path) -> None:
+    """失败明细必须把 product_draft_id 透出给前端，否则「只看失败链接/一键剔除」全部失效。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+
+    run = service.preview_images._public_run(
+        {
+            "id": "run-1",
+            "task_id": 1,
+            "status": "publish_failed",
+            "errors": [
+                {"code": "preview_export_invalid", "message": "boom", "product_draft_id": 7},
+                {
+                    "code": "preview_publish_failed",
+                    "message": "boom",
+                    "asset_id": "asset-1",
+                    "product_draft_id": 8,
+                },
+            ],
+        }
+    )
+
+    assert [error["product_draft_id"] for error in run["errors"]] == [7, 8]
+    assert run["errors"][1]["asset_id"] == "asset-1"
+
+
+def _portrait_jpeg(color: str = "blue") -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (400, 320), color).save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
+
+
+def test_sku_normalize_is_capped_per_draft_and_falls_back_to_main(tmp_path: Path) -> None:
+    """规格图规范化有每链接上限：超出上限的变种不上传图床，直接用商品主图。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    # 每张内容不同，避免 sha256 去重把多次上传合并成一次（真实规格图也各不相同）。
+    palette = ["red", "green", "blue", "black", "white", "gray", "orange"]
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _portrait_jpeg(palette[int(str(url).rsplit("-", 1)[-1].split(".")[0])]),
+        "image/jpeg",
+        url,
+    )
+
+    records = [
+        {"sku_id": f"SKU-{index}", "image_url": f"https://src.example.com/sku-{index}.jpg"}
+        for index in range(7)
+    ]
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=records,
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [record["sku_id"] for record in records],
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    resolved = overrides["variant_image_urls"]
+    assert len(published) == 5
+    assert [key for key, url in resolved.items() if "/sku/" in url] == [
+        "SKU-0",
+        "SKU-1",
+        "SKU-2",
+        "SKU-3",
+        "SKU-4",
+    ]
+    assert resolved["SKU-5"] == "https://bucket.cos.test/preview/main.jpg"
+    assert resolved["SKU-6"] == "https://bucket.cos.test/preview/main.jpg"
+
+
+def test_sku_normalize_crops_every_variant_that_has_text_boxes(tmp_path: Path) -> None:
+    """上限内的每个变种都要裁字，不能只裁其中一个。
+
+    截图反馈「只裁剪了一个」的根因就在导出侧：``resolve_draft_usable`` 没把中文框
+    带出来，``sku_state['sku_text_boxes']`` 为空，避让裁剪整段被跳过。这里直接喂
+    中文框，断言 6 个变种里前 5 个都出了裁剪图，第 6 个按上限回退主图。
+    """
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    # 底色各不相同：内容相同的图会被 sha256 去重合并成一次上传，掩盖「每个变种都裁」。
+    shades = ["white", "ivory", "lightyellow", "lightcyan", "lavender", "seashell"]
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _image_with_bottom_band(shades[int(str(url).rsplit("-", 1)[-1].split(".")[0])]),
+        "image/jpeg",
+        url,
+    )
+
+    records = [
+        {"sku_id": f"SKU-{index}", "image_url": f"https://src.example.com/sku-{index}.jpg"}
+        for index in range(6)
+    ]
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=records,
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [],
+            # 6 个变种都检出中文且文字位置已知。
+            "sku_text_boxes": {record["sku_id"]: "0,560,600,700" for record in records},
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    resolved = overrides["variant_image_urls"]
+    assert len(published) == 5
+    assert [key for key, url in resolved.items() if "/sku/" in url] == [
+        "SKU-0", "SKU-1", "SKU-2", "SKU-3", "SKU-4",
+    ]
+    assert resolved["SKU-5"] == "https://bucket.cos.test/preview/main.jpg"
+    # 每张裁剪图都是 800×800，且底部中文带被裁掉（画面下方只剩浅色底）。
+    for content in published:
+        with Image.open(BytesIO(content)) as image:
+            assert image.size == (800, 800)
+            bottom = image.convert("RGB").crop((0, 770, 800, 800))
+            assert min(bottom.getextrema()[0]) > 200
+
+
+def test_sku_normalize_falls_back_to_main_when_text_can_not_be_avoided(tmp_path: Path) -> None:
+    """中文铺满、裁不出可用正方形时用商品主图，绝不把带中文的整图补方送去店小秘。"""
+    service, _task, _draft_id = _finished_service(tmp_path)
+    preview_images = service.preview_images
+    published: list[bytes] = []
+
+    def publisher(content: bytes, _content_type: str, _suffix: str, digest: str, _workspace: str) -> str:
+        published.append(content)
+        return f"https://bucket.cos.test/sku/{digest}.jpg"
+
+    preview_images.publisher = publisher
+    preview_images.trusted_public_url = lambda value: str(value).startswith("https://bucket.cos.test/")
+    preview_images.public_image_fetcher = lambda url: FetchedPublicImage(
+        _image_with_bottom_band(), "image/jpeg", url,
+    )
+
+    overrides: dict = {}
+    preview_images._normalize_sku_source_images(
+        records=[{"sku_id": "SKU-0", "image_url": "https://src.example.com/sku-0.jpg"}],
+        overrides=overrides,
+        sku_state={
+            "judged": True,
+            "usable_source": True,
+            "needs_normalize_variant_keys": [],
+            # 文字框几乎覆盖整图：最大无文字正方形太小，裁剪会切掉主体。
+            "sku_text_boxes": {"SKU-0": "0,0,600,690"},
+        },
+        draft={},
+        workspace_id="workspace-a",
+        main_image="https://bucket.cos.test/preview/main.jpg",
+    )
+
+    assert published == []
+    assert overrides["variant_image_urls"]["SKU-0"] == "https://bucket.cos.test/preview/main.jpg"
+
+
+def _image_with_bottom_band(background: str = "white") -> bytes:
+    """600×700 浅色底图，底部 140px 放一条深色「文字带」，用于验证避让裁剪。"""
+    image = Image.new("RGB", (600, 700), background)
+    image.paste(Image.new("RGB", (600, 140), "black"), (0, 560))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
+
+
+def test_uncropable_variant_keys_flags_text_covered_images() -> None:
+    """中文铺满、裁不出可用正方形时标记 uncropable，导出与预检据此改用商品主图。"""
+    preview_images = PreviewImageService.__new__(PreviewImageService)
+    stored = {
+        "sku_text_boxes": {"SKU-0": "0,0,800,790", "SKU-1": "0,0,800,60"},
+    }
+    views = [
+        {"sku_id": "SKU-0", "width": 800, "height": 800},
+        {"sku_id": "SKU-1", "width": 800, "height": 800},
+    ]
+    raw = {"source_variant_records": [{"sku_id": "SKU-0"}, {"sku_id": "SKU-1"}]}
+
+    assert preview_images._uncropable_variant_keys(stored, views, raw) == ["SKU-0"]
+
+
+def test_infer_failed_draft_id_only_matches_snapshot(tmp_path: Path) -> None:
+    """兜底异常的归属推断：能对上快照草稿才归因，否则保持整批失败。"""
+    service, _task, draft_id = _finished_service(tmp_path)
+    snapshot = [{"product_draft_id": draft_id}, {"product_draft_id": draft_id + 1}]
+
+    assert service.preview_images._infer_failed_draft_id(KeyError(str(draft_id)), snapshot) == draft_id
+    assert service.preview_images._infer_failed_draft_id(RuntimeError("boom"), snapshot) is None
+    assert service.preview_images._infer_failed_draft_id(KeyError("999999"), snapshot) is None
+
+
 def _pending_frozen_run(service, task, draft_id, export_format="dxm"):
     asset = service.register_preview_upload(
         task["id"], draft_id, _jpeg("purple"), "frozen.jpg", "image/jpeg", workspace_id="workspace-a"
@@ -1513,6 +1791,7 @@ def test_failed_or_stale_finalize_never_persists_frozen_rows(tmp_path, monkeypat
     if failure == "writer":
         assert completed["errors"] == [{
             "content_hash": "",
+            "product_draft_id": None,
             "code": "preview_finalize_failed",
             "message": "test workbook failure",
         }]

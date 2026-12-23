@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any
 
 from ..billing import _activate_plan, _ensure_wallet, grant_points_to_wallet
-from ..db import transaction
+from ..db import personal_workspace_id, transaction
 from ..runtime_logs import business_logger
 from .contracts import CustomerAuthActionResult, CustomerAuthResult, CustomerAuthUnavailable
 from .email_sender import EmailDeliveryError, VerificationEmailSender
@@ -294,9 +294,11 @@ class SQLiteCustomerAuthService:
         # 初版阶段所有自注册用户统一授予 admin，方便本地工作台直接操作系统配置。
         # 后续如需权限分级，再改回 operator 并通过邀请/分配流程授予角色。
         role = "admin"
-        workspace_code = _text(payload, "workspace_code") or DEFAULT_WORKSPACE_CODE
-        workspace_name = _text(payload, "workspace_name") or DEFAULT_WORKSPACE_NAME
         account_id = _account_id(username, email)
+        # 本机每个账号一个独立工作区：同一台电脑上换账号登录时，草稿/历史/订单互不可见。
+        workspace_id = personal_workspace_id(account_id)
+        workspace_code = workspace_id
+        workspace_name = f"{username} 的个人工作区"
         salt = secrets.token_hex(16)
         password_hash = _hash_password(password, salt, DEFAULT_ITERATIONS)
         now = _utc_now()
@@ -348,11 +350,6 @@ class SQLiteCustomerAuthService:
                     (invitation_code,),
                 )
 
-                workspace_row = conn.execute(
-                    "SELECT workspace_id FROM workspaces WHERE workspace_code = ?",
-                    (workspace_code,),
-                ).fetchone()
-                workspace_id = workspace_row["workspace_id"] if workspace_row else workspace_code
                 conn.execute(
                     """
                     INSERT INTO workspaces (

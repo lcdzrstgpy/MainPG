@@ -667,7 +667,9 @@ def _processed_product_image(
         if not code:
             return ""
         row = connection.execute(
-            "SELECT json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed, "
+            "SELECT json_extract(i.result_json, '$.carousel_public_urls[0]') AS public_image, "
+            "json_extract(i.result_json, '$.publication_status') AS publication_status, "
+            "json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed, "
             "COALESCE(NULLIF(i.image_url, ''), json_extract(i.result_json, '$.image_url')) AS source "
             "FROM product_processing_task_items i "
             "JOIN product_processing_tasks t ON t.id = i.task_id "
@@ -678,6 +680,12 @@ def _processed_product_image(
         return ""
     if row is None:
         return ""
+    if str(row["publication_status"] or "") == "failed":
+        # 严格口径：没有过图床的成品不能当产品库主图，回退采集原图。
+        return str(row["source"] or "").strip()
+    public_image = str(row["public_image"] or "").strip()
+    if public_image:
+        return public_image
     return preview_content_url(connection, row["processed"]) or str(row["source"] or "").strip()
 
 
@@ -697,8 +705,11 @@ def _resign_product_images(
             for product in products:
                 stored = str(product.get("source_main_image_url") or "").strip()
                 if stored.startswith("/api/product-processing/preview/assets/"):
-                    product["source_main_image_url"] = preview_content_url(connection, stored)
-                    continue
+                    resigned = preview_content_url(connection, stored)
+                    product["source_main_image_url"] = resigned
+                    # 预览资产已被清理时重签结果为空，继续走下面的处理主图回填。
+                    if resigned:
+                        continue
                 if str(product.get("source_type") or "") != "price_verification":
                     continue
                 # 核价入库产品优先展示产品处理后的主图；历史记录存的是采集原图，这里一并纠正。

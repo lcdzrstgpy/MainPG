@@ -52,14 +52,14 @@ test("image service nests the existing workflows one level deeper", () => {
     "marketing_workflow",
     "pod_workflow",
     "combo_workflow",
-    "ai_video",
+    "product_data_management",
   ]);
   assert.deepEqual(imageService?.children.map((child) => child.label), [
     "产品处理",
     "精选处理",
     "POD定制",
     "商品自定义",
-    "AI 视频（实验）",
+    "商品数据管理",
   ]);
 
   const productWorkflow = findGroup("product_workflow");
@@ -108,6 +108,9 @@ test("image service nests the existing workflows one level deeper", () => {
     "发布历史",
   ]);
   assert.equal(workspacePageModules.find((module) => module.id === "ai_video")?.label, "AI 视频（实验）");
+  // 侧栏不再展示 AI 视频分组，原位置替换为「商品数据管理」。
+  assert.equal(findGroup("ai_video"), undefined);
+  assert.ok(workspacePageModules.some((module) => module.id === "product_data_management"));
 
   const podWorkflow = findGroup("pod_workflow");
   // 自由创意是 POD 首项，点开分组默认落到它。
@@ -137,9 +140,6 @@ test("image service nests the existing workflows one level deeper", () => {
     "历史组合套装",
   ]);
 
-  const aiVideo = findGroup("ai_video");
-  assert.ok(aiVideo?.panels?.length);
-  assert.equal(aiVideo?.defaultChildId, "ai_video");
 });
 
 test("overseas listing keeps the publish page and draft library side by side", () => {
@@ -191,6 +191,7 @@ test("personal center and system settings split their panels", () => {
     "系统版本",
     "偏好设置",
     "存储空间",
+    "数据迁移",
     "插件设置",
   ]);
 
@@ -214,4 +215,59 @@ test("system configuration is not a standalone workspace module", () => {
 test("system admin module is not registered in user-visible workspace navigation", () => {
   assert.equal(workspaceModules.some((item) => item.id === "system_admin"), false);
   assert.equal(workspacePageModules.some((item) => item.id === "system_admin"), false);
+});
+
+// 侧栏能点到的每个「页面」都必须在 workspacePageModules 里有一份完整定义。
+// 2026-11-04 发布历史（temu_publish_history）只加进了分组 children、漏了扁平表，
+// 点一下就在 moduleTab 里解构 undefined 抛错 → 整个工作台白屏。这条断言把这类
+// 「加了一半」的漏项挡在提交前。
+//
+// 侧栏改成三层（图像服务 → 产品处理 → 页面）之后必须递归：children 里可能还是分组，
+// 只有「在 pageById 里查得到」的才算页面、才停；查不到的当分组继续往下走。
+test("every sidebar leaf module has a full page definition (no half-registered entries)", () => {
+  const pageById = new Map(workspacePageModules.map((module) => [module.id, module]));
+  const missing: string[] = [];
+  // 侧栏显示名可以与页签标题不同（如「单件精选」页签仍叫「精选处理」），
+  // 这里显式登记这类别名，避免把有意为之的差异当成漏项。
+  const sidebarLabelAliases: Record<string, string> = {
+    product_processing_marketing: "精选处理",
+  };
+
+  type NavNode = {
+    id: string;
+    label: string;
+    children?: NavNode[];
+    defaultChildId?: string;
+  };
+
+  const walk = (node: NavNode, path: string) => {
+    const page = pageById.get(node.id);
+    if (page) {
+      const expectedPageLabel = sidebarLabelAliases[node.id] ?? node.label;
+      assert.equal(page.label, expectedPageLabel, `${node.id} 的 label 在分组和扁平表里不一致`);
+      return;
+    }
+    const children = node.children ?? [];
+    if (!children.length) {
+      missing.push(`${path} → ${node.id}`);
+      return;
+    }
+    // defaultChildId 允许指向**深层**的默认项（如 ai_image_service 默认 daily_selection，
+    // 而 daily_selection 是 product_workflow 的子项），所以要在整个后代里找
+    if (node.defaultChildId) {
+      const descendants = new Set<string>();
+      const collect = (child: NavNode) => {
+        descendants.add(child.id);
+        (child.children ?? []).forEach(collect);
+      };
+      children.forEach(collect);
+      if (!descendants.has(node.defaultChildId)) {
+        missing.push(`${node.id} 的默认子项 ${node.defaultChildId} 不在 children 里`);
+      }
+    }
+    for (const child of children) walk(child, path ? `${path} → ${node.id}` : node.id);
+  };
+
+  for (const group of workspaceModules as NavNode[]) walk(group, "");
+  assert.deepEqual(missing, []);
 });

@@ -127,14 +127,14 @@ def test_retry_premium_applied_only_on_image_usage(tmp_path: Path) -> None:
         metadata={"billing_retried": True, "task_id": 1, "item_id": 1},
     )
     assert settled["status"] == "succeeded"
-    # 350 单位基础费 + 100 单位重试溢价 = 450 单位（45 积分）。
-    assert settled["charged_points"] == 450
+    # 200 单位基础费 + 100 单位重试溢价 = 300 单位（30 积分）。
+    assert settled["charged_points"] == 300
     with transaction(database_path) as conn:
         wallet = conn.execute(
             "SELECT points_balance, locked_points FROM billing_wallets WHERE account_id = ?",
             (actor.id,),
         ).fetchone()
-    assert dict(wallet) == {"points_balance": 550, "locked_points": 0}
+    assert dict(wallet) == {"points_balance": 700, "locked_points": 0}
 
 
 def test_retry_premium_skipped_without_marker_or_on_text_usage(tmp_path: Path) -> None:
@@ -165,14 +165,14 @@ def test_retry_premium_skipped_without_marker_or_on_text_usage(tmp_path: Path) -
         idempotency_key="task:retry:item:1:image",
     )
     settled_image = settle_ai_usage_success(database_path, reserved_image["usage_id"])
-    assert settled_image["charged_points"] == 350
+    assert settled_image["charged_points"] == 200
     with transaction(database_path) as conn:
         wallet = conn.execute(
             "SELECT points_balance FROM billing_wallets WHERE account_id = ?",
             (actor.id,),
         ).fetchone()
-    # 1000 - 50 - 350 = 600
-    assert wallet["points_balance"] == 600
+    # 1000 - 50 - 200 = 750
+    assert wallet["points_balance"] == 750
 
 
 

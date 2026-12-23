@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def test_preview_export_readiness_blocks_incomplete_manifest() -> None:
         assets,
     )
     assert incomplete["exportable"] is False
-    assert any("轮播图需 4 张" in item for item in incomplete["export_blockers"])
+    assert any("轮播图至少需 4 张" in item for item in incomplete["export_blockers"])
     assert any("详情图未生成" in item for item in incomplete["export_blockers"])
 
     complete_assets = [
@@ -469,6 +470,81 @@ def test_v2_projection_pending_source_has_no_preview_url(tmp_path: Path) -> None
     pending = [x for x in assets if x["bucket"] == "source" and x["media_status"] != "ready"]
     assert pending
     assert all(x["preview_url"] == "" for x in pending)
+
+
+def test_task_preview_triggers_media_materialization_for_awaiting_assets(
+    tmp_path: Path,
+) -> None:
+    """预览读到「未同步」素材时必须主动拉起物化，否则「等待同步」会永久卡住。"""
+    service = ProductProcessingService(
+        ProductProcessingRepository(
+            create_database(f"sqlite:///{(tmp_path / 'preview-kick.sqlite3').as_posix()}")
+        ),
+        ProductProcessingAssets(tmp_path / "assets"),
+    )
+    draft = service.consume_daily_selection_handoffs([_v2_handoff(3)])["drafts"][0]
+    task = service.repository.create_task(
+        title="kick",
+        preflight_only=False,
+        settings={},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="ws",
+    )
+    item = task["items"][0]
+    service.repository.finish_task(
+        task["id"],
+        [
+            {
+                "item_id": item["id"],
+                "status": "completed",
+                "reason": "",
+                "result": {
+                    "product_draft_id": draft["id"],
+                    "optimized_title": "Kick product",
+                    "description": "DURABLE - Kick.",
+                    "skc": "PP-2",
+                    "sku": "SKU-2",
+                    "source_image_urls": ["https://img.example.com/3/main.jpg"],
+                    "source_detail_image_urls": [],
+                    "carousel_image_paths": [],
+                    "detail_image_paths": [],
+                    "product_dimensions": {
+                        "length_cm": 1,
+                        "width_cm": 1,
+                        "height_cm": 1,
+                        "weight_g": 1,
+                    },
+                },
+            }
+        ],
+        output_file="",
+        error_report_file="",
+        video_manifest_file="",
+        workspace_id="ws",
+    )
+    service.media_assets.public_image_fetcher = lambda url: FetchedPublicImage(
+        _jpeg("green"), "image/jpeg", url
+    )
+
+    service.task_preview(int(task["id"]), workspace_id="ws")
+
+    # 物化在后台线程执行；等它把 main 素材跑成 ready（文件库支持跨线程连接，
+    # 偶发 SQLite 锁冲突时下一轮再读）。
+    deadline = time.monotonic() + 5
+    statuses: list[str] = []
+    while time.monotonic() < deadline:
+        try:
+            statuses = [
+                view["status"]
+                for view in service.media_assets.list_draft_media("ws", int(draft["id"]))["main"]
+            ]
+        except Exception:  # noqa: BLE001 - 并发读写偶发锁冲突，重试即可
+            statuses = []
+        if statuses and all(status == "ready" for status in statuses):
+            break
+        time.sleep(0.05)
+    assert statuses and all(status == "ready" for status in statuses)
 
 
 def test_task_preview_preloads_media_and_registers_proxies_in_bulk(

@@ -86,6 +86,70 @@ def test_update_order_cost_rejects_negative(tmp_path: Path) -> None:
         service.update_order_cost("default", "PO-COST", purchase_cost_cny=-1)
 
 
+def test_sku_cost_preview_is_shop_scoped_and_rejects_invalid_values(tmp_path: Path) -> None:
+    repository = OrderProfitRepository(tmp_path / "op.sqlite3")
+    service = OrderProfitService(repository)
+    _ingest_order(service)
+    service.save_sku_costs("default", [{"sku_id": "SKU-1", "unit_cost_cny": 5, "shop_name": "北美一号"}])
+
+    preview = service.preview_sku_costs(
+        "default",
+        [
+            {"sku_id": "SKU-1", "unit_cost_cny": 7, "row": 2},
+            {"sku_id": "SKU-2", "unit_cost_cny": "NaN", "row": 3},
+            {"sku_id": "UNKNOWN", "unit_cost_cny": 1, "row": 4},
+        ],
+    )
+    assert preview["preview"] is True
+    assert preview["items"] == [{
+        "sku_id": "SKU-1",
+        "unit_cost_cny": 7.0,
+        "previous_cost_cny": 5.0,
+        "shop_name": "北美一号",
+    }]
+    assert len(preview["issues"]) == 2
+    assert repository.sku_manual_cost("default", "北美一号", "SKU-1") == 5
+
+
+def test_sku_cost_import_requires_shop_when_same_sku_is_ambiguous(tmp_path: Path) -> None:
+    repository = OrderProfitRepository(tmp_path / "op.sqlite3")
+    service = OrderProfitService(repository)
+    _ingest_order(service)
+    second_shop = {
+        "parent_order_sn": "PO-OTHER",
+        "sub_order_sn": "SUB-OTHER",
+        "sku_id": "SKU-1",
+        "quantity": 1,
+        "gmv": 50,
+        "gmv_cny": 50,
+        "gmv_currency": "CNY",
+        "shop_name": "欧洲一号",
+    }
+    service._ingest("default", SimpleNamespace(command_id=2), {
+        "ok": True, "capture_mode": "order_list", "items": [second_shop],
+        "capturedAt": "2026-10-27T00:00:00Z",
+    })
+
+    preview = service.preview_sku_costs(
+        "default", [{"sku_id": "SKU-1", "unit_cost_cny": 5, "row": 2}], shop="all"
+    )
+    assert preview["items"] == []
+    assert "选择具体店铺" in preview["issues"][0]["reason"]
+
+
+def test_settlements_by_order_batches_large_requests_and_keeps_shop_rows(tmp_path: Path) -> None:
+    repository = OrderProfitRepository(tmp_path / "op.sqlite3")
+    repository.upsert_settlements("default", [{"parent_order_sn": "PO-SAME", "settlement_amount": 10}], shop_name="北美一号")
+    repository.upsert_settlements("default", [{"parent_order_sn": "PO-SAME", "settlement_amount": 20}], shop_name="欧洲一号")
+
+    wanted = [("北美一号", f"PO-{index}") for index in range(450)]
+    wanted.extend([("北美一号", "PO-SAME"), ("欧洲一号", "PO-SAME")])
+    rows = repository.settlements_by_order("default", wanted)
+    assert len(rows) == 2
+    assert rows[("北美一号", "PO-SAME")]["settlement_amount"] == 10
+    assert rows[("欧洲一号", "PO-SAME")]["settlement_amount"] == 20
+
+
 def test_progress_accumulates_steps(tmp_path: Path) -> None:
     queue = DataCollectionPluginQueue(tmp_path / "queue.sqlite3")
     session = queue.create_session(

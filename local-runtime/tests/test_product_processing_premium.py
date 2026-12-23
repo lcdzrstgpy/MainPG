@@ -296,7 +296,7 @@ def test_marketing_replaces_plain_four_grid() -> None:
         "need_grid 与 need_detail 都必须被 marketing_replaces_grid 关掉"
     )
     assert (
-        "if marketing_enabled and not preflight_only and not grid_source_fallback:" in source
+        "marketing_enabled and not preflight_only and not grid_source_fallback" in source
     ), "精选生成不能再依赖 grid_image_paths（否则没有四宫格就不出精选图）"
     assert "list(marketing_paths)" in source and "if need_grid" in source, (
         "精选替代四宫格时轮播应直接用精选图，而不是追加"
@@ -6149,7 +6149,7 @@ def test_detail_generation_and_qc_share_same_locked_reference(monkeypatch) -> No
     assert checked[0][1] == {
         "expected_product_count": 1,
         "require_person": False,
-        "vision_model_id": "doubao-seed-2-2-turbo-261215",
+        "vision_model_id": module.MARKETING_VISION_MODEL_ID,
     }
     assert "PRODUCT COUNT LOCK: Show exactly 1" in generated[0]["prompt"]
     prompt = generated[0]["prompt"]

@@ -1,4 +1,5 @@
 import type { DraftVariant } from '../types';
+import { normalizeCdnImageUrl } from '../utils/cdnImage.ts';
 
 export type VariantAttributePresentation = {
   name: string;
@@ -17,7 +18,9 @@ function safeImageUrl(value: unknown): string {
   if (!raw) return '';
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? normalizeCdnImageUrl(parsed.href)
+      : '';
   } catch {
     return '';
   }

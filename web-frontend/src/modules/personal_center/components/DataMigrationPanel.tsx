@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { showToast } from "../../../shared/components/toastStore";
+import { BusinessSyncSection } from "./BusinessSyncSection";
 import {
   type MigrationJob,
   type MigrationPlan,
@@ -191,7 +192,8 @@ export function DataMigrationPanel() {
   const runningJob = exportJob?.state === "running" ? exportJob : importJob?.state === "running" ? importJob : null;
 
   return (
-    <article className="personal-card storage-card">
+    <>
+      <article className="personal-card storage-card">
       <div className="personal-card-title">
         <span className="iconfont icon-database" aria-hidden="true" />
         <div>
@@ -327,6 +329,8 @@ export function DataMigrationPanel() {
           }}
         />
       </div>
-    </article>
+      </article>
+      <BusinessSyncSection />
+    </>
   );
 }

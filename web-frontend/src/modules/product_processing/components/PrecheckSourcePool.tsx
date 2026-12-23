@@ -128,9 +128,9 @@ export function PrecheckSourcePool({
 }: PrecheckSourcePoolProps) {
   const sourcePoolId = useId().replace(/:/g, "");
   const [expandedGroups, setExpandedGroups] = useState<Record<CollapsibleSourceKind, boolean>>({
-    gallery: false,
-    sku: false,
-    detail: false,
+    gallery: true,
+    sku: true,
+    detail: true,
   });
   const byKind = new Map<string, PreviewImageAsset[]>();
   for (const kind of SOURCE_KIND_ORDER) byKind.set(kind, []);

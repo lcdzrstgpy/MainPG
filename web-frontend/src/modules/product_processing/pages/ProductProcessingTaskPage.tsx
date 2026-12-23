@@ -4,6 +4,7 @@ import { ppDownload, ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
 import { checkDraftSkuAvailability } from '../api/productProcessingApi';
 import { ImageComboPicker } from '../components/ImageComboPicker';
+import { ProcessingLivePanel } from '../components/ProcessingLivePanel';
 import {
   DEFAULT_PANEL_SELECTIONS,
   SIMPLE_PRESETS,
@@ -28,6 +29,7 @@ import type {
 } from '../types';
 import { registerRunningTask } from '../../../shared/runtime/taskActivity';
 import { SYSTEM_BACKGROUNDS, backgroundAssetUrl, backgroundById } from '../data/backgroundTemplates';
+import { REDRAW_CREDITS_PER_GROUP, REDRAW_GROUP_SIZE } from '../utils/skuRedraw';
 import '../styles/ProductProcessingVerifyPage.css';
 
 const IMAGE_LAYER_OPTION_KEYS: Record<
@@ -294,9 +296,13 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       dimensionCard: false,
       // 场景风格：默认花哨（花艺/礼赠/丝绒/镜面），按需再切极简或生活。
       sceneStyle: 'ornate',
+      // 主图默认用「拼接的场景图」；勾选后本批次统一改用白底商品图。
+      whiteMain: false,
       // 麻将专业模式默认关闭；开启后默认仍走 AI 生图，需要时再切 3D 渲染。
       mahjongMode: false,
       mahjongRender: 'ai',
+      // 设计师模式默认勾选：底图生成后自动派生 3 张电商设计图（全英文）追加进轮播。
+      designerMode: true,
     }
   );
   const imageSelection: PhotoSelection = {
@@ -402,6 +408,8 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   };
 
   const [batch, setBatch] = useState<TaskOutputsResponse | null>(null);
+  // 「处理详情」实时侧边栏：处理中也能看到每条链接走到哪一步、已经产出哪些图。
+  const [liveOpen, setLiveOpen] = useState(false);
   // 打开历史任务详情时，数据回来前显示加载块，避免误显示「尚未提交处理批次」。
   const [taskLoading, setTaskLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -451,8 +459,14 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const [skuCheckDone, setSkuCheckDone] = useState(false);
   const [skuCheckError, setSkuCheckError] = useState('');
   const [skuCheckProgress, setSkuCheckProgress] = useState({ done: 0, total: 0 });
-  /** 只判尺寸、跳过中文 OCR：1:1 读元数据零成本，中文检测要逐张跑 OCR（很慢）。 */
+  /** 只判尺寸、跳过中文 OCR：读元数据零成本，中文检测要逐张跑 OCR（很慢）。 */
   const [skipSkuTextCheck, setSkipSkuTextCheck] = useState(false);
+  /**
+   * 严格使用原 SKU 原图（默认关闭 = 宽松）：
+   * - 宽松：非 1:1 或最小边 < 800 的规格原图不判死，导出时物理放大到 800×800 后仍用原图；
+   * - 严格：只有本身合格（1:1、最小边 ≥ 800 且无中文）的规格原图才用，否则回退商品主图。
+   */
+  const [strictSkuSource, setStrictSkuSource] = useState(false);
   /** 用户确认跳过检测：本批 SKU 图统一用生成后的主图，不再复用规格原图。 */
   const [skuCheckSkipped, setSkuCheckSkipped] = useState(false);
   /** 跳过前的二次确认弹窗。 */
@@ -501,6 +515,16 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const taskPaused = batch?.task.status === 'paused';
   const taskCancelled = batch?.task.status === 'cancelled';
   const taskActive = batchProcessing || taskPaused;
+  // 冷启动阶段（刚点开始处理，第一条还没跑完）最容易让人以为「没反应」：
+  // 每个任务首次进入处理中时自动展开处理详情，之后完全交给用户手动开合。
+  const liveAutoOpenedRef = useRef<number | null>(null);
+  useEffect(() => {
+    const taskId = batch?.task_id;
+    if (!taskId || !batchProcessing) return;
+    if (liveAutoOpenedRef.current === taskId) return;
+    liveAutoOpenedRef.current = taskId;
+    setLiveOpen(true);
+  }, [batch?.task_id, batchProcessing]);
   const precheckAvailable = !!batch && !taskActive
     && ['completed', 'completed_with_review', 'partial_failure', 'failed', 'cancelled'].includes(batch.task.status)
     && (batch.success_count > 0 || (!taskCancelled && hasTaskResultImages(batch.items)));
@@ -581,6 +605,13 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     if (!initialDraftIds?.length) return 0;
     return initialDraftIds.filter((id) => skuResults[id]?.reason === 'not_square_image').length;
   }, [initialDraftIds, skuResults]);
+  // 宽松模式下会被自动放大到 800×800 的链接数（非 1:1 或最小边 < 800 的规格原图）。
+  const skuNormalizeCount = useMemo(() => {
+    if (!initialDraftIds?.length) return 0;
+    return initialDraftIds.filter(
+      (id) => (skuResults[id]?.needs_normalize_variant_keys?.length ?? 0) > 0,
+    ).length;
+  }, [initialDraftIds, skuResults]);
   const skuFallbackCount = Math.max(0, skuTotalChecked - skuCleanCount - skuPendingSyncCount);
   // 检测进度百分比：进度条与右侧计数共用；total 为 0 时保持 0。
   const skuCheckPercent = skuCheckProgress.total > 0
@@ -595,7 +626,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   // - 整条链接全是中文图（all_sku_chinese）：不剔除，回退商品主图，避免整条商品消失；
   // - 等待同步（pending_sync）：规格图还没物化完，此刻定论不可信，显式回落 auto（同时清掉
   //   上一轮可能写死的 main），素材同步完成后由后端自动补判，判定干净即用规格原图；
-  // - 其余（无规格图 / 规格图过多 / 规格原图非 1:1 / OCR 失败）：统一用商品主图（main）。
+  // - 其余（无规格图 / 规格图过多 / 规格原图非 1:1 / OCR 失败）：记 auto——导出侧不可用的
+  //   原图仍回退主图，但「AI 重绘」命中这些变种时会覆盖成无文字方图。不能记 main：
+  //   main 是「用户主动选全用主图」的语义，会跳过重绘；
+  // - 用户确认跳过检测（skipped）：统一记 main，本批 SKU 图直接用生成后的主图。
   const skuPlan = useMemo(() => {
     const classification: Record<number, 'source' | 'main' | 'auto'> = {};
     const exclusions: Record<number, string[]> = {};
@@ -625,11 +659,48 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         classification[id] = 'source';
         continue;
       }
-      classification[id] = item.status === 'clean' ? 'source' : 'main';
+      classification[id] = item.status === 'clean'
+        ? 'source'
+        : item.status === 'skipped' ? 'main' : 'auto';
     }
     return { classification, exclusions };
   }, [initialDraftIds, skuResults, skuCheckDecided, optimizeSku]);
   const skuOptimizedCount = Object.keys(skuPlan.exclusions).length;
+
+  /**
+   * 处理前提醒的 SKU 重绘规模：检测结论里判不通过的变种才重绘，同一张原图只算 1 张、
+   * 不设每链接张数上限；无规格图的链接用商品主图重绘算 1 张；用户选了「全用主图」或
+   * 等待同步（结论未定）的链接不重绘。每 4 张一组，额外计费 2 积分/组。
+   */
+  const skuRedrawPlan = useMemo(() => {
+    let images = 0;
+    for (const id of initialDraftIds || []) {
+      const item = skuResults[id];
+      if (!item || item.status === 'pending_sync') continue;
+      const mode = skuPlan.classification[id];
+      if (!mode || mode === 'main') continue;
+      if ((item.sku_image_count || 0) <= 0) {
+        images += 1; // 无 SKU 图：用商品主图重绘 1 张，整条链接复用
+        continue;
+      }
+      if (item.all_sku_chinese) {
+        images += Math.min(4, Math.max(1, item.sku_image_count || 1));
+        continue;
+      }
+      const excluded = new Set(skuPlan.exclusions[id] || []);
+      const keys = new Set<string>();
+      for (const key of [
+        ...(item.chinese_variant_keys || []),
+        ...(item.needs_normalize_variant_keys || []),
+        ...(item.not_square_variant_keys || []),
+      ]) {
+        if (!excluded.has(key)) keys.add(key);
+      }
+      images += Math.min(4, keys.size);
+    }
+    const groups = Math.ceil(images / REDRAW_GROUP_SIZE);
+    return { images, groups, credits: groups * REDRAW_CREDITS_PER_GROUP };
+  }, [initialDraftIds, skuResults, skuPlan]);
 
   const notify = (ok: string) => { setMessage(ok); setError(''); };
   const fail = (err: unknown) => { setError(err instanceof Error ? err.message : String(err)); setMessage(''); };
@@ -704,7 +775,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     try {
       for (let offset = 0; offset < draftIds.length; offset += SKU_CHECK_BATCH_SIZE) {
         const chunk = draftIds.slice(offset, offset + SKU_CHECK_BATCH_SIZE);
-        const data = await checkDraftSkuAvailability(ctx, chunk, false, skipSkuTextCheck);
+        const data = await checkDraftSkuAvailability(ctx, chunk, false, skipSkuTextCheck, strictSkuSource);
         if (skuCheckRunRef.current !== runId) return;
         for (const item of data.results) collected[item.draft_id] = item;
         setSkuResults({ ...collected });
@@ -758,6 +829,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
           skuPendingSyncIds,
           false,
           skipSkuTextCheck,
+          strictSkuSource,
         );
         if (stopped) return;
         setSkuResults((prev) => {
@@ -775,7 +847,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck]);
+  }, [skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck, strictSkuSource]);
 
   // 「全部回退主图」按钮：用户等不及 pending_sync，手动把未定稿的草稿钉死成 main。
   // 已判 clean/unavailable/skipped 的保持原样不动。
@@ -1011,20 +1083,26 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         dimension_card: options.dimensionCard === true,
         // 场景风格：smart / minimal / lifestyle / ornate（后端按档位给四格分配不同背景族）
         scene_style: options.sceneStyle || 'ornate',
-        // 主图背景：scene=主图也带场景背景（默认）；white=主图保持纯白
-        main_background: options.mainBackground || 'scene',
+        // 主图背景：勾了「白底主图」就出纯白底，否则场景背景；批次统一生效。
+        main_background: options.whiteMain === true ? 'white' : 'scene',
+        // 主图是否用白底商品图：默认 false（主图=拼接场景图），批次勾选后置 true
+        white_main: options.whiteMain === true,
         // 手选的系统背景底板；空=按品类自动选片段
         background_template: options.backgroundTemplate || '',
         // 麻将专业模式：AI 只出空白牌，字/花纹由本地图案库回贴。
         mahjong_mode: options.mahjongMode === true,
         // 麻将出图方式：ai=AI 生图；3d=本地 Blender 渲染。
         mahjong_render: options.mahjongRender === '3d' ? '3d' : 'ai',
+        // 设计师模式：底图生成后本地派生设计图（S1/S2/S5）追加进轮播。
+        designer_mode: options.designerMode === true,
         // 兼容旧 API 字段；新任务统一走智能生图策略，不再由用户选择。
         image_generation_count: 4,
         // SKU 原图可用性分类（处理设置页检测结果）：写入草稿预检覆盖，导出按此分流。
         variant_image_classification: skuPlan.classification,
         // 「优化链接 SKU」命中的来源变种：导出时整行剔除。
         variant_image_exclusions: skuPlan.exclusions,
+        // 「严格使用原 SKU 原图」：写入草稿预检覆盖，导出时决定非 1:1 / 偏小原图是规范化还是回退主图。
+        strict_sku_source: strictSkuSource,
       };
       const signature = JSON.stringify(body);
       if (!startRequestRef.current || startRequestRef.current.signature !== signature) {
@@ -1138,7 +1216,19 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     <div className="verify-page verify-task-page">
       {/* 顶部「正在处理 x%」横条已移除：进度统一由标签栏右侧的全局进度按钮呈现，
           避免同一个任务在两处各画一遍。页面内的大进度环（ProgressRing）保留。 */}
-      {startConfirmOpen && createPortal(
+      {/** 处理详情侧边栏：挂在 body 上，避免被页面容器的 overflow/transform 裁掉。 */}
+      {liveOpen && batch && typeof document !== 'undefined' && createPortal(
+        <ProcessingLivePanel
+          ctx={ctx}
+          taskId={batch.task_id}
+          open={liveOpen}
+          isActive={isActive}
+          taskActive={taskActive}
+          onClose={() => setLiveOpen(false)}
+        />,
+        document.body,
+      )}
+      {startConfirmOpen && typeof document !== 'undefined' && createPortal(
         <div
           className="pp-start-confirm-mask"
           role="presentation"
@@ -1156,6 +1246,14 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
             <p className="pp-start-confirm-line">
               本批次共计 <b>{pendingLinkCount}</b> 条链接，共 <b>{pendingSkuCount}</b> 个 SKU，是否继续处理？
             </p>
+            {skuRedrawPlan.images > 0 && (
+              <p className="pp-start-confirm-line pp-start-confirm-redraw">
+                其中预计需 AI 重绘 <b>{skuRedrawPlan.images}</b> 张 SKU 图（单张或不足 {REDRAW_GROUP_SIZE} 张
+                也按 4 宫格出图，空白格自动留白）；每重做 {REDRAW_GROUP_SIZE} 张为一组，额外计费{' '}
+                <b>{REDRAW_CREDITS_PER_GROUP}</b> 积分 —— 共 <b>{skuRedrawPlan.groups}</b> 组，合计{' '}
+                <b>{skuRedrawPlan.credits}</b> 积分。
+              </p>
+            )}
             <p className="pp-start-confirm-hint">SKU 过多会导致后续低配置电脑处理卡顿。</p>
             <div className="pp-start-confirm-actions">
               <button
@@ -1176,7 +1274,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         </div>,
         document.body,
       )}
-      {skipConfirmOpen && createPortal(
+      {skipConfirmOpen && typeof document !== 'undefined' && createPortal(
         <div
           className="pp-start-confirm-mask"
           role="presentation"
@@ -1314,17 +1412,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <option value="smart">智能混合 · 按批次轮换</option>
                 </select>
               </label>
-              <label title="主图背景：场景背景会让主图也带真实台面与背景（默认，解决纯白单调）；纯白则保持死白底">
-                主图背景
-                <select
-                  value={options.mainBackground || 'scene'}
-                  onChange={(e) => setOptions((p) => ({ ...p, mainBackground: e.target.value as ProductProcessingOptions['mainBackground'] }))}
-                >
-                  <option value="scene">场景背景（默认）</option>
-                  <option value="white">纯白底</option>
-                </select>
+              <label title="勾选后本批次主图统一用纯白底商品图；不勾选则主图用拼接的场景图（默认）">
+                <span className="verify-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={options.whiteMain === true}
+                    onChange={(e) => setOptions((p) => ({ ...p, whiteMain: e.target.checked }))}
+                  />
+                  使用白底图作为主图
+                </span>
               </label>
-              {options.mainBackground !== 'white' ? (
+              {options.whiteMain !== true ? (
                 <div className={`verify-bg-picker${bgPickerOpen ? ' is-open' : ''}`}>
                   <div className="verify-bg-picker-head">
                     <strong>背景模板</strong>
@@ -1466,6 +1564,15 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <span>自动烧制尺寸图</span>
                   <span className="verify-sub">第 4 格尺寸卡 · 默认关闭，按品类开启</span>
                 </label>
+                <label className="verify-scope-check verify-inline-check" title="开启后，4 张底图生成完再由本地程序派生出 3 张电商设计图（大字报 / 画框卡 / 卖点条，1:1、全英文）追加进轮播。只多 1 次 AI 文案调用，不再额外生图；文案失败自动用标题保底。">
+                  <input
+                    type="checkbox"
+                    checked={options.designerMode === true}
+                    onChange={(e) => setOptions((p) => ({ ...p, designerMode: e.target.checked }))}
+                  />
+                  <span>设计师模式</span>
+                  <span className="verify-sub">底图派生 3 张设计图追加轮播 · 1 次文案</span>
+                </label>
                 <label className="verify-scope-check verify-inline-check" title="麻将/牌类专用：AI 只画空白牌体，牌面的字与花纹从你的原图抠成图案库后本地回贴，避免 AI 造字错纹。同一批不会重复贴同一个花纹；图案库按品类+标题缓存复用">
                   <input
                     type="checkbox"
@@ -1554,6 +1661,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   />
                   <span>跳过中文检测（只判 1:1，快）</span>
                 </label>
+                <label
+                  className="verify-scope-check"
+                  title="默认关闭（宽松）：非 1:1 或小于 800×800 的规格原图导出时会被物理放大到 800×800 后仍用原图，避免店小秘拒收。勾选后改为严格：只有本身 1:1、≥800 且无中文的原图才复用，否则回退商品主图。"
+                >
+                  <input
+                    type="checkbox"
+                    checked={strictSkuSource}
+                    onChange={(e) => setStrictSkuSource(e.target.checked)}
+                  />
+                  <span>严格使用原 SKU 原图</span>
+                </label>
                 {!skuCheckBusy && !skuCheckDone && !skuCheckSkipped && (
                   <>
                     <button
@@ -1595,6 +1713,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               <p className="verify-sku-check-purpose">
                 这一步决定本批 <b>SKU 图能否直接复用原图链接</b>：逐张检查规格图是否含中文水印、是否为 1:1 方图。
                 可复用时沿用规格原图（与主图同一套视觉、导出更一致）；不可用、未检测或跳过时，SKU 图统一改用<b>生成后的主图</b>。
+                非 1:1 或小于 <b>800×800</b> 的规格原图会被自动放大到 800×800（店小秘要求），无需担心发布失败；如需「只用本身合格的原始图」，勾选<b>严格使用原 SKU 原图</b>。
               </p>
               {skuCheckBusy && (
                 <div
@@ -1645,7 +1764,10 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                     <div className="verify-count success">可用原图 <b>{skuCleanCount}</b></div>
                     <div className="verify-count">改用主图 <b>{skuFallbackCount}</b></div>
                     <div className="verify-count">规格图过多跳过 <b>{skuSkippedCount}</b></div>
-                    {skuNotSquareCount > 0 && (
+                    {skuNormalizeCount > 0 && (
+                      <div className="verify-count">自动放大 800 <b>{skuNormalizeCount}</b></div>
+                    )}
+                    {strictSkuSource && skuNotSquareCount > 0 && (
                       <div className="verify-count">原图非 1:1 <b>{skuNotSquareCount}</b></div>
                     )}
                     {skuPendingSyncCount > 0 && (
@@ -1655,11 +1777,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <p className="verify-sku-check-hint">
                     共检测 <b>{skuTotalChecked}</b> 条链接：<b>{skuCleanCount}</b> 条 SKU 规格图可用，导出时用「规格原图」；
                     <b>{skuFallbackCount}</b> 条改用「商品主图」（含 {skuSkippedCount} 条 SKU 规格图 ≥ 50 张的链接
-                    {skuNotSquareCount > 0 && <>，以及 {skuNotSquareCount} 条规格原图不是 1:1 的链接</>}）。
-                    {skuNotSquareCount > 0 && (
+                    {strictSkuSource && skuNotSquareCount > 0 && <>，以及 {skuNotSquareCount} 条规格原图不是 1:1 的链接</>}）。
+                    {strictSkuSource && skuNotSquareCount > 0 && (
                       <>
-                        {' '}店小秘要求「变种预览图必须为 1:1 尺寸」，这些链接直接导规格原图会被拒收，
+                        {' '}已勾选「严格使用原 SKU 原图」：这些规格原图本身不合格（非 1:1 或 &lt; 800×800），
                         已自动改用 1:1 的商品主图；如需保留原图，请先在预检页把图片裁成正方形。
+                      </>
+                    )}
+                    {!strictSkuSource && skuNormalizeCount > 0 && (
+                      <>
+                        {' '}其中 <b>{skuNormalizeCount}</b> 条链接存在非 1:1 或 &lt; 800×800 的规格原图，
+                        导出时会自动物理放大到 800×800（白底补方），确保店小秘正常发布。
                       </>
                     )}
                     {skuPendingSyncCount > 0 && (
@@ -1690,6 +1818,17 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
             <div className="verify-section-head">
               <h2>处理结果</h2>
               <span className="verify-sub">{batch ? (taskActive ? (taskPaused ? '已暂停' : '处理中') : taskStatusLabel(batch.task.status)) : '暂无任务'}</span>
+              {batch && (
+                <button
+                  type="button"
+                  className={`verify-live-toggle${liveOpen ? ' is-on' : ''}`}
+                  onClick={() => setLiveOpen((open) => !open)}
+                  title="打开处理详情：实时查看每条链接的处理阶段与已经生成的图片"
+                >
+                  <i className="iconfont icon-infomation" aria-hidden="true" />
+                  处理详情
+                </button>
+              )}
             </div>
             {batch && (
               <>

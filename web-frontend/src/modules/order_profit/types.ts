@@ -23,6 +23,7 @@ export type OrderProfitItem = {
   parent_order_sn: string;
   sub_order_sn: string;
   sku_id: string;
+  spu_id: string;
   skc_id: string;
   skc_code?: string;
   ext_code: string;
@@ -54,6 +55,7 @@ export type OrderProfitItem = {
   mall_id: string;
   unit_cost_cny: number | null;
   purchase_cost_cny: number | null;
+  sku_manual_cost_cny?: number | null;
   weight_kg: number | null;
   cost_source: string;
   match_status: string;
@@ -78,6 +80,7 @@ export type OrderProfitRow = {
   mall_id: string;
   site: string;
   order_status: string;
+  order_status_code?: string;
   order_time: string;
   sub_order_count: number;
   item_count: number;
@@ -89,11 +92,13 @@ export type OrderProfitRow = {
   freight_payback: number | null;
   freight_reversal: number | null;
   settled_total: number | null;
+  ad_cost: number | null;
   purchase_cost: number | null;
   head_freight: number | null;
   tail_freight: number | null;
-  penalty: number;
-  ad_cost: number;
+  penalty: number | null;
+  entry_count?: number;
+  arrived_at?: string;
   profit: number | null;
   profit_rate: number | null;
   items: OrderProfitItem[];

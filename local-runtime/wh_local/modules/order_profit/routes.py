@@ -114,6 +114,22 @@ class TeamSubmitRequest(BaseModel):
     week_start: str = ""
 
 
+class SkuCostRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sku_id: str
+    unit_cost_cny: float | None = None
+    previous_cost_cny: float | None = None
+    shop_name: str | None = None
+
+
+class SkuCostsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shop: str = ""
+    items: list[SkuCostRow] = Field(default_factory=list, max_length=50000)
+
+
 class OrderCostRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -320,6 +336,128 @@ def create_order_profit_router(
                 shop=shop,
                 limit=limit,
                 offset=offset,
+            )
+        except BaseException as error:
+            raise _error(error) from error
+
+    @router.get("/sku-costs/template")
+    def export_sku_cost_template(
+        shop: str = Query(default="all"),
+        format: str = Query(default="xlsx", alias="format"),
+        workspace: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> Any:
+        try:
+            from io import BytesIO, StringIO
+            import csv
+            from openpyxl import Workbook
+            from fastapi.responses import StreamingResponse
+
+            rows = service.sku_costs(workspace_id(workspace), shop=shop).get("items", [])
+            if shop in {"", "all"}:
+                rows = list({row.get("sku_id"): row for row in reversed(rows)}.values())
+            if format == "csv":
+                output = StringIO()
+                writer = csv.writer(output)
+                writer.writerow(["SKU号", "成本"])
+                for row in rows:
+                    writer.writerow([str(row.get("sku_id") or ""), ""])
+                return StreamingResponse(
+                    iter(["\ufeff" + output.getvalue()]),
+                    media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=sku-cost-template.csv"},
+                )
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "SKU成本"
+            sheet.append(["SKU号", "成本"])
+            for row in rows:
+                sheet.append([str(row.get("sku_id") or ""), None])
+                sheet.cell(sheet.max_row, 1).number_format = "@"
+            sheet.auto_filter.ref = sheet.dimensions
+            sheet.freeze_panes = "A2"
+            output = BytesIO()
+            workbook.save(output)
+            output.seek(0)
+            return StreamingResponse(
+                output,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": "attachment; filename=sku-cost-template.xlsx"},
+            )
+        except BaseException as error:
+            raise _error(error) from error
+
+    @router.post("/sku-costs/import")
+    async def import_sku_costs(
+        file: UploadFile = File(...),
+        shop: str = Form(default="all"),
+        preview: bool = Form(default=False),
+        workspace: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        try:
+            from io import BytesIO
+            import csv
+            import re
+            from openpyxl import load_workbook
+
+            content = await file.read()
+            suffix = (file.filename or "").lower()
+            if suffix.endswith(".xlsx"):
+                workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+                values = list(workbook.active.iter_rows(values_only=True))
+            elif suffix.endswith(".csv"):
+                import io
+                text = content.decode("utf-8-sig")
+                values = list(csv.reader(io.StringIO(text)))
+            else:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "仅支持 XLSX 或 CSV 模板")
+            if not values or len(values[0]) != 2 or [str(value or "").strip() for value in values[0]] != ["SKU号", "成本"]:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "模板首行必须且只能包含 SKU号、成本")
+            parsed: list[dict[str, Any]] = []
+            for index, row in enumerate(values[1:], start=2):
+                if not row or not any(value not in (None, "") for value in row[:2]):
+                    continue
+                raw_sku = row[0]
+                if suffix.endswith(".xlsx") and isinstance(raw_sku, (int, float)):
+                    parsed.append({"sku_id": "", "unit_cost_cny": row[1] if len(row) > 1 else None, "row": index})
+                    continue
+                sku = str(raw_sku or "").strip()
+                raw_cost = row[1] if len(row) > 1 else None
+                if not sku:
+                    parsed.append({"sku_id": "", "unit_cost_cny": raw_cost, "row": index})
+                    continue
+                if raw_cost in (None, ""):
+                    continue
+                parsed.append({"sku_id": sku, "unit_cost_cny": raw_cost, "row": index})
+            if preview:
+                return service.preview_sku_costs(workspace_id(workspace), parsed, shop=shop)
+            result = service.save_sku_costs(workspace_id(workspace), parsed, shop=shop)
+            return {**result, "issues": []}
+        except HTTPException:
+            raise
+        except BaseException as error:
+            raise _error(error) from error
+
+    @router.get("/sku-costs")
+    def list_sku_costs(
+        shop: str = Query(default="all"),
+        keyword: str = Query(default=""),
+        workspace: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        try:
+            return service.sku_costs(workspace_id(workspace), shop=shop, keyword=keyword)
+        except BaseException as error:
+            raise _error(error) from error
+
+    @router.put("/sku-costs")
+    def save_sku_costs(
+        request: SkuCostsRequest,
+        workspace: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        try:
+            return service.save_sku_costs(
+                workspace_id(workspace),
+                [item.model_dump() for item in request.items],
+                shop=request.shop,
             )
         except BaseException as error:
             raise _error(error) from error

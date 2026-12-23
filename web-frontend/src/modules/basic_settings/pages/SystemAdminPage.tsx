@@ -166,8 +166,8 @@ export function SystemAdminPage() {
       setError("请填写变更原因（必填，将写入审计日志）");
       return;
     }
-    if (draftTotal < 35 || draftTotal > 45) {
-      setError(`单条链接总价须在 35~45 积分之间，当前为 ${draftTotal} 积分`);
+    if (draftTotal < 20 || draftTotal > 45) {
+      setError(`单条链接总价须在 20~45 积分之间，当前为 ${draftTotal} 积分`);
       return;
     }
     setBusy(true);
@@ -260,7 +260,7 @@ export function SystemAdminPage() {
         <section className="settings-card settings-card-wide" aria-label="定价规则">
           <div className="settings-card-head">
             <div>
-              <h3>子项单价（单条链接合计须在 35~45 积分）</h3>
+              <h3>子项单价（单条链接合计须在 20~45 积分）</h3>
               <p className="settings-card-description">
                 成功子项扣全价；有返回但质量门拦截退一半；上游无返回全退。修改会生成新规则版本并写入审计日志。
               </p>
@@ -447,8 +447,8 @@ export function SystemAdminPage() {
                 </label>
               ))}
             </div>
-            <p className={`settings-edit-total${draftTotal < 35 || draftTotal > 45 ? " is-invalid" : ""}`}>
-              合计：{draftTotal} 积分（须在 35~45 之间）
+            <p className={`settings-edit-total${draftTotal < 20 || draftTotal > 45 ? " is-invalid" : ""}`}>
+              合计：{draftTotal} 积分（须在 20~45 之间）
             </p>
             <label className="settings-field">
               <span>变更原因（必填）</span>

@@ -6,6 +6,9 @@ import type { DraftCollectionBatch } from '../api/productProcessingApi';
 import { MarketingSkuDrawer, type MarketingSkuDraft } from '../components/MarketingSkuDrawer';
 import type { DraftVariant } from '../types';
 import './ProductMarketingPage.css';
+import { ProductDataImportBlock } from '../../product_data_management/components/ProductDataImportBlock';
+import { BLOCK_COLLECT } from '../../product_data_management/api/productDataApi';
+import { normalizeCdnImageUrl } from '../utils/cdnImage';
 
 /**
  * 精选处理（独立板块 · 独立界面）。
@@ -754,6 +757,8 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
 
       {banner && <div className={`pm-banner${error ? ' is-error' : ''}`}>{banner}</div>}
 
+      <ProductDataImportBlock block={BLOCK_COLLECT} title="精品处理素材导入" />
+
       {results.length > 0 && (
         <div className="pm-results">
           {results.map((item) => (
@@ -854,7 +859,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
                     >
                       {/* alicdn 防盗链：带 Referer 直接 403，必须 no-referrer */}
                       <img
-                        src={draft.image_url || ''}
+                        src={normalizeCdnImageUrl(draft.image_url || '')}
                         alt=""
                         loading="lazy"
                         referrerPolicy="no-referrer"

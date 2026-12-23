@@ -158,11 +158,14 @@ def inspect_visible_text(content: bytes) -> dict[str, list[str]] | None:
 
 
 def inspect_sku_text(content: bytes) -> dict[str, Any] | None:
-    """只读中文检测入口，供「SKU 原图中文复核」使用。
+    """只读中文检测入口，供「SKU 原图中文复核」与导出侧「避让中文裁剪」使用。
 
     与 ``inspect_visible_text`` 的唯一差异是不受 ``ocr_gate_enabled()`` 总开关约束：
     该开关只用于关闭生成链路的文字质检/重绘，SKU 原图复核是纯只读判定，必须照常执行。
     OCR 不可用或推理失败返回 ``None``，调用方据此标记 ``text_check_failed``。
+
+    结论里带 ``chinese_boxes``（原图像素框 ``(x0, y0, x1, y1)``）：导出时要在不含中文的
+    区域里裁出最大正方形，只给布尔值做不到；坐标随结论一起进内容哈希缓存，不额外推理。
 
     结果按图片内容哈希做进程内 LRU 缓存：同一张规格图被多个变种共用、或用户点
     「重新检测」时不会重复跑推理——OCR 是这条链路唯一的重活，缓存直接决定耗时。
@@ -174,8 +177,16 @@ def inspect_sku_text(content: bytes) -> dict[str, Any] | None:
     inspection = _inspect_content(content)
     if inspection is None:
         return None
-    chinese, _prominent = inspection
-    result = {"chinese": chinese, "has_chinese": bool(chinese)}
+    chinese, prominent = inspection
+    result = {
+        "chinese": chinese,
+        "has_chinese": bool(chinese),
+        # 显著排版文字（大号英文字母/数字/卖点标题）：SKU 重绘成品的质检依据——
+        # 重绘要求「全图无任何文字」，只查中文会漏掉尺寸标注和英文卖点。
+        "prominent": prominent,
+        # 复用同一份 inspection 里的坐标，避免为了裁剪再跑一次 OCR。
+        "chinese_boxes": _chinese_boxes(content) if chinese else [],
+    }
     _sku_text_cache_put(digest, result)
     return dict(result)
 
@@ -202,6 +213,14 @@ def _sku_text_cache_put(digest: str, result: dict[str, Any]) -> None:
         _SKU_TEXT_CACHE.move_to_end(digest)
         while len(_SKU_TEXT_CACHE) > _SKU_TEXT_CACHE_LIMIT:
             _SKU_TEXT_CACHE.popitem(last=False)
+
+
+def _chinese_boxes(content: bytes) -> list[tuple[int, int, int, int]]:
+    """中文框的容错包装：坐标提取失败不影响「检出中文」这个主结论。"""
+    try:
+        return list(detect_chinese_boxes(content) or [])
+    except Exception:  # noqa: BLE001 - 坐标只是裁剪的增益，失败按「无坐标」处理
+        return []
 
 
 def _inspect_content(content: bytes) -> tuple[list[str], list[str]] | None:
@@ -385,6 +404,69 @@ def detect_chinese_boxes(content: bytes) -> list[tuple[int, int, int, int]] | No
                 max(0, int(min(ys) * inverse)),
                 max(1, int(max(xs) * inverse)),
                 max(1, int(max(ys) * inverse)),
+            )
+        )
+    return boxes
+
+
+def recognize_text_boxes(
+    content: bytes, *, max_edge: int = 1536
+) -> list[tuple[str, tuple[int, int, int, int], float]] | None:
+    """返回全量文字及其原图像素框 ``[(text, (x0, y0, x1, y1), score)]``。
+
+    与 ``detect_chinese_boxes`` 的唯一差异是不过滤语种：尺寸图改版要同时拿到中文
+    标签与「数字+单位」框，才能原位擦除并按同一坐标重绘。引擎不可用/失败返回 None。
+    """
+    engine = _get_engine()
+    if engine is None:
+        return None
+    try:
+        import numpy as np  # type: ignore
+        from PIL import Image  # type: ignore
+
+        with _OCR_INFERENCE_SEMAPHORE:
+            opened = Image.open(io.BytesIO(content)).convert("RGB")
+            full_width, full_height = opened.size
+            scale = 1.0
+            if max(full_width, full_height) > max_edge:
+                scale = max_edge / float(max(full_width, full_height))
+                opened = opened.resize(
+                    (
+                        max(1, int(full_width * scale)),
+                        max(1, int(full_height * scale)),
+                    ),
+                    Image.LANCZOS,
+                )
+            result, _elapse = engine(np.array(opened))
+    except Exception:
+        return None
+    boxes: list[tuple[str, tuple[int, int, int, int], float]] = []
+    inverse = 1.0 / scale if scale else 1.0
+    for line in result or []:
+        if not isinstance(line, (list, tuple)) or len(line) < 2:
+            continue
+        text = str(line[1] or "").strip()
+        if not text:
+            continue
+        score = float(line[2]) if len(line) > 2 and isinstance(line[2], (int, float)) else 1.0
+        points = line[0]
+        if not isinstance(points, (list, tuple)) or len(points) < 2:
+            continue
+        try:
+            xs = [float(point[0]) for point in points]
+            ys = [float(point[1]) for point in points]
+        except (TypeError, ValueError, IndexError):
+            continue
+        boxes.append(
+            (
+                text,
+                (
+                    max(0, int(min(xs) * inverse)),
+                    max(0, int(min(ys) * inverse)),
+                    max(1, int(max(xs) * inverse)),
+                    max(1, int(max(ys) * inverse)),
+                ),
+                score,
             )
         )
     return boxes

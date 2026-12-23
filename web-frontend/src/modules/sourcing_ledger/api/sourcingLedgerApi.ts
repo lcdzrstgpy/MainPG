@@ -1,4 +1,4 @@
-import { ppRequest } from "../../product_processing/api/client";
+import { ppRequest, ppUpload } from "../../product_processing/api/client";
 import { productProcessingApiContext } from "../../product_processing/api/context";
 
 const base = "/api/sourcing-ledger";
@@ -252,4 +252,64 @@ export const sourcingLedgerApi = {
       `${base}/items/${encodeURIComponent(skc)}/library?site=${encodeURIComponent(site)}`,
       { method: "DELETE" },
     ),
+  /** 导出勾选商品或全部商品：migrateMode 控制写「未核价 / 已核价 / 全部」sheet。 */
+  exportItems: async (params: {
+    scope: "all" | "selected";
+    skcs?: string[];
+    migrateMode?: "all" | "pending" | "priced";
+  }): Promise<void> => {
+    const api = context();
+    const query = new URLSearchParams({
+      scope: params.scope,
+      migrate_mode: params.migrateMode ?? "all",
+      skcs: (params.skcs ?? []).join(","),
+    });
+    const response = await fetch(`${api.baseUrl}${base}/export?${query.toString()}`, {
+      headers: {
+        "X-Workspace-ID": api.workspaceId,
+        ...(api.token ? { Authorization: `Bearer ${api.token}` } : {}),
+      },
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(text || `导出失败: ${response.status}`);
+    }
+    triggerDownload(await response.blob(), exportFileName());
+  },
+  importItems: async (
+    file: File,
+    migrateMode: "auto" | "pending" | "priced" = "auto",
+  ): Promise<LedgerImportSummary> => {
+    const api = context();
+    const form = new FormData();
+    form.append("file", file);
+    form.append("migrate_mode", migrateMode);
+    form.append("workspace", api.workspaceId);
+    return ppUpload<LedgerImportSummary>(api, `${base}/import`, form);
+  },
 };
+
+export type LedgerImportSummary = {
+  rows: number;
+  products: number;
+  sources: number;
+  declared: number;
+  skipped: number;
+  warnings: string[];
+};
+
+function exportFileName(): string {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `货源与利润迁移-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.xlsx`;
+}
+
+/** blob 下载：延迟回收对象 URL，避免个别浏览器下到空文件。 */
+export function triggerDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}

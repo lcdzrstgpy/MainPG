@@ -10,11 +10,13 @@ import math
 import os
 import re
 import sys
+import tempfile
 import threading
 import unicodedata
 import time
 import zlib
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -30,6 +32,12 @@ from wh_local.data_collection.contracts import (
 from wh_local.data_collection.public_image_fetch import FetchedPublicImage, fetch_public_image
 from wh_local.config import default_config
 from wh_local.secrets import load_credential_config
+from wh_local.sensitive_words import (
+    draft_title_texts,
+    match_sensitive_word,
+    read_sensitive_words,
+)
+from wh_local.weight_filter import payload_weight_label
 from wh_local.customer.contracts import (
     CustomerAuthRejected,
     CustomerAuthUnavailable,
@@ -129,6 +137,7 @@ from .domain.reference_layouts import (
 )
 from .domain.preview_images import marketing_partial_exportable, task_item_result_version
 from .domain import sku_availability as sku_availability_domain
+from .domain.sku_image_crop import find_text_free_square
 from .domain.mahjong_panel import (
     MAHJONG_BLANK_FACE_RULE,
     MahjongPatternLibrary,
@@ -154,13 +163,21 @@ from .domain.prompts import (
     ARK_GRID_IMAGE_PROMPT_B,
     ARK_GRID_IMAGE_PROMPT_C,
     ARK_GRID_IMAGE_PROMPT_D,
+    AUTO_SINGLE_PLAN_SLOT1,
+    AUTO_SINGLE_PLAN_SLOT2_HAND,
+    AUTO_SINGLE_PLAN_SLOT2_WEAR,
+    AUTO_SINGLE_PLAN_SLOT3,
+    AUTO_SINGLE_PLAN_SLOT4,
     GRID_FINAL_GATE,
     GRID_PROMPT_PRIORITY,
     GRID_RUNTIME_CONTRACT,
     GRID_TEMPLATE_GATES,
+    SINGLE_HUMAN_ANATOMY_RULE,
+    SINGLE_IMAGE_PANEL_PLANS,
     SINGLE_IMAGE_RUNTIME_CONTRACT,
     TWO_IMAGE_RUNTIME_CONTRACT,
     format_prompt,
+    _AUTO_PLAN_PRIORITY,
 )
 from .domain.precision_prompts import (
     PRECISION_STANDARD,
@@ -202,7 +219,9 @@ from .infrastructure.preview_image_repository import (
     PreviewSourceNotInLibrary,
     PreviewSourceNotReady,
 )
+from . import preview_image_service
 from .preview_image_service import PreviewImageService
+from .sku_redraw_service import SkuRedrawService
 from .infrastructure.media_asset_repository import MediaAssetRepository, MediaMaterializationConflict
 from .media_asset_service import MediaAssetService, canonical_source_url, is_awaiting_sync
 from .provider_config import (
@@ -826,10 +845,30 @@ def _dimension_prefetch_executor():
                 from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
                 _DIMENSION_PREFETCH_EXECUTOR = ThreadPoolExecutor(
-                    max_workers=2,
+                    max_workers=3,
                     thread_name_prefix="pp-dim-prefetch",
                 )
     return _DIMENSION_PREFETCH_EXECUTOR
+
+
+# 原尺寸图改版单独一条线程池：尺寸 pass 只等 base，改版图（OCR+inpaint+重绘）
+# 不影响烧卡超时；主流程在组装前再取 chart Future 的结果。
+_DIMENSION_CHART_EXECUTOR = None
+_DIMENSION_CHART_EXECUTOR_LOCK = threading.Lock()
+
+
+def _dimension_chart_executor():
+    global _DIMENSION_CHART_EXECUTOR
+    if _DIMENSION_CHART_EXECUTOR is None:
+        with _DIMENSION_CHART_EXECUTOR_LOCK:
+            if _DIMENSION_CHART_EXECUTOR is None:
+                from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+                _DIMENSION_CHART_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix="pp-dim-chart",
+                )
+    return _DIMENSION_CHART_EXECUTOR
 
 
 def _media_public_base_url() -> str:
@@ -2153,6 +2192,39 @@ def _grid_panel_roles(preset_id: str = "") -> tuple[str, str, str, str]:
     )
 
 
+def _single_image_panel_plan(template_suffix: str, slot: int) -> str:
+    """roles-multi 单图逐张规划：把四宫格的逐格参数矩阵拆成每张单图的拍摄指令。
+
+    依据基础模板后缀（""=影棚 / _b=人景 / _c=平铺 / _d=环境）取对应矩阵，
+    再按槽位 1~4 返回该张的机位/光位/光比/色温/景别/背景/道具/构图规划。
+    """
+
+    plans = SINGLE_IMAGE_PANEL_PLANS.get(
+        str(template_suffix or ""), SINGLE_IMAGE_PANEL_PLANS[""]
+    )
+    if 1 <= int(slot) <= len(plans):
+        return plans[int(slot) - 1]
+    return ""
+
+
+def _auto_four_piece_plan(slot: int, *, wearable: bool) -> str:
+    """「自动识别（默认）」预设下的四件套逐张规划。
+
+    四件套 = ①白底主图 ②真实使用场景 ③细节图 ④场景氛围图。
+    第 2 张按品类分两种：可穿戴（衣/帽/鞋/袜/手套/围巾/腰带…）由非亚洲肤色真人穿戴，
+    其余物件只出手演示用法；无论哪种都追加「人/手指不得畸变」硬规则。其余 3 张保持无人。
+    """
+
+    slot = int(slot)
+    if slot == 1:
+        return AUTO_SINGLE_PLAN_SLOT1
+    if slot == 2:
+        return AUTO_SINGLE_PLAN_SLOT2_WEAR if wearable else AUTO_SINGLE_PLAN_SLOT2_HAND
+    if slot == 3:
+        return AUTO_SINGLE_PLAN_SLOT3
+    return AUTO_SINGLE_PLAN_SLOT4
+
+
 _HANDS_FREE_RULE_PREFIX = "- HANDS-FREE (hard rule):"
 _HANDS_ALLOWED_RULE = (
     "- HANDS & PARTIAL PEOPLE (hard rule): a hand, wrist or partial figure may appear ONLY in the "
@@ -2313,10 +2385,15 @@ def _effective_image_generation_count(value: Any) -> int:
     nanoBanana / Gemini 系模型不遵守严格 2x2 运输四宫格契约（会出自由拼版），
     本地切分必然失败；这类链路改用单图模式：4 张并行独立方图，无需切分。
     开关与切换权都在服务器（后台「出图链路」的链路模式/模型），客户端只照做。
+
+    gptcoming（GPT 中转）同理：它一次请求给多段 role 会被画成「四宫格拼图」，
+    必须 4 次并发、每张一份 role 提示词（roles-multi），所以这里也收敛成 1。
     """
     count = _image_generation_count(value, default=4)
     plan = granted_image_plan()
     if str(plan.get("image_mode") or "").strip().lower() == "single":
+        return 1
+    if str(resolve_ai_provider().get("image_provider") or "") == "gptcoming":
         return 1
     return count
 
@@ -2449,6 +2526,12 @@ class ProductProcessingService:
         self._submission_lock = threading.RLock()
         self._task_worker_lock = threading.Lock()
         self._task_workers: dict[tuple[str, int], threading.Thread] = {}
+        # SKU 重绘预热：任务出图完成后按批次生成 SKU 规格图（同一任务只跑一份）。
+        self._task_sku_redraw_lock = threading.Lock()
+        self._task_sku_redraw_workers: dict[int, threading.Thread] = {}
+        # 预检「单图重做」后台作业表：job_id -> 进度/结果（进程内，重启即弃）。
+        self._preview_regen_jobs: dict[str, dict[str, Any]] = {}
+        self._preview_regen_jobs_lock = threading.Lock()
         self._task_remote_tokens: dict[int, str] = {}
         self._server_usage_ids: dict[tuple[int, int], dict[str, str]] = {}
         self._settling_usage_keys: set[tuple[int, int, str]] = set()
@@ -2487,6 +2570,19 @@ class ProductProcessingService:
             public_image_fetcher=public_image_fetcher,
             max_publish_workers=4,
             media_assets=self.media_assets,
+            sku_redraw=SkuRedrawService(
+                # 缓存落盘：预检页生成过的成品，导出时直接复用，不重复付费。
+                cache_root=assets.output_root / "sku-redraw",
+                media_provider=self._media_processor,
+                # 发布复用预览资产的公共发布回执表（同内容 digest 只上传一次）。
+                publisher=lambda content, content_type, workspace_id: (
+                    self.preview_images._publish_bytes_best_effort(
+                        content, content_type, workspace_id
+                    )
+                ),
+                # 逐格质检直接复用 SKU 原图那套 OCR（带内容哈希缓存，不额外推理开销）。
+                inspector=inspect_sku_text,
+            ),
         )
         self.custom_backgrounds = CustomBackgroundStore(assets.output_root)
         self._doubao_subject_cache: dict[str, SubjectAnalysis] = {}
@@ -2615,7 +2711,10 @@ class ProductProcessingService:
                 "capabilities": capabilities,
                 "dependencies": dependency_status,
                 "ocr_gate": ocr_status,
-                "storage_root": str(self.assets.root),
+                "storage_root": str(
+                    getattr(getattr(self, "assets", None), "root", None)
+                    or default_storage_root()
+                ),
             },
         }
 
@@ -10882,9 +10981,18 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             return b""
 
     def _marketing_has_person_vision(
-        self, content: bytes, *, ai_notes: list[str] | None = None
+        self,
+        content: bytes,
+        *,
+        ai_notes: list[str] | None = None,
+        timeout: float | None = None,
     ) -> bool:
-        """视觉判一次画面里有没有人/肢体；判不了按有人处理（宁可不出图）。"""
+        """视觉判一次画面里有没有人/肢体；判不了按有人处理（宁可不出图）。
+
+        ``timeout`` 缺省走 ``VISION_TIMEOUT_SECONDS``（180s）；设计师模式的人像闸门
+        传入更短的超时（如 45s），把「最坏情况」压在可接受范围，避免逐张视觉判定
+        把批处理拖成十分钟。
+        """
         try:
             from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
             from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
@@ -10896,7 +11004,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             url = self._marketing_vision_data_url(content)
             judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
             text = judge.complete(
-                build_person_check_messages(url), timeout=VISION_TIMEOUT_SECONDS
+                build_person_check_messages(url),
+                timeout=timeout if timeout is not None else VISION_TIMEOUT_SECONDS,
             )
             result = parse_person_check_response(text)
         except Exception as exc:  # noqa: BLE001 - 检查失败按有人处理
@@ -12041,16 +12150,32 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
 
         carousel_urls = self._persist_media_for_preview(parts, task_id, draft_id, workspace_id)
-        detail_image_paths, _detail_via_ai = self._generate_detail_photo(
+        # 详情图默认本地拼接（0 AI 调用）；失败才回退 AI 单图。组合套装详情图来源
+        # 即刚持久化的轮播 parts，可直接用 parts 拼贴。
+        target_language = self._text(raw.get("target_language")) or "en"
+        detail_image_paths = self._generate_detail_images_local(
             task_id,
             draft_id,
             parts,
-            title=title,
-            description=description,
-            category=category,
-            raw=raw,
+            title,
+            category,
+            target_language,
+            None,
             workspace_id=workspace_id,
         )
+        if not detail_image_paths:
+            ai_notes = []
+            ai_notes.append("detail_images:ai_fallback")
+            detail_image_paths, _detail_via_ai = self._generate_detail_photo(
+                task_id,
+                draft_id,
+                parts,
+                title=title,
+                description=description,
+                category=category,
+                raw=raw,
+                workspace_id=workspace_id,
+            )
         result = {
             "carousel_image_paths": carousel_urls,
             "detail_image_paths": detail_image_paths,
@@ -12269,6 +12394,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "batch_display_name": batch_display_names.get(
                     str(draft.get("selection_run_id") or ""), ""
                 ),
+                # 采集到的准确重量标签（如 350g / 1.2kg）；没有准确重量时为 None，不显示标签。
+                "weight_label": payload_weight_label(draft.get("raw_payload")),
             }
             for draft in drafts
         ]
@@ -12381,6 +12508,45 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     def delete_drafts(self, draft_ids: list[int] | None, workspace_id: str = "local") -> dict[str, Any]:
         ids = self.repository.delete_drafts(draft_ids, workspace_id)
         return {"deleted_count": len(ids), "ids": ids, "status": "deleted"}
+
+    def _sensitive_words(self) -> list[str]:
+        url = self.repository.database.engine.url
+        database = str(url.database or "")
+        if url.get_backend_name() == "sqlite" and database and database != ":memory:":
+            return read_sensitive_words(database)
+        return []
+
+    def purge_sensitive_drafts(self, workspace_id: str = "local") -> dict[str, Any]:
+        """按敏感词库一键软删草稿池里标题命中的待处理草稿（可撤回）。"""
+        words = self._sensitive_words()
+        if not words:
+            return {
+                "deleted_count": 0,
+                "ids": [],
+                "matched": [],
+                "words": [],
+                "status": "deleted",
+            }
+        drafts = self.repository.list_drafts_for_sensitive_filter("draft", workspace_id)
+        matched: list[dict[str, Any]] = []
+        for draft in drafts:
+            word = match_sensitive_word(draft_title_texts(draft), words)
+            if word:
+                matched.append(
+                    {
+                        "id": int(draft["id"]),
+                        "title": str(draft.get("title") or draft.get("product_name") or ""),
+                        "word": word,
+                    }
+                )
+        ids = self.repository.delete_drafts([item["id"] for item in matched], workspace_id) if matched else []
+        return {
+            "deleted_count": len(ids),
+            "ids": ids,
+            "matched": matched,
+            "words": words,
+            "status": "deleted",
+        }
 
     def purge_drafts(self, draft_ids: list[int], workspace_id: str = "local") -> dict[str, Any]:
         """物理删除草稿并释放空间（不可恢复）。"""
@@ -13119,6 +13285,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             s["product_video_template"] = True
         s["skip_duplicates"] = _as_bool(s.get("skip_duplicates"), default=False)
         s["ip_check"] = _as_bool(s.get("ip_check"), default=True)
+        # 设计师模式：底图生成后本地派生设计图（S1/S2/S5）追加进轮播。默认关闭。
+        s["designer_mode"] = _as_bool(s.get("designer_mode"), default=False)
         # 麻将专业模式：AI 只出空白牌，牌面字/花纹由本地图案库回贴（不重画图案）。
         s["mahjong_mode"] = _as_bool(s.get("mahjong_mode"), default=False)
         # 麻将出图方式：3d 走本地 Blender 渲染；其它值（含空）保持 AI 生图。
@@ -13130,6 +13298,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         # 是否自动烧制第 4 格尺寸图：默认开启；关闭后整批跳过尺寸画布导入/烧卡与 OCR 预取。
         s["dimension_card"] = _as_bool(s.get("dimension_card"), default=True)
+        # 原尺寸图本地重排（第 5 张改版图）：默认开启；关闭后完全回到 4 张行为。
+        s["dimension_chart_rework"] = _as_bool(
+            s.get("dimension_chart_rework"), default=True
+        )
         # 场景风格：决定四格背景族；默认花哨，未知值回落 ornate。
         _scene_style = str(s.get("scene_style") or "ornate").strip().lower()
         s["scene_style"] = (
@@ -13262,6 +13434,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # variant_image_mode 分流（source=规格原图 / main=商品主图）。
             self._apply_variant_image_classification(
                 payload.get("variant_image_classification"),
+                drafts,
+                workspace_id=workspace_id,
+            )
+            # 「严格使用原 SKU 原图」开关：写入预检覆盖，导出时据此决定是否对非 1:1 /
+            # 偏小的规格原图做 800×800 规范化兜底（宽松）还是回退主图（严格）。
+            self._apply_sku_source_strictness(
+                payload.get("strict_sku_source"),
                 drafts,
                 workspace_id=workspace_id,
             )
@@ -13441,17 +13620,54 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 int(row["id"])
             )
         for target_workspace, draft_ids in grouped.items():
+            # 补判必须沿用各草稿已保存的「严格使用原 SKU 原图」设置，否则严格模式下被暂缓的
+            # 草稿在素材同步后会被按宽松口径重新判成可用，导出时错误地沿用不合格的规格原图。
             try:
-                self.check_draft_sku_availability(draft_ids, workspace_id=target_workspace)
-            except Exception:  # noqa: BLE001 - 补判失败保持暂缓状态，等下次物化再来
-                _LOGGER.warning(
-                    "sku availability recheck failed after materialization",
-                    extra={"draft_ids": draft_ids},
-                    exc_info=True,
+                strict_ids, lenient_ids = self._partition_sku_strictness(
+                    draft_ids, target_workspace
                 )
+            except Exception:  # noqa: BLE001 - 读不到设置时按宽松补判（保守不判死）
+                strict_ids, lenient_ids = [], list(draft_ids)
+            for subset, strict in ((lenient_ids, False), (strict_ids, True)):
+                if not subset:
+                    continue
+                try:
+                    self.check_draft_sku_availability(
+                        subset, workspace_id=target_workspace, strict_sku_source=strict
+                    )
+                except Exception:  # noqa: BLE001 - 补判失败保持暂缓状态，等下次物化再来
+                    _LOGGER.warning(
+                        "sku availability recheck failed after materialization",
+                        extra={"draft_ids": subset},
+                        exc_info=True,
+                    )
+
+    def _partition_sku_strictness(
+        self, draft_ids: list[int], workspace_id: str
+    ) -> tuple[list[int], list[int]]:
+        """按草稿预检覆盖的 ``strict_sku_source`` 把待补判草稿分成（严格, 宽松）两组。"""
+        drafts = self.repository.get_drafts(
+            [int(value) for value in draft_ids], workspace_id=workspace_id
+        )
+        strict: list[int] = []
+        lenient: list[int] = []
+        for draft in drafts:
+            overrides = draft.get("preview_overrides") or {}
+            is_strict = isinstance(overrides, Mapping) and bool(overrides.get("strict_sku_source"))
+            (strict if is_strict else lenient).append(int(draft["id"]))
+        return strict, lenient
 
     def _launch_media_materialization(self, workspace_id: str) -> bool:
         """Start one bounded materialization worker per workspace."""
+
+        # 内存库（单测/临时实例）由 StaticPool 单连接承载，跨线程并发写会互相打断；
+        # 这类实例也不需要后台物化（测试里的抓图都是同步桩），直接跳过。
+        try:
+            database = str(self.media_assets.repository.database.engine.url.database or "")
+        except Exception:  # noqa: BLE001 - 取不到连接信息时按正常实例处理
+            database = ""
+        if not database or database == ":memory:" or "mode=memory" in database:
+            return False
 
         def _run() -> None:
             try:
@@ -13561,6 +13777,166 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             response["summary_only"] = False
         response["item_count"] = len(task["items"])
         return response
+
+    def task_live_snapshot(
+        self,
+        task_id: int,
+        *,
+        workspace_id: str = "local",
+        draft_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """处理中也能读的实时快照：每条链接的阶段 + 已生成的图片。
+
+        为什么不复用 ``task_preview``：那个接口要求任务已终态，处理中直接 409，
+        前端「边处理边看图」「逐张返回及时止损」就无从实现。这里只读已落库的
+        数据（任务项 status/reason 与预览资产），不做任何投影重算，开销很小。
+
+        ``draft_ids`` 为空时默认取「处理中 + 最近完成」的若干条，避免几百条
+        链接的任务每次轮询都把所有草稿的资产全查一遍。
+        """
+        task = self._require_task_meta(task_id, workspace_id)
+        items = self.repository.get_task_items_light(task_id)
+        wanted = {int(value) for value in (draft_ids or []) if str(value).strip().isdigit()}
+        if not wanted:
+            running = [item for item in items if str(item.get("status")) == "running"]
+            finished = [
+                item
+                for item in reversed(items)
+                if str(item.get("status")) in {"completed", "failed", "skipped"}
+            ]
+            wanted = {
+                int(item["product_draft_id"])
+                for item in [*running, *finished[:16]]
+                if item.get("product_draft_id")
+            }
+        assets_by_draft = (
+            self.preview_images.repository.list_assets_for_drafts(
+                task_id, workspace_id, sorted(wanted)
+            )
+            if wanted
+            else {}
+        )
+        # 生成图的业务归类（主图/轮播/详情/规格）不落资产表，只在绑定表的 role/slot 上，
+        # 这里一次批量取回，避免前端把每张图都显示成「其他」。
+        bindings_by_draft = (
+            self.media_assets.list_bindings_for_drafts(workspace_id, sorted(wanted))
+            if wanted
+            else {}
+        )
+        live_items: list[dict[str, Any]] = []
+        for item in items:
+            draft_id = int(item.get("product_draft_id") or 0)
+            if draft_id not in wanted:
+                continue
+            roles = {
+                str(binding.get("asset_id") or ""): (
+                    str(binding.get("role") or ""),
+                    str(binding.get("slot_id") or ""),
+                )
+                for binding in bindings_by_draft.get(draft_id, [])
+            }
+            media = []
+            for asset in assets_by_draft.get(draft_id, []):
+                origin = str(asset.get("origin") or "").casefold()
+                # 采集来的源图（origin=source）也在同一张资产表里，但它们不是本次处理的
+                # 产出：混进来会让面板一次冒出几十张原图，真正的生成结果反而被淹没。
+                if origin not in {"generated", "composite"}:
+                    continue
+                projected = self.preview_images.public_asset(asset)
+                # 处理中的图片可能还在物化（publication_status != local/ready），
+                # 这类先不推给前端，避免出现一堆打不开的占位图。
+                if str(projected.get("publication_status") or "") not in {"local", "ready"}:
+                    continue
+                if not str(projected.get("preview_url") or ""):
+                    continue
+                # 代理行没有 stage 字段，只能靠 origin / source_kind 归类。
+                stage = str(
+                    asset.get("stage")
+                    or (asset.get("metadata") or {}).get("stage")
+                    or asset.get("source_kind")
+                    or ""
+                )
+                media_asset_id = str(projected.get("media_asset_id") or "")
+                role, slot_id = roles.get(media_asset_id, ("", ""))
+                media.append(
+                    {
+                        "asset_id": str(projected.get("id") or ""),
+                        "media_asset_id": media_asset_id,
+                        "preview_url": str(projected.get("preview_url") or ""),
+                        "stage": stage,
+                        "kind": self._live_media_kind(
+                            role=role,
+                            slot_id=slot_id,
+                            stage=stage,
+                            origin=origin,
+                        ),
+                        "width": int(projected.get("width") or 0),
+                        "height": int(projected.get("height") or 0),
+                        "text_review_status": str(projected.get("text_review_status") or ""),
+                    }
+                )
+            # 已绑定到最终版式的图（主图/轮播/详情）排在最前，中间候选图随后；
+            # 单条最多回传 24 张，避免超大任务把响应和前端 DOM 撑爆。
+            _kind_order = {"main": 0, "carousel": 1, "detail": 2, "sku": 3, "summary": 4}
+            media.sort(key=lambda row: _kind_order.get(str(row["kind"]), 5))
+            media = media[:24]
+            status = str(item.get("status") or "")
+            live_items.append(
+                {
+                    "item_id": int(item.get("item_id") or 0),
+                    "product_draft_id": draft_id,
+                    "skc": str(item.get("skc") or ""),
+                    "title": str(item.get("title") or ""),
+                    "status": status,
+                    "stage_text": str(item.get("reason") or ""),
+                    "media": media,
+                    "media_count": len(media),
+                    "updated_at": str(item.get("updated_at") or ""),
+                }
+            )
+        return {
+            "task_id": int(task_id),
+            "task_status": str(task.get("status") or ""),
+            "total_count": int(task.get("total_count") or len(items)),
+            "processed_count": sum(
+                1 for item in items if str(item.get("status")) in {"completed", "failed", "skipped"}
+            ),
+            # 阶段计数基于全量 items 统计：返回的明细只有「处理中 + 最近完成」，
+            # 前端若按明细算已完成/失败会在几百条的任务上严重偏低。
+            "status_counts": {
+                status: sum(1 for item in items if str(item.get("status")) == status)
+                for status in ("pending", "running", "completed", "failed", "skipped")
+            },
+            "items": live_items,
+        }
+
+    @staticmethod
+    def _live_media_kind(
+        *, role: str, slot_id: str, stage: str, origin: str
+    ) -> str:
+        """把生成资产归入前端展示用的几类：主图 / 轮播 / 详情 / 规格 / 生成图。"""
+        role = role.casefold()
+        slot = slot_id.casefold()
+        if "summary" in slot or "summary" in stage.casefold():
+            return "summary"
+        if slot == "carousel.hero" or role == "main":
+            return "main"
+        if role == "carousel" or slot.startswith("carousel"):
+            return "carousel"
+        if role == "detail" or slot.startswith("detail"):
+            return "detail"
+        if role == "sku":
+            return "sku"
+        text = stage.casefold()
+        if "grid_image" in text or "carousel" in text:
+            return "carousel"
+        if "detail" in text:
+            return "detail"
+        if "sku" in text or "variant" in text:
+            return "sku"
+        if "main" in text:
+            return "main"
+        return "generated" if origin in {"generated", "composite"} else "other"
 
     def task_history(
         self,
@@ -14276,6 +14652,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             media_by_id = self.preview_images.media_assets.get_assets(
                 media_ids, workspace_id
             )
+        # 预检/图片懒加载都是只读投影：如果这一页草稿还有没物化完的远程图，
+        # 这里主动拉起物化 worker。否则用户只能看到「等待同步」一直不动——
+        # 此前只有重新入池或手动重试单条才会触发 worker，批量卡住很久才自愈。
+        if any(is_awaiting_sync(asset.get("status")) for asset in media_by_id.values()):
+            self._launch_media_materialization(workspace_id)
         planned_proxies: list[dict[str, Any]] = []
         proxies_by_draft: dict[int, dict[tuple[str, str], dict[str, Any]]] = {}
         for draft_id in draft_ids:
@@ -14415,10 +14796,25 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         try:
             index = find_dimension_source_index(candidates)
             if index is None:
-                return {"checked": True, "base": None}
-            return {"checked": True, "base": clean_product_canvas(candidates[index])}
+                return {"checked": True, "base": None, "chart": None}
+            chart_future = None
+            try:
+                from .domain.dimension_chart_rework import (  # noqa: PLC0415
+                    rework_dimension_chart,
+                )
+
+                chart_future = _dimension_chart_executor().submit(
+                    rework_dimension_chart, candidates[index]
+                )
+            except Exception:  # noqa: BLE001 - 改版失败不影响尺寸卡底图
+                chart_future = None
+            return {
+                "checked": True,
+                "base": clean_product_canvas(candidates[index]),
+                "chart": chart_future,
+            }
         except Exception:
-            return {"checked": False, "base": None}
+            return {"checked": False, "base": None, "chart": None}
 
     def _take_dimension_prefetch(
         self, task_id: int, draft_id: int, workspace_id: str
@@ -14428,6 +14824,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         key = (str(workspace_id), int(task_id), int(draft_id))
         with _DIMENSION_PREFETCHES_LOCK:
             return _DIMENSION_PREFETCHES.pop(key, None)
+
+    def _peek_dimension_prefetch(
+        self, task_id: int, draft_id: int, workspace_id: str
+    ) -> Any:
+        """只读不取：主流程拿改版图，尺寸 pass 仍能正常消费同一个 key。"""
+        if draft_id <= 0:
+            return None
+        key = (str(workspace_id), int(task_id), int(draft_id))
+        with _DIMENSION_PREFETCHES_LOCK:
+            return _DIMENSION_PREFETCHES.get(key)
 
     def _drop_dimension_prefetch(
         self, task_id: int, draft_id: int, workspace_id: str
@@ -14517,6 +14923,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ],
             }
         return states
+
+    @staticmethod
+    def _image_regen_entries(result: Mapping[str, Any] | None) -> list[dict[str, str]]:
+        """把 generation 时写下的重做上下文投影成前端可用的轻量列表。"""
+        manifest = (result or {}).get("image_manifest_v2") if isinstance(result, Mapping) else {}
+        context = manifest.get("image_regen_context") if isinstance(manifest, Mapping) else {}
+        if not isinstance(context, Mapping):
+            return []
+        entries: list[dict[str, str]] = []
+        for media_id, value in context.items():
+            if not isinstance(value, Mapping):
+                continue
+            kind = str(value.get("kind") or "").strip()
+            asset_id = str(media_id or "").strip()
+            if not asset_id or kind not in {"cover", "design_main", "design_scene"}:
+                continue
+            entries.append({"media_asset_id": asset_id, "kind": kind})
+        return entries
 
     def task_preview(
         self,
@@ -14667,6 +15091,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if draft_id and draft is not None else None
                 ),
                 "media_loaded": media_loaded,
+                "image_regen": self._image_regen_entries(result),
                 "dimension_image": dimension_states.get(
                     int(item.get("id") or item.get("item_id") or 0)
                 ),
@@ -14779,6 +15204,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "media_loaded": False,
                     "sku_availability": None,
                     "dimension_image": None,
+                    "image_regen": self._image_regen_entries(result),
                     # 和 task_preview 里 media_limit=0 的分支同一口径：图片留空，
                     # 但「能不能导出」的结论要给（成品库靠它筛可发布条目）。
                     "assets": [],
@@ -14876,7 +15302,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
                 if draft is not None else None
             )
-            items[str(draft_id)] = projected
+            items[str(draft_id)] = {
+                **projected,
+                # 重做会写回预览清单并自增 revision；懒加载必须带上最新值，
+                # 否则前端下一次保存仍提交旧 revision，直接冲突。
+                "preview_revision": int((draft or {}).get("preview_revision") or 0),
+                # 懒加载分页同样要带回重做上下文，否则翻页后图片的「重做」勾选消失。
+                "image_regen": self._image_regen_entries(result),
+            }
         return {"items": items}
 
     def draft_processed_preview(
@@ -14954,6 +15387,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ),
                 "media_contract_version": media_contract_version,
                 "excluded": False,
+                "image_regen": self._image_regen_entries(result),
                 "sku_availability": self.preview_images.sku_availability_state(
                     matched_draft_id, workspace_id
                 ),
@@ -15234,6 +15668,375 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             raise ProductProcessingNotFound(str(exc)) from exc
         return self.task_preview(task_id, workspace_id=workspace_id)
 
+    def start_preview_image_regen(
+        self,
+        task_id: int,
+        draft_id: int,
+        items: Sequence[Any],
+        *,
+        workspace_id: str = "local",
+    ) -> dict[str, Any]:
+        """预检「单图/批量重做 AI 底图」：起一个后台作业，前端按 job 轮询进度。
+
+        只重做有 ``image_regen_context`` 的槽位（Hero 首图 / 设计主图 / 设计场景图）。
+        重做把原 AI 底图作为 image1 参考喂回生图接口（不从 0 重绘），再按原排版快照
+        本地重排文字——所以能换图，但不会改变组合排版。
+        """
+        from .domain.preview_images import PreviewImageManifest  # noqa: PLC0415
+
+        task = self._require_task(task_id, workspace_id)
+        if task["status"] in {"queued", "running", "paused"}:
+            raise ProductProcessingConflict("任务尚未结束，不能重做图片")
+        draft_id = int(draft_id)
+        if draft_id <= 0:
+            raise ProductProcessingValidationError("draft id must be positive")
+        item = next(
+            (
+                candidate
+                for candidate in task["items"]
+                if int(candidate.get("product_draft_id") or 0) == draft_id
+            ),
+            None,
+        )
+        if item is None:
+            raise ProductProcessingNotFound("该商品不属于此任务")
+        result = item.get("result") or {}
+        manifest_v2 = result.get("image_manifest_v2")
+        context = manifest_v2.get("image_regen_context") if isinstance(manifest_v2, Mapping) else {}
+        if not isinstance(context, Mapping) or not context:
+            raise ProductProcessingValidationError("该商品没有可重做的 AI 底图")
+        draft = self.repository.get_draft(draft_id, workspace_id=workspace_id)
+        saved = (draft or {}).get("preview_overrides") or {}
+        if not isinstance(saved, dict):
+            saved = {}
+        projected = self.preview_images.project_item_images(
+            task_id=task_id,
+            product_draft_id=draft_id,
+            result=result,
+            saved=saved,
+            workspace_id=workspace_id,
+            media_contract_version=int((draft or {}).get("media_contract_version") or 1),
+        )
+        base_manifest = PreviewImageManifest.from_value(projected.get("image_manifest") or {})
+        base_ids = list(base_manifest.carousel_asset_ids)
+
+        def media_id_of(asset_id: str) -> str:
+            row = self.preview_images.repository.get_asset(asset_id, workspace_id)
+            return str((row or {}).get("media_asset_id") or "")
+
+        resolved: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in items:
+            asset_id = str(
+                (raw.get("asset_id") if isinstance(raw, Mapping) else getattr(raw, "asset_id", ""))
+                or ""
+            ).strip()
+            prompt = str(
+                (raw.get("prompt") if isinstance(raw, Mapping) else getattr(raw, "prompt", ""))
+                or ""
+            ).strip()[:600]
+            if not asset_id or asset_id in seen:
+                continue
+            seen.add(asset_id)
+            media_id = media_id_of(asset_id)
+            if not media_id and asset_id in context:
+                media_id = asset_id
+            slot_context = context.get(media_id)
+            if not isinstance(slot_context, Mapping):
+                raise ProductProcessingValidationError("选中的图片不是 AI 底图，无法重做")
+            index = base_ids.index(asset_id) if asset_id in base_ids else -1
+            if index < 0 and media_id:
+                index = next(
+                    (
+                        position
+                        for position, value in enumerate(base_ids)
+                        if media_id_of(str(value or "")) == media_id
+                    ),
+                    -1,
+                )
+            if index < 0:
+                raise ProductProcessingValidationError("选中的图片不在当前轮播清单中，请刷新后重试")
+            resolved.append(
+                {
+                    "asset_id": asset_id,
+                    "media_id": media_id,
+                    "prompt": prompt,
+                    "index": index,
+                    "context": dict(slot_context),
+                }
+            )
+        if not resolved:
+            raise ProductProcessingValidationError("请选择要重做的图片")
+
+        job_id = uuid4().hex
+        now = time.time()
+        with self._preview_regen_jobs_lock:
+            for key in [
+                key
+                for key, value in self._preview_regen_jobs.items()
+                if now - float(value.get("updated_ts") or 0) > 7200
+            ]:
+                self._preview_regen_jobs.pop(key, None)
+            self._preview_regen_jobs[job_id] = {
+                "job_id": job_id,
+                "task_id": int(task_id),
+                "draft_id": draft_id,
+                "status": "running",
+                "total": len(resolved),
+                "done": 0,
+                "failed": 0,
+                "error": "",
+                "items": [
+                    {"asset_id": entry["asset_id"], "status": "pending", "error": ""}
+                    for entry in resolved
+                ],
+                "updated_ts": now,
+            }
+        threading.Thread(
+            target=self._run_preview_image_regen,
+            args=(
+                job_id,
+                int(task_id),
+                draft_id,
+                resolved,
+                base_manifest,
+                base_ids,
+                dict(context),
+                workspace_id,
+            ),
+            name=f"preview-regen-{job_id[:8]}",
+            daemon=True,
+        ).start()
+        return {"job_id": job_id, "status": "running", "total": len(resolved)}
+
+    def preview_image_regen_job(
+        self,
+        task_id: int,
+        draft_id: int,
+        job_id: str,
+        *,
+        workspace_id: str = "local",
+    ) -> dict[str, Any]:
+        """轮询预检重做作业进度；作业不存在或不属于该商品时 404。"""
+        with self._preview_regen_jobs_lock:
+            job = self._preview_regen_jobs.get(str(job_id or ""))
+            if (
+                job is None
+                or int(job.get("task_id") or 0) != int(task_id)
+                or int(job.get("draft_id") or 0) != int(draft_id)
+            ):
+                raise ProductProcessingNotFound("重做任务不存在或已过期")
+            return {
+                "job_id": job["job_id"],
+                "status": job["status"],
+                "total": int(job.get("total") or 0),
+                "done": int(job.get("done") or 0),
+                "failed": int(job.get("failed") or 0),
+                "error": str(job.get("error") or ""),
+                "items": [dict(entry) for entry in job.get("items") or []],
+            }
+
+    @staticmethod
+    def _regen_plan(snapshot: Mapping[str, Any]) -> Any:
+        """用生成时保存的排版快照复原 compose 所需的最小 plan。"""
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        from .domain.design_assets import ROLE_TAG  # noqa: PLC0415
+
+        accent = tuple(snapshot.get("accent") or ()) or (90, 96, 112)
+        tag_path = str(snapshot.get("tag_path") or "")
+        return SimpleNamespace(
+            copy=dict(snapshot.get("copy") or {}),
+            fonts=dict(snapshot.get("fonts") or {}),
+            suite=SimpleNamespace(key=str(snapshot.get("suite_key") or "")),
+            visual_style=SimpleNamespace(key="", accent=accent),
+            component_refs={ROLE_TAG: SimpleNamespace(path=tag_path)} if tag_path else {},
+            background_ref=None,
+        )
+
+    def _run_preview_image_regen(
+        self,
+        job_id: str,
+        task_id: int,
+        draft_id: int,
+        resolved: list[dict[str, Any]],
+        base_manifest: Any,
+        base_ids: list[str],
+        context: dict[str, Any],
+        workspace_id: str,
+    ) -> None:
+        from .domain.design_compositor import compose_overlay, compose_scene  # noqa: PLC0415
+        from .domain.preview_images import MANIFEST_KEY, PreviewImageManifest  # noqa: PLC0415
+        from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+        def mark(index: int, *, status: str, error: str = "", new_asset_id: str = "") -> None:
+            with self._preview_regen_jobs_lock:
+                job = self._preview_regen_jobs.get(job_id)
+                if job is None:
+                    return
+                if index < len(job["items"]):
+                    job["items"][index].update(
+                        {"status": status, "error": error, "new_asset_id": new_asset_id}
+                    )
+                job["done"] = int(job.get("done") or 0) + 1
+                if status == "failed":
+                    job["failed"] = int(job.get("failed") or 0) + 1
+                job["updated_ts"] = time.time()
+
+        new_ids = list(base_ids)
+        new_context = dict(context)
+        replaced: dict[str, str] = {}
+        failed = False
+        for order, entry in enumerate(resolved):
+            slot_context = entry["context"]
+            kind = str(slot_context.get("kind") or "")
+            base_path = str(slot_context.get("base_path") or "")
+            try:
+                if kind not in {"cover", "design_main", "design_scene"}:
+                    raise ValueError("该图片不支持重做")
+                if not base_path or not Path(base_path).is_file():
+                    raise ValueError("原 AI 底图已失效，请重新生成该商品")
+                user_prompt = entry["prompt"] or (
+                    "improve clarity, lighting and product fidelity, "
+                    "while keeping everything else unchanged"
+                )
+                prompt_text = (
+                    "Edit image1: keep its composition, camera angle, background, lighting, "
+                    "product pose, product scale and layout EXACTLY unchanged. Apply ONLY the "
+                    "user-requested adjustment below; it has the highest priority and must be "
+                    f"followed: {user_prompt}. "
+                    "The product's shape, color, material, structure and details must stay "
+                    "identical to image1 — do not redesign or replace the product. "
+                    "Do not add people, text, logos or watermarks. Square 1:1 e-commerce photo."
+                )
+                notes: list[str] = []
+                new_base = self._design_generate(
+                    stage=f"regen_{kind}",
+                    prompt=prompt_text,
+                    refs=[base_path],
+                    ai_notes=notes,
+                )
+                if not new_base:
+                    raise ValueError("生图接口未返回图片，请稍后重试")
+                if kind == "cover":
+                    image = new_base
+                else:
+                    plan_like = self._regen_plan(slot_context.get("plan") or {})
+                    grade = str(slot_context.get("grade") or "") or None
+                    image = (
+                        compose_overlay(new_base, plan_like, grade=grade)
+                        if kind == "design_main"
+                        else compose_scene(plan_like, new_base, inserts=(), grade=grade)
+                    )
+                if not image:
+                    raise ValueError("重排文字失败，请稍后重试")
+                asset = self.preview_images.register_generated(
+                    task_id=task_id,
+                    product_draft_id=draft_id,
+                    workspace_id=workspace_id,
+                    media=GeneratedMedia(
+                        stage=f"regen_{kind}",
+                        content=bytes(image),
+                        content_type="image/jpeg",
+                        suffix=".jpg",
+                        provider="ai-photo",
+                        model="regen",
+                        reference_count=1,
+                    ),
+                )
+                new_asset_id = str(asset.get("id") or "")
+                new_media_id = str(asset.get("media_asset_id") or "")
+                if not new_asset_id:
+                    raise ValueError("重做图片注册失败，请稍后重试")
+                new_ids[entry["index"]] = new_asset_id
+                replaced[str(entry["asset_id"])] = new_asset_id
+                base_new = self._save_regen_base(new_base, workspace_id)
+                new_context.pop(entry["media_id"], None)
+                if new_media_id:
+                    new_context[new_media_id] = {
+                        **slot_context,
+                        "base_path": base_new or base_path,
+                    }
+                mark(order, status="completed", new_asset_id=new_asset_id)
+            except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮其余重做
+                failed = True
+                mark(order, status="failed", error=str(exc)[:200])
+
+        if new_ids != base_ids:
+            try:
+                manifest = PreviewImageManifest(
+                    main_asset_id=new_ids[0] if new_ids else "",
+                    carousel_asset_ids=tuple(new_ids),
+                    detail_asset_ids=base_manifest.detail_asset_ids,
+                    library_asset_ids=base_manifest.library_asset_ids,
+                    semantic_asset_ids={
+                        slot: replaced.get(str(value or ""), str(value or ""))
+                        for slot, value in (base_manifest.semantic_asset_ids or {}).items()
+                    },
+                )
+                draft = self.repository.get_draft(draft_id, workspace_id=workspace_id)
+                saved = (draft or {}).get("preview_overrides") or {}
+                if not isinstance(saved, dict):
+                    saved = {}
+                overrides = dict(saved)
+                overrides[MANIFEST_KEY] = manifest.as_dict()
+                self.preview_images.save_preview(
+                    task_id,
+                    [
+                        {
+                            "product_draft_id": draft_id,
+                            "expected_preview_revision": int(
+                                (draft or {}).get("preview_revision") or 0
+                            ),
+                            "overrides": overrides,
+                        }
+                    ],
+                    workspace_id=workspace_id,
+                )
+                self._persist_regen_context(task_id, draft_id, new_context, workspace_id)
+            except Exception as exc:  # noqa: BLE001 - 写入失败要把原因带给前端
+                with self._preview_regen_jobs_lock:
+                    job = self._preview_regen_jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "failed"
+                        job["error"] = str(exc)[:300]
+                        job["updated_ts"] = time.time()
+                return
+        with self._preview_regen_jobs_lock:
+            job = self._preview_regen_jobs.get(job_id)
+            if job is not None:
+                job["status"] = "partial" if failed else "completed"
+                job["updated_ts"] = time.time()
+
+    def _persist_regen_context(
+        self,
+        task_id: int,
+        draft_id: int,
+        context: Mapping[str, Any],
+        workspace_id: str,
+    ) -> None:
+        """把最新的重做上下文写回任务结果，保证下一轮仍能按新媒体 id 重做。"""
+        rows = self.repository.get_task_items_by_draft_ids(task_id, [int(draft_id)])
+        if not rows:
+            return
+        row = rows[0]
+        result = row.get("result") or {}
+        if not isinstance(result, dict):
+            return
+        manifest = result.get("image_manifest_v2")
+        if not isinstance(manifest, dict):
+            manifest = {}
+        manifest["image_regen_context"] = dict(context)
+        result["image_manifest_v2"] = manifest
+        self.repository.update_item_progress(
+            task_id,
+            int(row.get("id") or 0),
+            status=str(row.get("status") or "completed"),
+            reason=str(row.get("reason") or ""),
+            result=result,
+            workspace_id=workspace_id,
+        )
+
     def upload_preview_image(
         self,
         task_id: int,
@@ -15381,7 +16184,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             except (TypeError, ValueError):
                 continue
             mode = str(raw_mode or "").strip().lower()
-            if draft_id not in allowed or mode not in {"source", "main", "auto"}:
+            if draft_id not in allowed or mode not in {"source", "main", "auto", "ai"}:
                 continue
             try:
                 draft = self.get_draft(draft_id, workspace_id)
@@ -15391,6 +16194,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if str(overrides.get("variant_image_mode") or "") == mode:
                 continue
             overrides["variant_image_mode"] = mode
+            self.repository.save_draft_preview_overrides(
+                draft_id, overrides, workspace_id=workspace_id
+            )
+            updated += 1
+        return updated
+
+    def _apply_sku_source_strictness(
+        self,
+        strict: Any,
+        drafts: list[dict[str, Any]],
+        *,
+        workspace_id: str = "local",
+    ) -> int:
+        """把「严格使用原 SKU 原图」开关写入草稿预检覆盖（``strict_sku_source``）。
+
+        处理设置页勾选后提交：``True`` 表示导出时只有「本身 1:1、最小边 ≥ 800 且无中文」的
+        规格原图才可用，否则回退商品主图；``False``（默认）表示非 1:1 / 偏小的规格原图在
+        导出时物理规范化到 800×800 后仍用原图。写入后导出侧据此决定是否做规范化兜底。
+        返回实际写入的草稿数。
+        """
+        if strict is None:
+            return 0
+        allowed = {int(draft["id"]) for draft in drafts}
+        updated = 0
+        for draft in drafts:
+            draft_id = int(draft["id"])
+            if draft_id not in allowed:
+                continue
+            overrides = dict(draft.get("preview_overrides") or {})
+            desired = bool(strict)
+            if "strict_sku_source" in overrides and bool(overrides.get("strict_sku_source")) == desired:
+                continue
+            overrides["strict_sku_source"] = desired
             self.repository.save_draft_preview_overrides(
                 draft_id, overrides, workspace_id=workspace_id
             )
@@ -15439,7 +16275,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     merged.append(key)
                     merged_set.add(key)
                     changed = True
-            if str(overrides.get("variant_image_mode") or "") != "source":
+            if str(overrides.get("variant_image_mode") or "") not in {"source", "ai"}:
                 overrides["variant_image_mode"] = "source"
                 changed = True
             if not changed:
@@ -15459,6 +16295,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         force: bool = False,
         persist: bool = True,
         skip_text_check: bool = False,
+        strict_sku_source: bool = False,
     ) -> dict[str, Any]:
         """处理设置页级「SKU 规格图可用性判断」（严格口径 + 并行 OCR）。
 
@@ -15470,18 +16307,23 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
           对应的规格图，已删除 SKU 的历史绑定不计入；
         - 有规格图的 SKU 数 ≥ ``_SKU_AVAILABILITY_MAX_IMAGES``（50）的链接直接跳过，
           除非 ``force=True``（前台「强制检测」入口）；
-        - 严格口径：所有规格图都不含中文才算可用；任一张检出中文、或 OCR 推理失败
-          （返回 ``None``）都判为不可用，不显示标签；
-        - 尺寸口径：店小秘「变种预览图」列（即导出的规格原图列）强制 1:1，任一张规格
-          原图非 1:1（按宽高比，容差见 ``domain.sku_availability.SQUARE_TOLERANCE_RATIO``）
-          即落 ``not_square_image`` 判不可用，导出回退商品主图（我们生成的方图），
-          并跳过该链接的 OCR；
+        - 中文口径：所有规格图都不含中文才算可用；任一张检出中文、或 OCR 推理失败
+          （返回 ``None``）都判为不可用，不显示标签（``failed`` 仅在 ``strict_sku_source``
+          下判死，宽松模式下按「检测不完整」放行，见下）；
+        - 尺寸口径：店小秘「变种预览图」列（即导出的规格原图列）强制 1:1 且最小边 ≥ 800，
+          但**宽松（默认）模式不再据此判死**：非 1:1 或 ≥800 不满足的规格原图会在导出时
+          物理规范化到 800×800（非方图白底补方 + LANCZOS），因此宽松模式照常进 OCR、
+          照常可用；命中的变种记入 ``needs_normalize_variant_keys``（非 1:1 另记
+          ``not_square_variant_keys``）供前端与导出侧消费；
+        - ``strict_sku_source=True``（前端「严格使用原 SKU 原图」）：只有规格原图本身合格
+          （1:1、最小边 ≥ 800 且无中文）才用原图；任一尺寸不合格即落 ``unavailable`` +
+          ``reason=not_square_image`` 并跳过 OCR，导出回退商品主图（我们生成的方图）；
         - 所有图片一次性提交线程池并行 OCR，实际并发受 ocr_gate 推理上限约束；
-        - ``skip_text_check=True``（前端「跳过中文检测」）：只做零成本的 1:1 尺寸口径判断，
-          完全跳过中文 OCR（实测约 277ms/张，4 并发下 1400 张约 98 秒），据此落
-          ``clean`` + ``reason=text_check_skipped``（并在结论里留下 ``text_check_skipped``
-          标记），导出侧因此按「规格原图可用」处理；非 1:1 仍照常拦住，保住店小秘
-          「变种预览图必须方图，否则整单拒收」这条硬合规。
+        - ``skip_text_check=True``（前端「跳过中文检测」）：只做零成本尺寸判断、完全跳过
+          中文 OCR（实测约 277ms/张，4 并发下 1400 张约 98 秒），据此落 ``clean`` +
+          ``reason=text_check_skipped``（并在结论里留下 ``text_check_skipped`` 标记），导出侧
+          因此按「规格原图可用」处理；宽松模式即使非 1:1 / 偏小也照常放行（导出会规范化），
+          严格模式仍照常拦住，保住店小秘「变种预览图必须方图且够大，否则整单拒收」这条硬合规。
         - 返回 ``chinese_variant_keys``（检出中文的变种导出键）与 ``all_sku_chinese``
           （全部有图 SKU 都含中文），供前端「优化链接 SKU」决定剔除哪些变种；
         - 另返回 ``not_square_variant_keys``（规格原图非 1:1 的变种导出键），供前端提示
@@ -15536,24 +16378,43 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if not sku_targets:
                 plan.update(status="unavailable", reason="no_sku_image")
                 continue
-            # 店小秘要求「变种预览图必须为 1:1 尺寸」，而导出的该列正是 SKU 规格原图：
-            # 任一规格原图非 1:1 都会被店小秘整单拒收。命中即判不可用（导出回退商品主图，
-            # 主图由我们按 2048x2048 方图生成，天然满足 1:1），并跳过 OCR——反正不用原图了。
-            not_square_views = [
-                view for view in ready_views if not sku_availability_domain.is_square_view(view)
+            # 店小秘要求「变种预览图必须为 1:1 且最小边 ≥ 800」，而导出的该列正是 SKU 规格原图。
+            # 宽松（默认）模式不再据此判死：命中的规格原图在导出时会物理规范化到 800×800
+            # （非方图白底补方、偏小用 LANCZOS 放大），照常进 OCR、照常可用；只在结论里记下
+            # 需要规范化的变种键。严格模式（用户勾选「严格使用原 SKU 原图」）下才判不可用、
+            # 回退商品主图并跳过 OCR——反正不用原图了。
+            defective_views = [
+                view for view in ready_views if sku_availability_domain.needs_normalize_view(view)
             ]
-            if not_square_views:
-                plan["not_square_variant_keys"] = sorted(
+            if defective_views:
+                plan["needs_normalize_variant_keys"] = sorted(
                     {
                         str(self._sku_view_variant_key(view, raw) or "")
-                        for view in not_square_views
+                        for view in defective_views
                     }
                     - {""}
                 )
-                plan.update(status="unavailable", reason="not_square_image")
-                continue
+                plan["not_square_variant_keys"] = sorted(
+                    {
+                        str(self._sku_view_variant_key(view, raw) or "")
+                        for view in defective_views
+                        if not sku_availability_domain.is_square_view(view)
+                    }
+                    - {""}
+                )
+                if strict_sku_source:
+                    plan.update(status="unavailable", reason="not_square_image")
+                    continue
             plan["status"] = "pending"
             plan["_sku_keys"] = {key for _asset_id, key in sku_targets if key}
+            # 记录每个变种的图幅尺寸：检测结论要给「中文框能否裁开」下判断，靠的就是它。
+            plan["_view_sizes"] = {
+                str(self._sku_view_variant_key(view, raw) or ""): (
+                    int(view.get("width") or 0), int(view.get("height") or 0),
+                )
+                for view in ready_views
+                if str(self._sku_view_variant_key(view, raw) or "")
+            }
             if skip_text_check:
                 # 只判尺寸、跳过中文 OCR：不再进 OCR 队列，收尾处按「尺寸口径可用」定论。
                 plan["text_check_skipped"] = True
@@ -15561,6 +16422,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             tasks.extend(
                 (draft_id, asset_id, variant_key) for asset_id, variant_key in sku_targets
             )
+
+        # 落 pending_sync 的链接是因为规格图还没物化完；检测本身不会推进物化，
+        # 这里补一次触发，让这批链接在后台同步完成后经 _after_media_materialized 自动补判。
+        if any(plan["status"] == "pending_sync" for plan in plans):
+            self._launch_media_materialization(workspace_id)
 
         if tasks:
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
@@ -15585,14 +16451,37 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     plan["chinese"].extend(str(item) for item in outcome.get("chinese") or [])
                     if variant_key:
                         plan["_chinese_keys"].add(variant_key)
+                    # 留下中文框公式 `x0,y0,x1,y1`：导出侧据此在不含中文的区域里裁出
+                    # 最大正方形，把「检出中文 = 整条回退主图」救济成「保留规格原图」。
+                    boxes = outcome.get("chinese_boxes") or []
+                    if variant_key and boxes:
+                        plan["_text_boxes"][variant_key] = "|".join(
+                            ",".join(str(int(value)) for value in box) for box in boxes
+                        )
 
         for plan in plans:
             sku_keys = plan.pop("_sku_keys", set())
             chinese_keys = plan.pop("_chinese_keys", set())
+            text_boxes = plan.pop("_text_boxes", {})
+            view_sizes = plan.pop("_view_sizes", {})
             # 该链接所有有规格图的 SKU 都检出中文：不做 SKU 级剔除（否则整条商品在导出
             # 表格里消失），改为回退商品主图。前端据此决定是否提交剔除键。
             plan["all_sku_chinese"] = bool(sku_keys) and sku_keys <= chinese_keys
             plan["chinese_variant_keys"] = sorted(chinese_keys)
+            # 中文框只有「知道文字压在哪」的变种才有；导出侧据此尝试避让裁剪。
+            plan["sku_text_boxes"] = text_boxes
+            plan["text_box_variant_keys"] = sorted(text_boxes)
+            # 框已知但裁不出可用正方形（中文铺满、硬裁会切掉主体）的变种：导出与预检
+            # 都按「用商品主图」处理，界面上也据此提示，避免显示了原图却以为裁过。
+            uncropable: list[str] = []
+            for key, raw_boxes in text_boxes.items():
+                width, height = view_sizes.get(key, (0, 0))
+                if width <= 0 or height <= 0:
+                    continue
+                boxes = sku_availability_domain.parse_boxes(raw_boxes)
+                if boxes and find_text_free_square(width, height, boxes) is None:
+                    uncropable.append(key)
+            plan["uncropable_variant_keys"] = sorted(uncropable)
             if plan["status"] != "pending":
                 continue
             if plan.get("text_check_skipped"):
@@ -15601,10 +16490,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 # 标记与 reason，便于事后分辨「真的没检出中文」与「根本没检」。
                 plan.update(status="clean", clean=True, reason="text_check_skipped")
                 continue
-            if plan["failed"]:
-                plan.update(status="unavailable", reason="text_check_failed")
-            elif plan["chinese"]:
+            if plan["chinese"]:
+                # 检出中文：无论宽严都用主图（中文水印不能进店小秘表格）。
                 plan.update(status="unavailable", reason="chinese_detected")
+            elif plan["failed"] and strict_sku_source:
+                # 严格模式：OCR 推理失败即视为「无法确认干净」，判不可用回退主图。
+                plan.update(status="unavailable", reason="text_check_failed")
+            elif plan["failed"]:
+                # 宽松模式：OCR 失败只代表「没检全」，不能据此判死。落 clean 但保留
+                # text_check_incomplete 原因，便于事后分辨「真的没检出中文」与「部分没检」。
+                plan.update(status="clean", clean=True, reason="text_check_incomplete")
             else:
                 plan.update(status="clean", clean=True)
             plan["chinese"] = plan["chinese"][:5]
@@ -15633,6 +16528,105 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "pending_sync": sum(1 for plan in plans if plan["status"] == "pending_sync"),
             },
         }
+
+    def sku_export_image_preview(
+        self, draft_id: int, variant_key: str, *, workspace_id: str = "local",
+        mode: str | None = None,
+    ) -> tuple[bytes, str]:
+        """按导出时的同一套规则生成「该 SKU 实际会写进表格的图」，供预检页直接核对。
+
+        此前预检页只能显示规格原图，裁剪效果必须导出后打开表格才看得到；效果差时白跑
+        一次导出。这里复用导出侧的避让裁剪与整条链接统一缩放，返回 JPEG 字节。
+
+        取值顺序与导出侧一致：人工换图 > 规格原图（含避让裁剪）。统一缩放基准按该链接
+        全部可裁剪变种重新计算，与导出时相同，因此预览图就是最终图。
+
+        ``mode`` 为预检页当前选择的规格图策略（可能只是本地编辑、尚未落库），缺省沿用
+        草稿里已保存的策略；这样切到「AI 生成图」后缩略图立刻按重绘口径出图。
+        """
+        draft = self.get_draft(draft_id, workspace_id)
+        overrides = draft.get("preview_overrides") or {}
+        if not isinstance(overrides, Mapping):
+            overrides = {}
+        explicit_mode = str(mode or "").strip().lower()
+        if explicit_mode not in {"auto", "source", "main", "ai"}:
+            explicit_mode = ""
+        manual = str((overrides.get("variant_image_urls") or {}).get(variant_key) or "").strip()
+        if manual and is_safe_external_url(manual):
+            fetched = self.preview_images.public_image_fetcher(manual)
+            return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+
+        # 「检测不通过」的规格图走 AI 重绘：命中缓存直接返回，未生成则现场生成一次并落盘
+        # （导出复用同一份缓存）；重绘失败/校验不通过时回退下面的避让裁剪。
+        try:
+            redrawn = self.preview_images.sku_redraw_preview(
+                draft_id, variant_key, workspace_id, mode=explicit_mode or None,
+            )
+        except Exception:  # noqa: BLE001 - 重绘只是增益，任何异常都回退裁剪
+            redrawn = None
+        if redrawn:
+            return redrawn, "image/jpeg"
+
+        mode = explicit_mode or str(overrides.get("variant_image_mode") or "auto").strip().lower()
+        if mode in {"ai", "main"}:
+            # ai 模式：导出时全部 SKU 用 AI 重绘成品替代，未生成 / 生成失败回退商品主图，
+            # 绝不回退规格原图或避让裁剪结果。这里的预览与导出保持一致。
+            # main 模式：整条链接全部用商品主图替代。
+            main = str(overrides.get("main_image") or "").strip()
+            if not main:
+                main = self.preview_images._source_main_fallback(
+                    draft_id, draft, workspace_id,
+                )
+            if main and is_safe_external_url(main):
+                fetched = self.preview_images.public_image_fetcher(main)
+                return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+            raise ProductProcessingNotFound("variant image unavailable")
+
+        # 重绘没成：裁不动的变种（中文铺满的信息图）导出侧本来就改用商品主图，这里照实
+        # 返回主图，避免预览显示一张带中文的原图、导出却给主图。
+        stored = sku_availability_domain.load(draft.get("sku_availability_raw"))
+        uncropable = set(
+            sku_availability_domain.uncropable_variant_keys(stored) if stored else []
+        )
+        if variant_key in uncropable:
+            main = str(overrides.get("main_image") or "").strip()
+            if not main:
+                main = self.preview_images._source_main_fallback(
+                    draft_id, draft, workspace_id,
+                )
+            if main and is_safe_external_url(main):
+                fetched = self.preview_images.public_image_fetcher(main)
+                return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+
+        raw_payload = draft.get("raw_payload") or {}
+        if not isinstance(raw_payload, Mapping):
+            raw_payload = {}
+        records = [
+            record
+            for record in (raw_payload.get("source_variant_records") or [])
+            if isinstance(record, Mapping) and variant_export_key(record) == variant_key
+        ]
+        if not records:
+            raise ProductProcessingNotFound("variant not found")
+        source = str(records[0].get("image_url") or "").strip()
+        if not source or not is_safe_external_url(source):
+            raise ProductProcessingNotFound("variant image unavailable")
+        content = bytes(self.preview_images.public_image_fetcher(source).content)
+
+        # 中文框：优先用已落库的检测结论，缺失时现场跑一次 OCR（不落库，避免预览改动判定）。
+        boxes = sku_availability_domain.text_boxes_for(stored, variant_key)
+        if boxes is None:
+            outcome = inspect_sku_text(content) or {}
+            boxes = outcome.get("chinese_boxes") or [] if outcome.get("chinese") else []
+
+        # 统一缩放基准：取该链接全部可裁剪变种裁剪后短边的最小值，与导出侧口径一致。
+        reference = self.preview_images.sku_scale_reference(draft, workspace_id)
+        normalized = preview_image_service._normalize_sku_image_800(
+            content, text_boxes=boxes or None, reference_short_side=reference,
+        )
+        if not normalized:
+            return content, "image/jpeg"
+        return normalized, "image/jpeg"
 
     @staticmethod
     def _sku_availability_fingerprint(sku_views: list[dict[str, Any]]) -> str:
@@ -15781,8 +16775,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "all_sku_chinese": False,
             # 规格原图不是 1:1（店小秘「变种预览图」列强制方图）的 SKU 变种导出键。
             "not_square_variant_keys": [],
+            # 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。
+            "needs_normalize_variant_keys": [],
+            # 中文文字框：键=变种导出键，值="x0,y0,x1,y1|x0,y0,x1,y1"（原图像素）。
+            # 导出侧据此在不含中文的区域裁出最大正方形，避免整条回退商品主图。
+            "sku_text_boxes": {},
+            "text_box_variant_keys": [],
+            # 文字框存在但「裁不出可用正方形」的变种：这类规格图（多为尺寸/卖点信息图）
+            # 中文铺满，硬裁会切掉主体，导出与预览都改用商品主图。
+            "uncropable_variant_keys": [],
             "_sku_keys": set(),
             "_chinese_keys": set(),
+            "_text_boxes": {},
+            "_view_sizes": {},
             "fingerprint": "",
             "scope_relaxed": False,
         }
@@ -16405,10 +17410,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 overrides.get(MANIFEST_KEY)
             ).as_dict()
         # SKU 规格图导出策略（source=用规格原图 / main=统一用商品主图 / auto=按可用性
-        # 判断结论自动选）。显式保存，使「使用原图」「自动」可以覆盖此前选择。
+        # 判断结论自动选 / ai=全部用 AI SKU 生成图替代）。显式保存，使「使用原图」「自动」
+        # 「AI 生成图」可以覆盖此前选择。
         variant_image_mode = str(overrides.get("variant_image_mode") or "").strip().lower()
-        if variant_image_mode in {"source", "main", "auto"}:
+        if variant_image_mode in {"source", "main", "auto", "ai"}:
             cleaned["variant_image_mode"] = variant_image_mode
+        # 「严格使用原 SKU 原图」开关：仅在显式设置时保存（缺省=宽松）。导出侧据此决定
+        # 非 1:1 / 偏小的规格原图是规范化后仍用原图，还是回退商品主图。
+        if "strict_sku_source" in overrides:
+            cleaned["strict_sku_source"] = bool(overrides.get("strict_sku_source"))
         # 被整行剔除的 SKU 规格键：去重保序后显式保存，导出时据此过滤变种行。
         raw_excluded = overrides.get("excluded_variant_keys") or []
         if isinstance(raw_excluded, (list, tuple)):
@@ -17310,6 +18320,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         batch_image_prompt=item_image_prompt,
                         panel_plan_override=item_panel_plan,
                     ),
+                    draft_id=int(item["product_draft_id"]),
                 )
             except _TaskControlStopped:
                 # 暂停/取消：本条目保持原状态（pending/running），等待恢复后断点续跑；
@@ -17550,6 +18561,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 补跑轮仍在进行时不入队，等最后终态。
             self._enqueue_failure_diagnostics(task_id, workspace_id)
         self._cleanup_terminal_billing_state(task_id)
+        # SKU 规格图重做属于「生图环节」：批次出图完成后按整批链接规划并生成（后台执行，
+        # 预检单图/导出直接复用缓存），不再等用户打开预检页点确认才现场生图。
+        if not preflight_only:
+            self._launch_task_sku_redraws(task_id, workspace_id)
         # 本地 AI 处理日志：批次终态汇总（成功/失败/跳过/待关注 + 产物文件）。
         try:
             _state = dict(settings.get("_auto_repull") or {})
@@ -17566,6 +18581,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001
             pass
         return completed_task
+
+    def _launch_task_sku_redraws(self, task_id: int, workspace_id: str) -> None:
+        """任务出图完成后按批次预热 SKU 重绘图（后台线程，失败不影响任务终态）。
+
+        与「导出预检时现场生成」相比，放在这里的好处是：SKU 可用性检测在开始处理前已
+        完成，出图结束即可按整批链接四宫格规划生成；预检页打开时成品已在缓存里，导出
+        回填直接复用，不再让用户等待生图。同一任务只跑一份，重试/补跑不会重复占用额度。
+        """
+        key = int(task_id)
+        def _run() -> None:
+            try:
+                count = self.preview_images.redraw_task_sku_images(
+                    key, workspace_id=workspace_id
+                )
+                if count:
+                    business_logger("ai_processing").info(
+                        "SKU 规格图生成完成 | task_id=%s | 成品数=%s", key, count
+                    )
+            except Exception:  # noqa: BLE001 - 预热失败只影响体验，预检仍可现场生成
+                _LOGGER.warning("sku redraw warmup failed task=%s", key, exc_info=True)
+            finally:
+                with self._task_sku_redraw_lock:
+                    self._task_sku_redraw_workers.pop(key, None)
+
+        with self._task_sku_redraw_lock:
+            current = self._task_sku_redraw_workers.get(key)
+            if current is not None and current.is_alive():
+                return
+            worker = threading.Thread(
+                target=_run, daemon=True, name=f"pp-sku-redraw-{key}"
+            )
+            self._task_sku_redraw_workers[key] = worker
+        worker.start()
 
     def _enqueue_failure_diagnostics(self, task_id: int, workspace_id: str) -> None:
         """把任务终态失败明细写入本地 outbox（由后台分发器上传服务器）。
@@ -18012,6 +19060,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         item_id: int,
         workspace_id: str,
         operation: Callable[[], dict[str, Any]],
+        draft_id: int | None = None,
     ) -> dict[str, Any]:
         """Run one long item while keeping its employee-visible stage fresh."""
         stage = "AI 文本与图片处理"
@@ -18025,15 +19074,33 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         stopped = threading.Event()
         started_at = time.monotonic()
 
+        def _generated_media_count() -> int:
+            """本条目已经落库的图片数：心跳里带上出图进度，用户能看到「正在逐张出图」。"""
+            if not draft_id:
+                return 0
+            try:
+                assets = self.preview_images.repository.list_assets_for_drafts(
+                    task_id, workspace_id, [int(draft_id)]
+                )
+            except Exception:  # noqa: BLE001 心跳是观测辅助，读失败不打断业务
+                return 0
+            return len(assets.get(int(draft_id)) or [])
+
         def _heartbeat() -> None:
             while not stopped.wait(_TASK_HEARTBEAT_SECONDS):
                 elapsed_seconds = max(1, round(time.monotonic() - started_at))
+                media_count = _generated_media_count()
+                stage_text = (
+                    f"{stage}中 · 已出图 {media_count} 张"
+                    if media_count
+                    else f"{stage}中 · 文本与提示词阶段"
+                )
                 try:
                     self.repository.update_item_progress(
                         task_id,
                         item_id,
                         status="running",
-                        reason=f"{stage}中 · 心跳正常 · 已持续 {elapsed_seconds} 秒",
+                        reason=f"{stage_text} · 心跳正常 · 已持续 {elapsed_seconds} 秒",
                         workspace_id=workspace_id,
                     )
                 except Exception:
@@ -18779,21 +19846,26 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             )
         )
         source_detail_image_urls = self._url_list(raw.get("source_detail_image_urls"))
-        # 尺寸图复用与 AI 生图并行预取：详情图末尾两张优先，再补一张图库图，
-        # 避免尺寸图只挂在轮播/图库、详情为空时整条链接漏掉复用。
+        # 尺寸图复用与 AI 生图并行预取：详情图末尾三张优先（多数链接把尺寸图放末尾），
+        # 再补前 8 张——实测不少链接把尺寸图放在详情前几张，只扫末尾会整条漏掉。
+        # 预取与 4 分钟级的 AI 生图并行，多识别几张不拉长主链路。
         prefetch_urls = list(
             dict.fromkeys(
                 [
-                    *source_detail_image_urls[-2:],
+                    *source_detail_image_urls[-3:],
+                    *source_detail_image_urls[:8],
                     *(source_image_urls[1:][-1:] if len(source_image_urls) > 1 else []),
                 ]
             )
         )
+        # 设计/精选模式不一定带 four_grid，但同样需要尺寸卡与改版图，因此不再限定 scope。
         if (
             not preflight_only
-            and "four_grid" in scope
             and prefetch_urls
-            and _as_bool(settings.get("dimension_card"), default=True)
+            and (
+                _as_bool(settings.get("dimension_card"), default=True)
+                or _as_bool(settings.get("dimension_chart_rework"), default=True)
+            )
         ):
             self._start_dimension_prefetch(
                 task_id,
@@ -19130,7 +20202,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     for value in candidate.get("detail_image_paths") or []
                     if str(value).strip()
                 ]
-                if (not need_grid or len(receipt_grid) == 4) and (
+                if (not need_grid or len(receipt_grid) >= 4) and (
                     not need_detail or bool(receipt_details)
                 ):
                     images_receipt_output = dict(candidate)
@@ -19142,13 +20214,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         media_executor = None
         grid_future = None
-        direct_detail_future = None
         media_stage_started = 0.0
         media_ai_notes: list[str] = []
         if (need_grid or (need_detail and not marketing_enabled)) and images_receipt_output is None:
             # 检查点：任务被暂停/取消时不再启动图片生成（含 4K/普通四宫格/详情图）。
             self._raise_if_task_stopped(task_id, workspace_id)
-            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
             media_executor = ThreadPoolExecutor(max_workers=1)
             media_stage_started = time.perf_counter()
@@ -19213,22 +20283,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     vision_subject,
                     **media_kwargs,
                 )
-            elif not marketing_enabled:
-                direct_detail_future = _submit_with_context(
-                    media_executor,
-                    self._generate_detail_photo,
-                    task_id,
-                    draft["id"],
-                    detail_reference_values,
-                    title=title,
-                    description=description,
-                    category=category,
-                    raw=raw,
-                    vision_identity=vision_identity,
-                    ai_notes=media_ai_notes,
-                    workspace_id=workspace_id,
-                    batch_image_prompt=batch_image_prompt,
-                )
+            # 详情图不在此提前提交 AI：详情图默认走本地拼接（0 AI 调用），只有本地合成
+            # 失败才回退 AI。提前提交会白烧一笔 AI 费用并长时间占用全局生图信号量，
+            # 拖垮同批四宫格的主图产出。
         dimension_repository = getattr(self, "dimension_templates", None)
         dimension_template = (
             dimension_repository.resolve(raw, title, workspace_id=workspace_id)
@@ -19515,8 +20572,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             and media_executor is None
             and images_receipt_output is None
         ):
-            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
-
             media_executor = ThreadPoolExecutor(max_workers=1)
             media_stage_started = time.perf_counter()
             if need_grid:
@@ -19568,22 +20623,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         mahjong_mode=bool(settings.get("mahjong_mode")),
                         mahjong_render=str(settings.get("mahjong_render") or "ai"),
                     )
-            elif need_detail and not marketing_enabled:
-                direct_detail_future = _submit_with_context(
-                    media_executor,
-                    self._generate_detail_photo,
-                    task_id,
-                    draft["id"],
-                    detail_reference_values,
-                    title=title,
-                    description=description,
-                    category=category,
-                    raw=raw,
-                    vision_identity=vision_identity,
-                    ai_notes=media_ai_notes,
-                    workspace_id=workspace_id,
-                    batch_image_prompt=batch_image_prompt,
-                )
+            # 详情图不在此提前提交 AI：与上方说明一致，改为本地拼接优先、失败再回退 AI。
 
         # 标题/描述/尺寸来自主文本请求；大量或漏翻规格由同一计费阶段分批补齐。
         variant_value_translations: dict[str, str] = dict(
@@ -19634,7 +20674,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 图片编排与尺寸/规格补全并行。普通新任务固定一张四宫格，历史任务仍兼容
         # 旧的 1 / 2 / 4 设置；精品任务由专用单次 4K 四宫格流水线处理。
         # 详情图优先由轮播图本地合成，只有本地合成不可用时才回退 AI 详情图生成。
-        grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+        # 四格只要求「至少 4 张」：精品/精选处理会在 4 张底图后追加营销图或设计图，
+        # 用 != 4 会把 5~7 张的成品误判成「轮播未完成」并转失败。
+        grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
         image_failure_detail = ""
         if need_grid and not images_receipt_hit:
             if grid_future is not None:
@@ -19691,7 +20733,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             provider_attempts["four_grid"] = grid_output.attempt_count
             provider_status_classes["four_grid"] = grid_output.provider_status_class
             stage_timings_ms.update(grid_output.stage_timings_ms)
-            grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+            grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
             if grid_incomplete:
                 # 轮播图未凑满 4 张（含生成超时 / 本地质量门未过 / 槽位重绘失败）：
                 # 不再静默放行成 completed。保留可用图供预检查看，但任务转
@@ -19731,8 +20773,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         grid_source_fallback = (
             str(provider_status_classes.get("four_grid") or "") == "source_fallback"
         )
-        # 详情图（2026-12-03 改版）：描述→画面→一张无文字 AI 整图；AI 全失败兜底
-        # 最清晰实拍大图（不拼贴不加字）。detail_images:ai 只在真 AI 出图时记。
+        # 详情图：默认本地拼接（0 AI 调用）——把已生成的四宫格分图/4 张独立方图用
+        # Pillow 拼成一张 1024 详情海报；只有本地合成失败才回退 AI 单图生成。
+        # detail_images:ai 只在真 AI 出图时记。
         detail_images_via_ai = False
         if need_detail and not images_receipt_hit and not grid_incomplete:
             # 检查点：任务被暂停/取消时不再生成详情图。
@@ -19746,24 +20789,40 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 detail_incomplete = False
                 ai_notes.append("detail_images:deferred:marketing-budget-priority")
             else:
-                detail_via_ai = False
-                if direct_detail_future is not None:
-                    # 详情图生成在独立线程中推进；被中止的 future 抛出的
-                    # _TaskControlStopped 在此自然冒泡。
-                    try:
-                        detail_image_paths, detail_via_ai = direct_detail_future.result()
-                    finally:
-                        if media_executor is not None:
-                            media_executor.shutdown(wait=True)
-                            media_executor = None
-                    ai_notes.extend(media_ai_notes)
-                    record_stage("detail_generation", media_stage_started)
-                else:
+                # 本地拼接优先：详情图必须由本次生成的图片拼成（用户明确要求），
+                # 因此来源顺序为「四宫格/4 张独立图的分图 → 轮播媒体 → 原始参考图」。
+                # 旧实现同样是 grid_carousel_media or grid_image_paths；detail_reference_values
+                # 只在没有生成图时兜底，避免退回到拿原始图拼贴。
+                detail_source_values = (
+                    grid_carousel_media
+                    or grid_image_paths
+                    or detail_reference_values
+                )
+                stage_started = time.perf_counter()
+                detail_image_paths = self._generate_detail_images_local(
+                    task_id,
+                    draft["id"],
+                    detail_source_values,
+                    title,
+                    category,
+                    target_language,
+                    ai_notes,
+                    workspace_id=workspace_id,
+                )
+                record_stage("local_detail", stage_started)
+                if (
+                    not detail_image_paths
+                    and not grid_source_fallback
+                    and not settings.get("designer_mode")  # 设计链路自带细节图，不必再花一次 AI
+                ):
+                    # 本地合成未产出才调用 AI；留下明确标记，便于按 ai_notes 排查降本。
+                    ai_notes.append("detail_images:ai_fallback")
+                    self._raise_if_task_stopped(task_id, workspace_id)
                     stage_started = time.perf_counter()
                     detail_image_paths, detail_via_ai = self._generate_detail_photo(
                         task_id,
                         draft["id"],
-                        detail_reference_values or grid_carousel_media or grid_image_paths,
+                        detail_source_values,
                         title=title,
                         description=description,
                         category=category,
@@ -19774,7 +20833,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         batch_image_prompt=batch_image_prompt,
                     )
                     record_stage("detail_photo", stage_started)
-                detail_images_via_ai = detail_via_ai
+                    detail_images_via_ai = detail_via_ai
         if grid_image_paths:
             ai_notes.append(
                 "premium_images:ai"
@@ -19785,7 +20844,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append("detail_images:ai")
         detail_incomplete = bool(need_detail and not detail_image_paths)
         detail_failure_detail = self._latest_ai_failure_detail(ai_notes) if detail_incomplete else ""
-        grid_incomplete = bool(need_grid and len(grid_image_paths) != 4)
+        grid_incomplete = bool(need_grid and len(grid_image_paths) < 4)
+        # 底图张数（设计师模式会在其后追加设计图，不能让 7 张误判轮播未完成）。
+        base_grid_count = len(grid_image_paths)
         if detail_incomplete:
             ai_notes.append("detail_images:incomplete")
             if detail_failure_detail:
@@ -19794,7 +20855,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if (
             not images_receipt_hit
             and images_receipt_input
-            and (not need_grid or len(grid_image_paths) == 4)
+            and (not need_grid or base_grid_count >= 4)
             and (not need_detail or bool(detail_image_paths))
         ):
             self.repository.upsert_stage_receipt(
@@ -19814,15 +20875,51 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 精选处理：默认替代普通四宫格直接作为轮播（不再产出四宫格裁剪图）；
         # 若调用方仍要四宫格，则精选图追加在其后。失败不拖垮主流程。
         white_main_path = ""
+        designer_paths: list[str] = []
         marketing_paths: list[str] = []
+        designer_allowed = bool(
+            settings.get("designer_mode")
+            and not preflight_only
+            and not grid_source_fallback
+            and not grid_incomplete
+        )
+        marketing_allowed = bool(
+            marketing_enabled and not preflight_only and not grid_source_fallback
+        )
+
+        designer_regen: dict[str, Any] = {}
+        # 细节图重排上下文（plan / 商品照 / 调色）：轮播最后 3 张 AI 图出齐后用它重排左栏。
+        designer_detail_ctx: dict[str, Any] = {}
+        # 精选处理新增产物：锁定参考图、交付完成度、候选修复上下文、SKU 展示图。
         locked_marketing_refs: list[str] = []
         marketing_completion: dict[str, Any] = {}
         marketing_candidate_context: dict[str, Any] = {}
-        if marketing_enabled and not preflight_only and not grid_source_fallback:
-            self._raise_if_task_stopped(task_id, workspace_id)
+        def _run_designer_stage() -> list[str]:
+            stage_started = time.perf_counter()
+            paths = self._generate_designer_images(
+                task_id,
+                draft["id"],
+                grid_image_paths,
+                grid_carousel_media=grid_carousel_media,
+                title=title,
+                category=category,
+                vision_subject=str(vision_subject or ""),
+                key_info=str(settings.get("marketing_key_info") or ""),
+                detail_image_urls=source_detail_image_urls,
+                ai_notes=ai_notes,
+                workspace_id=workspace_id,
+                regen_out=designer_regen,
+                detail_ctx_out=designer_detail_ctx,
+            )
+            record_stage("designer_studio", stage_started)
+            return list(paths or [])
+
+        def _run_marketing_stage() -> tuple[list[str], str]:
+            if marketing_enabled and not preflight_only and not grid_source_fallback:
+                self._raise_if_task_stopped(task_id, workspace_id)
             stage_started = time.perf_counter()
             try:
-                marketing_paths, white_main_path = self._generate_marketing_images(
+                paths, white = self._generate_marketing_images(
                     task_id,
                     draft["id"],
                     title=local_title or title,
@@ -19865,21 +20962,109 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 raise
             except Exception as exc:  # noqa: BLE001
                 ai_notes.append(f"marketing:failed:{exc}")
-                marketing_paths = []
+                paths, white = [], ""
             record_stage("marketing_images", stage_started)
-            if marketing_paths:
-                # 精选替代四宫格时，精选图本身就是轮播；否则追加在四宫格后面。
-                grid_image_paths = (
-                    list(grid_image_paths) + list(marketing_paths)
-                    if need_grid
-                    else list(marketing_paths)
+            return list(paths or []), str(white or "")
+
+        # 设计图与精选图互不依赖（都只依赖已完成的四宫格/原图参考），并行跑 2 路；
+        # 全局生图信号量仍为 8，不会让单条链接吃满整批。
+        _tail_pool = None
+        _designer_future = None
+        _marketing_future = None
+        if designer_allowed or marketing_allowed:
+            _tail_pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                if designer_allowed:
+                    self._raise_if_task_stopped(task_id, workspace_id)
+                    _designer_future = _tail_pool.submit(_run_designer_stage)
+                if marketing_allowed:
+                    self._raise_if_task_stopped(task_id, workspace_id)
+                    _marketing_future = _tail_pool.submit(_run_marketing_stage)
+            except Exception as exc:  # noqa: BLE001 - 调度失败退回空结果
+                ai_notes.append(f"tail:dispatch-failed:{str(exc)[:60]}")
+        try:
+            if _designer_future is not None:
+                try:
+                    designer_paths = _designer_future.result()
+                except _TaskControlStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    ai_notes.append(f"designer:failed:{str(exc)[:80]}")
+            if _marketing_future is not None:
+                try:
+                    marketing_paths, white_main_path = _marketing_future.result()
+                except _TaskControlStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    ai_notes.append(f"marketing:failed:{str(exc)[:80]}")
+        finally:
+            if _tail_pool is not None:
+                _tail_pool.shutdown(wait=False)
+
+        # 本轮 AI 生图全集（四宫格 4 张 + 精选图）。设计模式以前只取首图、
+        # 其余留在素材库；用户明确要求轮播展示「处理后的素材库全部 AI 图」，
+        # 因此设计图之后把它们按原顺序补回轮播末尾（前 4 个语义位不变）。
+        ai_library_paths = list(
+            dict.fromkeys([*grid_image_paths, *marketing_paths])
+        )
+        if designer_paths:
+            # 设计模式：本轮 AI 直出首图 + 设计图（干净主图 / 细节图 / 拼接场景图）。
+            use_white_main = _as_bool(settings.get("white_main"), default=False)
+            cover_shot = list(grid_image_paths)[:1]
+            regen_paths = (
+                designer_regen.get("path_by_shot") or {}
+                if isinstance(designer_regen, dict)
+                else {}
+            )
+            scene_path = str(regen_paths.get("scene") or "")
+            main_path = str(regen_paths.get("main") or "")
+            detail_path = str(regen_paths.get("detail") or "")
+            if use_white_main:
+                # 用户明确勾选「使用白底图作为主图」时，才允许 AI 直出白底图占首位。
+                designer_order = [*cover_shot, *designer_paths]
+                main_kind = "white"
+            else:
+                # 默认主图禁止白底（旧规则回归）：优先场景图，其次设计链路主图；
+                # AI 直出白底图永远顺延到末尾，绝不抢主图位。场景图缺失时曾把
+                # 白底直出首图顶到第一位，导致「主图全变白底」。
+                scene_ok = bool(scene_path) and scene_path in designer_paths
+                head = scene_path if scene_ok else main_path
+                ordered_designer = list(
+                    dict.fromkeys(value for value in (head, main_path, detail_path) if value)
                 )
-                # 第 4 格必须是白底主体图（用户明确要求，对标原始轮播里的纯白底
-                # 商品照）；不要用供应商尺寸图/深色底图替代。尺寸卡走独立尺寸画布。
-                if white_main_path and not need_grid:
-                    rest = [value for value in grid_image_paths if value != white_main_path]
-                    rest.insert(min(3, len(rest)), white_main_path)
-                    grid_image_paths = rest
+                ordered_designer.extend(
+                    value for value in designer_paths if value not in ordered_designer
+                )
+                designer_order = [*ordered_designer, *cover_shot]
+                main_kind = "scene" if scene_ok else "design"
+            grid_image_paths = list(designer_order)
+            ai_notes.append(
+                f"designer:generated:{len(designer_paths)}/carousel={len(grid_image_paths)}"
+                f"/main={main_kind}"
+            )
+        if marketing_allowed:
+            if marketing_paths:
+                if designer_paths:
+                    if use_white_main:
+                        # 白底主图：首位用 marketing 首图，其余设计图顺序保持不变。
+                        grid_image_paths = [
+                            *list(marketing_paths)[:1],
+                            *[value for value in designer_order if value not in grid_image_paths[:1]],
+                        ]
+                    # 场景主图：保持「场景图在首位」，marketing 图只进素材库，不抢主图。
+                else:
+                    # 精选替代四宫格时，精选图本身就是轮播；否则追加在四宫格后面。
+                    grid_image_paths = (
+                        list(grid_image_paths) + list(marketing_paths)
+                        if need_grid
+                        else list(marketing_paths)
+                    )
+                    # 第 4 格必须是白底主体图（用户明确要求，对标原始轮播里的纯白底
+                    # 商品照）；不要用供应商尺寸图/深色底图替代。尺寸卡走独立尺寸画布。
+                    if white_main_path and not need_grid and not designer_paths:
+                        rest = [value for value in grid_image_paths if value != white_main_path]
+                        rest.insert(min(3, len(rest)), white_main_path)
+                        grid_image_paths = rest
             from .domain.image_budget import peek_budget  # noqa: PLC0415
 
             if str(settings.get("marketing_mode") or "single") != "set":
@@ -19962,6 +21147,114 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if final_image_budget is not None:
                 ai_notes.append(f"marketing:{final_image_budget.note()}")
 
+        if designer_paths and ai_library_paths:
+            # 展示口径：设计图之后补齐本轮所有 AI 图（按原顺序、去重），
+            # 让预检轮播 = 处理后素材库的全部 AI 图片。
+            extras = [
+                value for value in ai_library_paths if value not in grid_image_paths
+            ]
+            if extras:
+                grid_image_paths = [*grid_image_paths, *extras]
+                ai_notes.append(f"designer:carousel-library-extra:{len(extras)}")
+
+        if designer_paths and designer_detail_ctx:
+            # 轮播最后 3 张 AI 图已出齐：把细节图左栏 3 个小图换成这 3 张，并按图片实际
+            # 内容重写英文描述（用户 2026-12-15 口径：小图要跟实际图对应，不能编）。
+            _detail_before = str(
+                (designer_regen.get("path_by_shot") or {}).get("detail") or ""
+            )
+            self._recompose_design_detail_with_scenes(
+                grid_image_paths,
+                detail_path=_detail_before,
+                context=designer_detail_ctx,
+                task_id=task_id,
+                draft_id=int(draft["id"]),
+                workspace_id=workspace_id,
+                regen_out=designer_regen,
+                ai_notes=ai_notes,
+            )
+            _detail_after = str(
+                (designer_regen.get("path_by_shot") or {}).get("detail") or ""
+            )
+            if _detail_before and _detail_after and _detail_before != _detail_after:
+                # 同步设计图清单：后续「首图是否为设计图」的判断依赖这份集合。
+                designer_paths = [
+                    _detail_after if value == _detail_before else value
+                    for value in designer_paths
+                ]
+
+        # 原尺寸图本地重排：作为第 5 张轮播追加（保留现有尺寸卡）。
+        # 预取在任务开始时已并行启动，这里只取结果；拿不到就维持原张数。
+        dimension_chart_asset_id = ""
+        if _as_bool(settings.get("dimension_chart_rework"), default=True):
+            chart_bytes = None
+            try:
+                prefetch_future = self._peek_dimension_prefetch(
+                    task_id, int(draft["id"]), workspace_id
+                )
+                if prefetch_future is not None:
+                    prefetch_result = prefetch_future.result(timeout=5)
+                    chart_future = (
+                        prefetch_result.get("chart")
+                        if isinstance(prefetch_result, dict)
+                        else None
+                    )
+                    if chart_future is not None:
+                        chart_bytes, chart_reason = chart_future.result(timeout=5)
+                        ai_notes.append(f"dimension_chart:{chart_reason}")
+                    elif isinstance(prefetch_result, dict) and prefetch_result.get("checked"):
+                        # 识别过但没出图：区分「原详情里没找到尺寸图」与「找到了但改版失败」，
+                        # 下次排查不用再猜。
+                        ai_notes.append(
+                            "dimension_chart:rework-unavailable"
+                            if prefetch_result.get("base")
+                            else "dimension_chart:source-not-found"
+                        )
+            except Exception as exc:  # noqa: BLE001 - 改版失败不影响 4 张主链路
+                ai_notes.append(f"dimension_chart:failed:{str(exc)[:60]}")
+            if chart_bytes:
+                from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+                try:
+                    chart_paths = self._persist_media_for_preview(
+                        [
+                            GeneratedMedia(
+                                stage="dimension_chart_rework",
+                                content=chart_bytes,
+                                content_type="image/jpeg",
+                                suffix=".jpg",
+                                provider="local-chart-rework",
+                                model="pillow",
+                                reference_count=1,
+                            )
+                        ],
+                        task_id,
+                        int(draft["id"]),
+                        workspace_id,
+                    )
+                    if chart_paths:
+                        grid_image_paths = [*grid_image_paths, *chart_paths]
+                        preview_images = getattr(self, "preview_images", None)
+                        if preview_images is not None:
+                            dimension_chart_asset_id = (
+                                preview_images.media_asset_id_for_preview_url(
+                                    chart_paths[0], workspace_id
+                                )
+                                or ""
+                            )
+                        ai_notes.append("dimension_chart:appended")
+                except Exception as exc:  # noqa: BLE001
+                    ai_notes.append(f"dimension_chart:persist-failed:{str(exc)[:60]}")
+        elif prefetch_urls:
+            # 关闭改版时清掉预取，避免 Future 长期占用内存。
+            self._drop_dimension_prefetch(task_id, int(draft["id"]), workspace_id)
+        if (
+            _as_bool(settings.get("dimension_chart_rework"), default=True)
+            and not _as_bool(settings.get("dimension_card"), default=True)
+        ):
+            # 尺寸卡关闭时不会再调度尺寸 pass，主流程用完就清，避免 key 长期残留。
+            self._drop_dimension_prefetch(task_id, int(draft["id"]), workspace_id)
+
         image_manifest: list[dict[str, str]] = []
         image_roles = (
             ("carousel.hero", "hero"),
@@ -19998,7 +21291,71 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "carousel_asset_ids": carousel_asset_ids,
             "detail_asset_ids": [asset_id for asset_id in detail_media_asset_ids if asset_id],
             "semantic_asset_ids": semantic_asset_ids,
+            # 第 5 张原尺寸图改版的资产 id：补跑时据此只补这一张，不回填用户删掉的图。
+            "dimension_chart_asset_id": dimension_chart_asset_id,
         }
+
+        # 预检「单图重做」上下文：按 AI 底图槽位记录原始底图路径 + 本地排版快照。
+        # 只有 Hero 首图、设计主图、设计场景图能重做；细节图是真实裁切、尺寸卡是
+        # 本地合成，重做没有意义。重做时用这里的底图当生图参考（不从 0 重绘），
+        # 新底图再按同一份快照重排文字，所以排版不会变。
+        if preview_images is not None:
+            regen_plan = (
+                designer_regen.get("plan") if isinstance(designer_regen, dict) else None
+            )
+            regen_grade = (
+                str(designer_regen.get("grade") or "")
+                if isinstance(designer_regen, dict)
+                else ""
+            )
+            regen_paths = (
+                designer_regen.get("path_by_shot") or {}
+                if isinstance(designer_regen, dict)
+                else {}
+            )
+            regen_slots = (
+                ("design_main", regen_paths.get("main"), designer_regen.get("main_base")),
+                ("design_scene", regen_paths.get("scene"), designer_regen.get("scene_base")),
+            )
+            for kind, path, base in regen_slots:
+                if not regen_plan or not path or not base:
+                    continue
+                try:
+                    slot_index = grid_image_paths.index(str(path))
+                except ValueError:
+                    continue
+                media_id = (
+                    grid_media_asset_ids[slot_index]
+                    if slot_index < len(grid_media_asset_ids)
+                    else ""
+                )
+                base_path = self._save_regen_base(base, workspace_id)
+                if media_id and base_path:
+                    image_manifest_v2.setdefault("image_regen_context", {})[media_id] = {
+                        "kind": kind,
+                        "base_path": base_path,
+                        "plan": regen_plan,
+                        "grade": regen_grade,
+                    }
+            # Hero 首图直出（无本地文字层）才作为 cover 重做；场景主图模式下首图
+            # 本身就是设计场景图，已由上面的 design_scene 上下文覆盖，避免重复。
+            if grid_image_paths and grid_image_paths[0] not in set(designer_paths):
+                cover_media_id = (
+                    grid_media_asset_ids[0] if grid_media_asset_ids else ""
+                )
+                cover_base = self._save_regen_base(
+                    self._media_bytes_for_regen(cover_media_id, workspace_id),
+                    workspace_id,
+                )
+                if cover_media_id and cover_base:
+                    image_manifest_v2.setdefault("image_regen_context", {})[
+                        cover_media_id
+                    ] = {
+                        "kind": "cover",
+                        "base_path": cover_base,
+                        "plan": None,
+                        "grade": "",
+                    }
 
         text_failure_is_config = bool(
             text_failure is not None and text_failure.error_kind == "configuration"
@@ -20163,6 +21520,50 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             media_operator_hint = ""
             media_debug_hint = ""
             media_retryable = False
+        # 最终图片先过图床：产品库/货源台账只认公网地址，清草稿删本地资产也不受影响。
+        # 严格口径：轮播主图没有全部拿到公网地址时，标记发布失败，不进入产品库展示。
+        carousel_public_urls: list[str] = []
+        detail_public_urls: list[str] = []
+        publication_status = "empty"
+        publication_error = ""
+        if (
+            not preflight_only
+            and final_status == "completed"
+            and grid_image_paths
+            and getattr(self, "preview_images", None) is not None
+        ):
+            publish_config = self.engine_status()["diagnostics"]["config"]
+            if not bool(publish_config.get("media_publish_configured")):
+                publication_status = "unconfigured"
+                ai_notes.append("publication:unconfigured")
+            else:
+                try:
+                    published = self.preview_images.ensure_public_urls(
+                        [*grid_image_paths, *detail_image_paths], workspace_id
+                    )
+                    carousel_public_urls = [
+                        published.get(str(value or "").strip(), "")
+                        for value in grid_image_paths
+                    ]
+                    detail_public_urls = [
+                        published.get(str(value or "").strip(), "")
+                        for value in detail_image_paths
+                    ]
+                    missing = sum(1 for url in carousel_public_urls if not url)
+                    if missing:
+                        publication_status = "failed"
+                        publication_error = (
+                            f"carousel_publish_failed:{missing}/{len(carousel_public_urls)}"
+                        )
+                        ai_notes.append(
+                            f"publication:failed:{missing}/{len(carousel_public_urls)}"
+                        )
+                    else:
+                        publication_status = "published"
+                except Exception as exc:  # noqa: BLE001 - 发布失败按严格口径标记
+                    publication_status = "failed"
+                    publication_error = str(exc)[:200]
+                    ai_notes.append("publication:failed:exception")
         result = {
             "product_draft_id": draft["id"],
             "candidate_id": raw.get("candidate_id") or draft.get("candidate_id"),
@@ -20204,6 +21605,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "target_language": target_language,
             "target_language_label": language_profile(target_language)["label"],
             "carousel_image_paths": grid_image_paths,
+            "carousel_public_urls": carousel_public_urls,
+            "detail_public_urls": detail_public_urls,
+            "publication_status": publication_status,
+            "publication_error": publication_error,
             "image_manifest": image_manifest,
             "image_manifest_v2": image_manifest_v2,
             "media_contract_version": int(draft.get("media_contract_version") or 1),
@@ -20751,6 +22156,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     _template_suffix, ARK_GRID_IMAGE_PROMPT
                 )
             allows_people = str(image_preset or "").strip().lower() == "lifestyle_use"
+            # 「自动识别（默认）」预设：只有没选具体模板（空 / auto）时，单图 roles-multi
+            # 走四件套（白底主图/真实使用场景/细节图/场景氛围图）；一旦选了具体模板就严格跟随
+            # 该模板的 4 格定义。第 2 张「真实使用场景」按品类决定出真人穿戴还是只出手演示。
+            _preset_key = str(image_preset or "").strip().lower()
+            auto_four_piece = _preset_key in {"", "auto"}
+            auto_wearable = (
+                detect_category_id(category, optimized_title) == "apparel_accessories"
+            )
             # 用户手选的系统底板（bg_*）：主图必须按它出，用户上传底板（user:）走后置合成。
             system_backdrop_selected = bool(str(background_template or "").strip()) and not str(
                 background_template
@@ -20773,8 +22186,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if vision_subject:
                 context["product_visual_identity"] = vision_subject
             prompt = format_prompt(contracted, title=optimized_title, **context)
-            if allows_people:
+            if allows_people or auto_four_piece:
                 # 模板自带“禁止人物”的整句必须删掉，否则会和「真实使用」的要求互相抵消。
+                # 四件套的第 2 张也要出现人/手，同样需要先清掉这些禁用整句。
                 prompt = _relax_hands_free(prompt)
             reference = select_image_reference(raw, title=optimized_title, category=category)
             prompt = append_content_reference(prompt, reference, kind="image")
@@ -20851,7 +22265,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     title=optimized_title,
                     **context,
                 )
-                if allows_people:
+                if allows_people or auto_four_piece:
                     standalone_prompt = _relax_hands_free(standalone_prompt)
                 standalone_prompt = _apply_background_rules(
                     standalone_prompt,
@@ -20861,7 +22275,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     category_text=category, title=optimized_title,
                 )
 
-            def single_prompt(role: str) -> str:
+            def single_prompt(slot: int, role: str) -> str:
                 if precision_mode:
                     return build_precision_single_prompt(
                         facts=precision_facts,
@@ -20870,12 +22284,33 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         flat_product=precision_flat,
                         detail_units=precision_part_count,
                     )
+                contract = format_prompt(SINGLE_IMAGE_RUNTIME_CONTRACT, panel_role=role)
+                if auto_four_piece or allows_people:
+                    # 四件套镜头结构（①纯白主图 ②真实使用场景 ③细节图 ④场景氛围图）——4 张
+                    # 独立出图必须四种镜头各不相同，否则就是「同一个角度只换背景」。
+                    # 「自动识别(auto)」与「真实使用(lifestyle_use)」都走这套：后者本就要求
+                    # 真人/手真实使用出镜，正好对应第 2/3/4 张；而其风格/背景预设仍会为这几张
+                    # 着色，只是不再用「商品摆拍机位微调」把 4 张压成近似图。
+                    plan_block = _auto_four_piece_plan(slot, wearable=auto_wearable)
+                    if plan_block:
+                        contract = f"{contract}\n\n{_AUTO_PLAN_PRIORITY}\n\n{plan_block}"
+                    if int(slot) == 2:
+                        contract = f"{contract}\n\n{SINGLE_HUMAN_ANATOMY_RULE}"
+                else:
+                    # 参照四宫格逐格参数矩阵拆出的单图逐张规划：给每张独立的机位/光位/
+                    # 光比/色温/景别/背景/道具/构图，避免 4 张独立请求出成同一构图。
+                    plan_block = _single_image_panel_plan(_template_suffix, slot)
+                    if plan_block:
+                        contract = f"{contract}\n\n{plan_block}"
                 base = append_subject_analysis(
-                    f"{standalone_prompt.rstrip()}\n\n"
-                    f"{format_prompt(SINGLE_IMAGE_RUNTIME_CONTRACT, panel_role=role)}",
+                    f"{standalone_prompt.rstrip()}\n\n{contract}",
                     vision_identity,
                 )
-                if scene_main:
+                # 第 1 张是纯白底主图（所有预设的首张都为白底主图），不能加「按场景里
+                # 地板缝/路沿做比例参照」这类场景真实感规则，否则会把白底主图拉成场景图。
+                # 之前此处误限定仅在 auto 模式豁免，导致 lifestyle_use 等预设的白底主图
+                # 也被场景化——正是「4 张只换背景」的一大成因。
+                if scene_main and int(slot) != 1:
                     base = f"{base}\n\n{SCENE_REALISM_RULE}"
                 base = f"{base}\n\n{PET_PRODUCT_RULE}" if pet_product else base
                 if mahjong_active and _mahjong_local_paste_enabled():
@@ -21123,7 +22558,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             self._raise_if_task_stopped(task_id, workspace_id)
                             replacement = processor.generate(
                                 stage=f"grid_image_{slot}",
-                                prompt=single_prompt(role),
+                                prompt=single_prompt(slot, role),
                                 reference_values=reference_urls,
                                 image_size="2048x2048",
                             )
@@ -21221,7 +22656,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 self._note_ai_failure(ai_notes, note_key, _ai_error_reason(exc))
                 else:
                     def generate_standalone(slot: int, role: str) -> tuple[Any, Any]:
-                        media = generate_one(single_prompt(role))
+                        media = generate_one(single_prompt(slot, role))
                         return media, processor.normalize_standalone_image(
                             media, stage=f"grid_image_{slot}", enhance=options_from_env()
                         )
@@ -21253,7 +22688,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if failed_slots:
                     slot_recovery_used = True
                     def regenerate_slot(slot: int, role: str) -> tuple[Any, Any]:
-                        media = generate_one(single_prompt(role))
+                        media = generate_one(single_prompt(slot, role))
                         return media, processor.normalize_standalone_image(
                             media, stage=f"grid_image_{slot}", enhance=options_from_env()
                         )
@@ -21781,6 +23216,29 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         scene_style: str = "ornate",
     ) -> GridImageOutput:
         """精品模式：一次 4K 四宫格，本地拆成四张不降采样的高清轮播图。"""
+        if str(resolve_ai_provider().get("image_provider") or "") == "gptcoming":
+            # gptcoming 一次请求画不出可切分的严格四宫格（会被画成拼图），精品模式
+            # 同样改走 4 路并发 standalone（roles-multi），尺寸由 provider 的 4K 档决定。
+            return self._generate_grid_images(
+                task_id,
+                draft_id,
+                raw,
+                optimized_title,
+                category,
+                reference_urls,
+                target_language,
+                target_site,
+                ai_notes=ai_notes,
+                vision_subject=vision_subject,
+                vision_identity=vision_identity,
+                workspace_id=workspace_id,
+                batch_image_prompt=batch_image_prompt,
+                image_preset=image_preset,
+                panel_plan_override=panel_plan_override,
+                scene_style=scene_style,
+                main_background=main_background,
+                background_template=background_template,
+            )
         if not _ai_enabled() or not reference_urls:
             return GridImageOutput()
         media_types = _media_types()
@@ -22107,6 +23565,1153 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         return paths, all(
             str(getattr(item, "provider", "")) == "ai-photo" for item in media
         )
+
+    def _design_generate(
+        self,
+        *,
+        stage: str,
+        prompt: str,
+        refs: Sequence[str],
+        ai_notes: list[str] | None = None,
+    ) -> bytes | None:
+        """设计图链路的一次单图生图（方形 2048，最多 2 张参考）；失败返回 None。"""
+        references = [str(item) for item in refs if str(item or "").strip()][:2]
+        try:
+            processor = self._media_processor()
+            result = processor.generate(
+                stage=stage,
+                prompt=prompt,
+                reference_values=references,
+                image_size="2048x2048",
+            )
+        except Exception as exc:  # noqa: BLE001 - 单张失败只少一张图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:{stage}-failed:{str(exc)[:80]}")
+            return None
+        data = bytes(getattr(result, "content", b"") or b"")
+        if ai_notes is not None:
+            ai_notes.append(
+                f"designer:{stage}:model={str(getattr(result, 'model', '') or '')}"
+                f"/bytes={len(data)}"
+            )
+        return data or None
+
+    def _design_main_photo(
+        self,
+        plan: Any,
+        *,
+        title: str,
+        refs: Sequence[str],
+        background: str = "",
+        ai_notes: list[str] | None = None,
+    ) -> bytes | None:
+        """干净主图：商品图 + 资源库底图两张参考，交给 AI 直接融合（不抠图）。"""
+        from .domain.design_director import build_main_prompt  # noqa: PLC0415
+
+        references = [str(item) for item in refs if str(item or "").strip()]
+        if background and Path(background).is_file():
+            references = [*references[:1], background]
+        return self._design_generate(
+            stage="design_main",
+            prompt=build_main_prompt(plan, title=title),
+            refs=references,
+            ai_notes=ai_notes,
+        )
+
+    def _design_detail_photo(
+        self,
+        plan: Any,
+        *,
+        title: str,
+        refs: Sequence[str],
+        ai_notes: list[str] | None = None,
+    ) -> bytes | None:
+        """细节图：一张大幅微距特写，本地只做方形裁切 + 编号与卖点句。"""
+        from .domain.design_director import build_detail_prompt  # noqa: PLC0415
+
+        return self._design_generate(
+            stage="design_detail",
+            prompt=build_detail_prompt(plan, title=title),
+            refs=refs,
+            ai_notes=ai_notes,
+        )
+
+    def _design_scene_photo(
+        self,
+        plan: Any,
+        *,
+        title: str,
+        refs: Sequence[str],
+        ai_notes: list[str] | None = None,
+    ) -> bytes | None:
+        """使用场景图：只露手/无五官人台，商品完整，有被作用对象。"""
+        from .domain.design_director import build_scene_prompt  # noqa: PLC0415
+
+        return self._design_generate(
+            stage="design_scene",
+            prompt=build_scene_prompt(plan, title=title),
+            refs=refs,
+            ai_notes=ai_notes,
+        )
+
+    def _designer_refine_hint(
+        self,
+        plan: Any,
+        *,
+        title: str,
+        category: str,
+        key_info: str,
+        ai_notes: list[str] | None = None,
+    ) -> Any:
+        """并行执行的豆包语义增强，只返回 hint，由 ``_render_design_plan`` 应用。"""
+        from .domain.design_director import (  # noqa: PLC0415
+            build_refine_messages,
+            parse_refine_response,
+        )
+
+        try:
+            text = DoubaoArkClient().complete(
+                build_refine_messages(plan, title=title, category=category, key_info=key_info),
+                timeout=25.0,
+            )
+            return parse_refine_response(text) or None
+        except Exception as exc:  # noqa: BLE001 - 增强失败不影响出图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:refine-failed:{str(exc)[:60]}")
+            return None
+
+    def _render_design_plan(
+        self,
+        *,
+        title: str,
+        category: str,
+        key_info: str,
+        copy: Any,
+        photo: bytes | None,
+        vision_subject: dict | None = None,
+        scene_photo: bytes | None = None,
+        image_provider: Callable[[str, Any], bytes | None] | None = None,
+        selling_points: Sequence[tuple[str, str]] = (),
+        scene_inserts: Sequence[tuple[bytes, str]] = (),
+        prepared_plan: Any | None = None,
+        prepared_hint: Any | None = None,
+        ai_notes: list[str] | None = None,
+        regen_out: dict[str, Any] | None = None,
+        detail_ctx_out: dict[str, Any] | None = None,
+    ) -> list[bytes]:
+        """路线 A：AI 直出每个图位 + 本地只叠信息层，不再抠图拼装。
+
+        产出顺序：干净主图 / 细节图 / 使用场景图 / 拼接详情图。每张的底图都由
+        ``image_provider(shot_id, plan)`` 现生（main/detail/scene 各一次）；生图失败
+        才回退旧的「抠图 + 资源库底图」拼装，保证任何环境都能出图。
+        """
+        from .domain.design_compositor import (  # noqa: PLC0415
+            compose_clean_main,
+            compose_detail,
+            compose_overlay,
+            compose_scene,
+            pick_best_main,
+            risky_design_shape,
+            shape_match_score,
+        )
+        from .domain.design_director import (  # noqa: PLC0415
+            _latin_only,
+            build_design_plan,
+            build_refine_messages,
+            parse_refine_response,
+            refine_with_model,
+        )
+
+        plan = (
+            prepared_plan
+            if prepared_plan is not None
+            else build_design_plan(
+                title=title,
+                category=category,
+                vision_subject=vision_subject,
+                key_info=key_info,
+                seed=str(title or ""),
+            )
+        )
+        # 已有的 LLM 文案质量高于规则文案：仅当是纯拉丁字符时覆盖（成品图不能有中文）。
+        headline = _latin_only(getattr(copy, "headline", "") or "")
+        subline = _latin_only(getattr(copy, "subline", "") or "")
+        if headline:
+            plan.copy["headline"] = headline
+        if subline:
+            plan.copy["subline"] = subline
+
+        # 豆包语义增强：只让它选画风 + 写设计图文案，资源与套装仍由规则兜底。
+        # 超时 25s、任何异常都静默回退规则版——绝不能让增强拖住或拖垮设计图。
+        # 传入 prepared_hint 时说明调用方已在人像闸门/文案并行阶段完成这次调用，
+        # 这里只负责应用结果，不再重复请求。
+        if prepared_plan is not None:
+            if prepared_hint:
+                plan = refine_with_model(plan, prepared_hint)
+                if ai_notes is not None:
+                    budget = ",".join(f"{name}:{weight}" for name, weight in plan.element_plan)
+                    ai_notes.append(
+                        f"designer:refine:ok:style={plan.visual_style.key}"
+                        f"/labels={len(plan.detail_labels)}/budget={budget or 'rule'}"
+                    )
+        else:
+            try:
+                text = DoubaoArkClient().complete(
+                    build_refine_messages(
+                        plan, title=title, category=category, key_info=key_info
+                    ),
+                    timeout=25.0,
+                )
+                hint = parse_refine_response(text)
+                if hint:
+                    plan = refine_with_model(plan, hint)
+                    if ai_notes is not None:
+                        budget = ",".join(
+                            f"{name}:{weight}" for name, weight in plan.element_plan
+                        )
+                        ai_notes.append(
+                            f"designer:refine:ok:style={plan.visual_style.key}"
+                            f"/labels={len(plan.detail_labels)}/budget={budget or 'rule'}"
+                        )
+            except Exception as exc:  # noqa: BLE001 - 增强失败不影响出图
+                if ai_notes is not None:
+                    ai_notes.append(f"designer:refine-failed:{str(exc)[:60]}")
+
+        # 原详情图卖点优先：OCR 出的中文卖点已翻成英文 (label, note)，直接覆盖细节图
+        # 文案，让细节图围绕真实卖点展开，而不是从零生成。
+        if selling_points:
+            pairs = [
+                (_latin_only(str(label))[:40], _latin_only(str(note))[:110])
+                for label, note in selling_points
+            ]
+            pairs = [(label, note) for label, note in pairs if label and note]
+            if pairs:
+                plan.detail_labels = tuple(label for label, _ in pairs[:4])
+                plan.detail_notes = tuple(note for _, note in pairs[:4])
+                labels = plan.detail_labels
+                if ai_notes is not None:
+                    ai_notes.append(f"designer:detail-source:points={len(labels)}")
+
+        # ── 路线 A：每个图位先 AI 直出，再本地叠标题/标签；失败才回退抠图拼装 ──
+        def _ai(shot_id: str) -> bytes | None:
+            if image_provider is None:
+                return None
+            started = time.perf_counter()
+            try:
+                value = image_provider(shot_id, plan)
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"designer:{shot_id}:ms={int((time.perf_counter() - started) * 1000)}"
+                    )
+                return value
+            except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮其余图位
+                if ai_notes is not None:
+                    ai_notes.append(f"designer:{shot_id}-render-failed:{str(exc)[:60]}")
+                return None
+
+        # 三个图位并发下单：单张 15-20s，串行要 45-60s，并发放到同一批能把
+        # 设计链路的总等待压到接近最慢的那一张。顺序与结果无关，收集后按固定
+        # 顺序组装，保证轮播顺序稳定。
+        # 细节图不再调 AI 重绘微距：AI 放大后会「编造结构」（钳子长出四条臂那种畸形），
+        # 与「真实可控的细节图」相悖。统一用商品原图 + 真实裁切，省钱省时且零畸形。
+        #
+        # 主图对细长/铰接商品（钳子/撬棍/剪刀）做「多次生成择优」：模型推断被遮挡结构时
+        # 常把把手数量与对称性画错。风险品类直接并发出 3 张，用本地 OpenCV 结构分
+        # （长宽比 + 对称度 + 轮廓 Hu 矩）挑最像原图的一张；以前是「2 张并发 + 不过关再
+        # 串行补 1 张」，风险品平均多等一整轮生图（约 40-60s），现在统一并发把等待压到
+        # 最慢一张。普通品仍只出一张，不增加成本。
+        need_scene = not scene_photo
+        main_ai = None
+        if image_provider is not None:
+            doubles = risky_design_shape(title, photo)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                main_futures = [pool.submit(_ai, "main")]
+                if doubles:
+                    main_futures.extend([pool.submit(_ai, "main"), pool.submit(_ai, "main")])
+                scene_future = pool.submit(_ai, "scene") if need_scene else None
+                candidates = [future.result() for future in main_futures]
+                if scene_future is not None:
+                    scene_photo = scene_future.result()
+            if doubles:
+                available = [item for item in candidates if item]
+                best_score = min(
+                    (shape_match_score(photo, item) for item in available), default=0.0
+                )
+                if available:
+                    main_ai = pick_best_main(photo, available)
+                if ai_notes is not None:
+                    ai_notes.append(
+                        f"designer:main-pick:candidates={len(available)}"
+                        f"/worst-score={round(best_score, 3)}"
+                    )
+            else:
+                # 普通品只出一张，pick_best_main 直接用它（保留原有的质量兜底）。
+                main_ai = pick_best_main(photo, candidates)
+
+        shots: list[bytes] = []
+        shot_ids: list[str] = []
+        # 主图禁止白底：优先 AI 直出主图；失败但还有可抠的商品照时退本地干净主图；
+        # 两者都没有时宁可不出这张，也绝不出纯白底主图。
+        main = compose_overlay(main_ai, plan) if main_ai else b""
+        if not main and photo:
+            main = compose_clean_main(plan, photo)
+        if not main and ai_notes is not None:
+            ai_notes.append("designer:main-skip:no-photo-no-ai")
+        if main:
+            shots.append(main)
+            shot_ids.append("main")
+
+        # 细节图必须来自真实商品照裁切；没有商品照时不产出「浅底 + Quality Product」
+        # 的空白占位图（轮播槽不走白底兜底）。
+        if detail_ctx_out is not None:
+            # 出图末尾还要用轮播最后 3 张 AI 图重排细节图左栏，这里先把合成所需上下文
+            # （plan / 商品照 / 调色）留在内存，不写进 image_manifest，避免快照膨胀。
+            from .domain.design_compositor import grade_for as _grade_for  # noqa: PLC0415
+
+            detail_ctx_out.update(
+                {"plan": plan, "photo": photo, "grade": _grade_for(plan)}
+            )
+        detail = compose_detail(plan, photo) if photo else b""
+        if detail:
+            shots.append(detail)
+            shot_ids.append("detail")
+        elif ai_notes is not None:
+            ai_notes.append("designer:detail-skip:no-photo")
+
+        scene = (
+            compose_scene(plan, scene_photo, inserts=scene_inserts)
+            if scene_photo
+            else b""
+        )
+        if scene:
+            shots.append(scene)
+            shot_ids.append("scene")
+
+        # 预检「单图重做」上下文：重做只替换 AI 底图，再由本地按同一份快照重排文字。
+        # 快照必须能在后续请求里复原 compose 所需字段（copy/fonts/画风强调色/标签组件），
+        # 因此只收这几项，不持久化整个 DesignPlan。
+        if regen_out is not None:
+            from .domain.design_assets import ROLE_TAG  # noqa: PLC0415
+            from .domain.design_compositor import grade_for  # noqa: PLC0415
+
+            tag_ref = plan.component_refs.get(ROLE_TAG)
+            regen_out.update(
+                {
+                    "plan": {
+                        "copy": {str(key): str(value) for key, value in dict(plan.copy).items()},
+                        "fonts": {str(key): str(value) for key, value in dict(plan.fonts).items()},
+                        "suite_key": str(plan.suite.key),
+                        "accent": list(getattr(plan.visual_style, "accent", ()) or ()),
+                        "tag_path": str(getattr(tag_ref, "path", "") or ""),
+                    },
+                    "grade": grade_for(plan),
+                    "shot_ids": list(shot_ids),
+                    "main_base": main_ai,
+                    "scene_base": scene_photo if need_scene else None,
+                }
+            )
+
+        if ai_notes is not None:
+            ai_notes.append(
+                f"designer:plan:cat={plan.category_key}/suite={plan.suite.key}"
+                f"/style={plan.visual_style.key}/shots={len(shots)}"
+            )
+        return shots
+
+    def _describe_thumb_images(
+        self,
+        images: Sequence[bytes],
+        *,
+        ai_notes: list[str] | None = None,
+    ) -> list[tuple[str, str]]:
+        """视觉识别一组小图的实际内容，各写一条英文短标题 + 一句说明。
+
+        只描述画面里真实可见的东西（用户口径：描述要跟图对应，不能编卖点）。
+        任何失败都返回空列表，调用方回退原有文案，绝不因为描述失败丢图。
+        """
+        if not images:
+            return []
+        try:
+            from .doubao_ark import DoubaoArkClient, VISION_TIMEOUT_SECONDS  # noqa: PLC0415
+
+            selected = list(images)[:3]
+            count = len(selected)
+            content: list[dict[str, Any]] = [
+                {"type": "image_url", "image_url": {"url": self._marketing_vision_data_url(item)}}
+                for item in selected
+            ]
+            content.append({
+                "type": "text",
+                "text": (
+                    f"以上是同一商品的 {count} 张图片（按顺序）。请逐张描述画面里实际可见的内容："
+                    "每张写 1 个英文短标题（2~3 个词，不超过 14 个字符）和 1 句英文说明"
+                    "（不超过 40 个字符），只能写看得见的东西，不得编造功能、材质或卖点。"
+                    f"严格只输出 JSON 数组，共 {count} 个元素，形如 "
+                    '[{"label":"Handheld Size","note":"Fits in one hand with a soft loop."}]'
+                ),
+            })
+            text = DoubaoArkClient(usage_kind="vision").complete(
+                [{"role": "user", "content": content}],
+                timeout=VISION_TIMEOUT_SECONDS,
+            )
+            from .domain.design_director import _latin_only  # noqa: PLC0415
+
+            payload = str(text or "")
+            start, end = payload.find("["), payload.rfind("]")
+            if start < 0 or end <= start:
+                raise ValueError("no json array")
+            pairs: list[tuple[str, str]] = []
+            for item in json.loads(payload[start:end + 1]):
+                if not isinstance(item, Mapping):
+                    continue
+                label = _latin_only(str(item.get("label") or ""))[:14].strip()
+                note = _latin_only(str(item.get("note") or ""))[:40].strip()
+                if label and note:
+                    pairs.append((label, note))
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-labels:{len(pairs)}")
+            return pairs[:3]
+        except Exception as exc:  # noqa: BLE001 - 描述失败回退原文案
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-labels-failed:{str(exc)[:60]}")
+            return []
+
+    def _design_path_bytes(self, value: str, workspace_id: str) -> bytes | None:
+        """把轮播清单里的一项（本地路径或预览资产地址）读成图片字节；读不到返回 None。"""
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if Path(text).is_file():
+            try:
+                return Path(text).read_bytes()
+            except OSError:
+                return None
+        previews = getattr(self, "preview_images", None)
+        if previews is None:
+            return None
+        try:
+            asset_id = previews._preview_asset_id(text)
+            if not asset_id:
+                return None
+            asset = previews.repository.get_asset(asset_id, workspace_id)
+            if not asset:
+                return None
+            return previews._read_asset_bytes_for_text_review(asset, workspace_id)
+        except Exception:  # noqa: BLE001 - 解析失败跳过该张
+            return None
+
+    def _recompose_design_detail_with_scenes(
+        self,
+        paths: list[str],
+        *,
+        detail_path: str,
+        context: Mapping[str, Any],
+        task_id: int,
+        draft_id: int,
+        workspace_id: str,
+        regen_out: dict[str, Any] | None = None,
+        ai_notes: list[str] | None = None,
+    ) -> None:
+        """把细节图左栏 3 个小图换成轮播最后 3 张 AI 图，并按图片实际内容重写描述。
+
+        只重排合成（0 次生图）；新图落盘后原位替换 ``paths`` 里的细节图，保证轮播顺序
+        与图片清单不变。图不足 3 张 / 合成失败 / 落盘失败都保持原细节图。
+        """
+        plan = context.get("plan")
+        if plan is None or not detail_path or detail_path not in paths:
+            return
+        from .domain.design_compositor import compose_detail  # noqa: PLC0415
+
+        images: list[bytes] = []
+        for value in reversed(paths):
+            if len(images) >= 3:
+                break
+            text = str(value or "").strip()
+            if not text or text == detail_path:
+                continue
+            # 轮播清单存的是预览地址（/api/.../preview/assets/<id>/content），
+            # 不是本地路径，必须经预览资产解析才能拿到真实字节。
+            data = self._design_path_bytes(text, workspace_id)
+            if data:
+                images.append(data)
+        images.reverse()
+        if not images:
+            return
+        pairs = self._describe_thumb_images(images, ai_notes=ai_notes)
+        # 视觉结果必须与图片逐张对齐，缺一条就整组回退原 plan 文案，绝不错位。
+        if len(pairs) == len(images):
+            labels = [label for label, _ in pairs]
+            notes = [note for _, note in pairs]
+        else:
+            labels = notes = None
+        try:
+            content = compose_detail(
+                plan,
+                context.get("photo"),
+                inserts=images,
+                labels=labels,
+                notes=notes,
+                grade=str(context.get("grade") or "") or None,
+            )
+        except Exception as exc:  # noqa: BLE001 - 重排失败保留原细节图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-compose-failed:{str(exc)[:60]}")
+            return
+        if not content:
+            return
+        from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+        try:
+            new_paths = self._persist_media_for_preview(
+                [
+                    GeneratedMedia(
+                        stage="designer_detail_scenes",
+                        content=content,
+                        content_type="image/jpeg",
+                        suffix=".jpg",
+                        provider="local-designer",
+                        model="pillow",
+                        reference_count=len(images),
+                    )
+                ],
+                task_id,
+                draft_id,
+                workspace_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 落盘失败保留原细节图
+            if ai_notes is not None:
+                ai_notes.append(f"designer:detail-scene-persist-failed:{str(exc)[:60]}")
+            return
+        if not new_paths:
+            return
+        replace_at = paths.index(detail_path)
+        paths[replace_at] = new_paths[0]
+        if isinstance(regen_out, dict):
+            by_shot = regen_out.get("path_by_shot")
+            if isinstance(by_shot, dict) and by_shot.get("detail") == detail_path:
+                by_shot["detail"] = new_paths[0]
+        if ai_notes is not None:
+            ai_notes.append(f"designer:detail-scene-recomposed:{len(images)}")
+
+    def _generate_designer_images(
+        self,
+        task_id: int,
+        draft_id: int,
+        base_image_paths: list[str],
+        *,
+        grid_carousel_media: Sequence[Any] | None = None,
+        title: str,
+        category: str,
+        vision_subject: str = "",
+        key_info: str = "",
+        detail_image_urls: Sequence[str] | None = None,
+        ai_notes: list[str] | None = None,
+        workspace_id: str = "local",
+        regen_out: dict[str, Any] | None = None,
+        detail_ctx_out: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """设计师模式：底图（4 张轮播）→ 电商设计图（S1/S2/S5，1:1，全英文）。
+
+        复用 ``_marketing_copy`` 出 1 份文案（三张骨架各用一次，只多 1 次 LLM，
+        不是每张一句）；文案失败自动走 ``fallback_copy``（标题截短，不编造卖点），
+        二者都已保证仅英文（``parse_copy_response`` / ``fallback_copy`` 丢非 ASCII）。
+
+        底图来源：先取本轮 AI 生成的四张干净轮播（``grid_carousel_media`` 的
+        ``.content``），再补本地原始轮播（``base_image_paths``，供应商实拍，常带亚洲
+        模特）。逐张过**视觉人像闸门**（``_marketing_has_person_vision``；本地肤色判据
+        对亚洲模特漏判/对头模误判，不作闸门），只保留无人底图当底图；全批带人时强制
+        ``person=True`` 退化为纯排版，保证设计图绝不出现人像。
+
+        本地确定性排版，0 次生图；任一张失败只跳过该张，绝不抛异常拖垮主流程。
+        返回设计图预览地址列表（追加进轮播）。
+        """
+        from .domain import designer_studio  # noqa: PLC0415
+        from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+        photos: list[bytes] = []
+
+        def _collect(paths: Sequence[str], media: Sequence[Any] | None) -> None:
+            """按「本地原始轮播 → 本轮 AI 干净轮播」顺序收集底图（最多 8 张）。
+
+            本地原始轮播只读「本地已落盘」的字节，绝不对 http 地址发请求——
+            ``_local_source_bytes`` 遇到 URL 会走 30s 超时的网络抓取，8 张就是
+            4 分钟，正是本次「两条任务 10 分钟」的隐患之一。
+            """
+            for raw in paths or []:
+                if len(photos) >= 8:
+                    return
+                if isinstance(raw, (bytes, bytearray)):
+                    if raw:
+                        photos.append(bytes(raw))
+                    continue
+                content = getattr(raw, "content", None)
+                if isinstance(content, bytes) and content:
+                    photos.append(content)
+                    continue
+                text = str(raw or "").strip()
+                if not text or text.lower().startswith(("http://", "https://")):
+                    continue
+                try:
+                    if Path(text).is_file():
+                        data = Path(text).read_bytes()
+                        if data:
+                            photos.append(data)
+                except OSError:
+                    continue
+            for item in list(media or []):
+                if len(photos) >= 8:
+                    return
+                data = bytes(getattr(item, "content", b"") or b"")
+                if data:
+                    photos.append(data)
+
+        # AI 干净轮播（无人、无中文的合成图）优先当底图；本地原始轮播（供应商实拍，
+        # 常带亚洲模特与中文）只作补充。收集完统一过视觉人像闸门（见下）。
+        _collect([], list(grid_carousel_media or []))
+        _collect(list(base_image_paths or []), None)
+        if not photos:
+            if ai_notes is not None:
+                ai_notes.append("designer:skipped:unreadable_base_images")
+            return []
+
+        # 人像闸门（视觉判定，可靠）：本地肤色判据对亚洲模特会漏判、对假人头模会
+        # 误判，不能单独当闸门。按「AI 干净轮播优先、原始轮播兜底」的顺序逐张过视觉，
+        # 只保留无人底图；凑够 3 张即停（三骨架最多用 3 张）。为把最坏耗时压住：
+        # 单张最长等 30s、最多筛 4 张（≈ 最坏 2 分钟，常见 3 张·每张数秒即完成）。
+        # 全批带人时只留 1 张并强制 person=True，交给排版层退化「纯排版」（不铺任何
+        # 照片像素），保证设计图里绝不出现亚洲人。
+        # 原链接详情图复用：下载/OCR/英译/挑场景图与下面的人像闸门并行，避免串行等待。
+        # 拿不到结果时返回空包，设计图照常走「AI 文案 + 内置英文短句」。
+        detail_pack = None
+        _detail_pool = None
+        _detail_future = None
+        if detail_image_urls:
+            from .domain.design_detail_source import prepare_detail_sources  # noqa: PLC0415
+
+            _detail_pool = ThreadPoolExecutor(max_workers=1)
+            _detail_future = _detail_pool.submit(
+                prepare_detail_sources,
+                list(detail_image_urls),
+                title=title,
+                category=category,
+                ai_notes=ai_notes,
+            )
+
+        # 语义增强与文案提前并行：两者只依赖标题/类目/视觉主体，不依赖底图。
+        # 人像闸门跑完时它们通常已返回，省掉原来「闸门 → 文案 → 增强」的串行 LLM 往返。
+        prepared_plan = None
+        prepared_hint = None
+        _prep_pool = ThreadPoolExecutor(max_workers=2)
+        _hint_future = None
+        _copy_future = None
+        try:
+            from .domain.design_director import build_design_plan  # noqa: PLC0415
+
+            prepared_plan = build_design_plan(
+                title=title,
+                category=category,
+                vision_subject=vision_subject,
+                key_info=key_info,
+                seed=str(title or ""),
+            )
+            _hint_future = _prep_pool.submit(
+                self._designer_refine_hint,
+                prepared_plan,
+                title=title,
+                category=category,
+                key_info=key_info,
+                ai_notes=ai_notes,
+            )
+            _copy_future = _prep_pool.submit(
+                self._marketing_copy,
+                title,
+                category,
+                "headline_hero",
+                subject=vision_subject,
+                key_info=key_info,
+                bullet_count=5,
+            )
+        except Exception as exc:  # noqa: BLE001 - 预构建失败退回串行路径
+            prepared_plan = None
+            if ai_notes is not None:
+                ai_notes.append(f"designer:prep-fallback:{str(exc)[:60]}")
+
+        _person_timeout = 30.0
+        _person_started = time.perf_counter()
+        _unique: list[bytes] = []
+        _seen: set[str] = set()
+        for photo in photos:
+            digest = hashlib.sha1(photo).hexdigest()
+            if digest in _seen:
+                continue
+            _seen.add(digest)
+            _unique.append(photo)
+            if len(_unique) >= 4:
+                break
+        _screened = len(_unique)
+        _flags: list[bool] = []
+        if _unique:
+            # 4 张并发判定（单张仍 30s 上限）：最坏由串行 120s 压到约 30s。
+            # 判定异常按“有人”处理，保守保证成品图不出现人像。
+            with ThreadPoolExecutor(max_workers=min(4, len(_unique))) as _gate_pool:
+                _gate_futures = [
+                    _gate_pool.submit(
+                        self._marketing_has_person_vision,
+                        photo,
+                        ai_notes=ai_notes,
+                        timeout=_person_timeout,
+                    )
+                    for photo in _unique
+                ]
+                for _gate_future in _gate_futures:
+                    try:
+                        _flags.append(bool(_gate_future.result()))
+                    except Exception:  # noqa: BLE001
+                        _flags.append(True)
+        clean_photos = [
+            photo for photo, has_person in zip(_unique, _flags) if not has_person
+        ][:3]
+        if clean_photos:
+            base_photos = clean_photos
+            people_flags = [False] * len(base_photos)
+        else:
+            base_photos = photos[:1]
+            people_flags = [True] * len(base_photos)
+        if ai_notes is not None:
+            ai_notes.append(
+                f"designer:person-screen:clean={len(clean_photos)}/screened={_screened}"
+                f"/{round((time.perf_counter() - _person_started) * 1000)}ms"
+            )
+
+        if _detail_future is not None:
+            try:
+                detail_pack = _detail_future.result()
+            except Exception as exc:  # noqa: BLE001 - 详情图复用失败不拖垮设计图
+                if ai_notes is not None:
+                    ai_notes.append(f"designer:detail-source-failed:{str(exc)[:60]}")
+                detail_pack = None
+            finally:
+                if _detail_pool is not None:
+                    _detail_pool.shutdown(wait=False)
+
+        # 主图（白底/干净）优先给画框卡；氛围/使用图给大字报；细节图给卖点条。
+        # 底图不足 3 张时按实际张数循环取。
+        count = len(base_photos)
+        photo_order = [0, 1 if count > 1 else 0, 2 if count > 2 else 0]
+        try:
+            if _hint_future is not None:
+                prepared_hint = _hint_future.result()
+        except Exception as exc:  # noqa: BLE001 - 增强失败静默回退规则版
+            prepared_hint = None
+            if ai_notes is not None:
+                ai_notes.append(f"designer:refine-failed:{str(exc)[:60]}")
+        try:
+            # 借用一张「海报 + 副标题 + 短词」版式的文案提示：设计图三张骨架
+            # （大字报/画框卡/卖点条）共用同一份文案，构图提示按海报给。
+            copy = (
+                _copy_future.result()
+                if _copy_future is not None
+                else self._marketing_copy(
+                    title,
+                    category,
+                    "headline_hero",
+                    subject=vision_subject,
+                    key_info=key_info,
+                    bullet_count=5,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 文案失败用保底
+            if ai_notes is not None:
+                ai_notes.append(f"designer:copy-fallback:{str(exc)[:80]}")
+            from .domain.premium_prompts import fallback_copy  # noqa: PLC0415
+
+            copy = fallback_copy(title)
+        finally:
+            _prep_pool.shutdown(wait=False)
+        if not str(getattr(copy, "headline", "") or "").strip():
+            if ai_notes is not None:
+                ai_notes.append("designer:skipped:empty_copy")
+            return []
+
+        # 路线 A：每个图位由 AI 直出（商品原图作参考），本地只叠标题/标签。
+        # 参考图只取本地已落盘的轮播（绝不对 URL 发请求）；允许带无五官人台/手，
+        # 由提示词统一改成「无五官」，不再要求参考图必须无人。
+        design_refs = [
+            str(path)
+            for path in (base_image_paths or [])
+            if isinstance(path, str)
+            and path
+            and not path.lower().startswith(("http://", "https://"))
+            and Path(path).is_file()
+        ][:2]
+        if not design_refs:
+            # 轮播没落盘时退回本轮 AI 内存图：写一份临时文件供生图通道读取参考。
+            for index, data in enumerate(base_photos[:1]):
+                try:
+                    temp_path = Path(tempfile.gettempdir()) / f"design_ref_{task_id}_{draft_id}_{index}.jpg"
+                    temp_path.write_bytes(data)
+                    design_refs.append(str(temp_path))
+                except OSError:
+                    continue
+
+        def _image_provider(shot_id: str, plan: Any) -> bytes | None:
+            background = str(getattr(plan, "background_ref", "") or "")
+            if shot_id == "main":
+                return self._design_main_photo(
+                    plan, title=title, refs=design_refs, background=background, ai_notes=ai_notes
+                )
+            if shot_id == "detail":
+                return self._design_detail_photo(
+                    plan, title=title, refs=design_refs, ai_notes=ai_notes
+                )
+            if shot_id == "scene":
+                return self._design_scene_photo(
+                    plan, title=title, refs=design_refs, ai_notes=ai_notes
+                )
+            return None
+
+        rendered: list[bytes] = []
+        try:
+            rendered = self._render_design_plan(
+                title=title,
+                category=category,
+                key_info=key_info,
+                copy=copy,
+                photo=base_photos[0] if not people_flags[0] else None,
+                image_provider=_image_provider,
+                selling_points=detail_pack.selling_points if detail_pack else (),
+                scene_inserts=detail_pack.scene_shots if detail_pack else (),
+                prepared_plan=prepared_plan,
+                prepared_hint=prepared_hint,
+                ai_notes=ai_notes,
+                regen_out=regen_out,
+                detail_ctx_out=detail_ctx_out,
+            )
+        except Exception as exc:  # noqa: BLE001 - 新链路失败不拖垮主流程
+            if ai_notes is not None:
+                ai_notes.append(f"designer:plan-failed:{str(exc)[:80]}")
+        if not rendered:
+            rendered = designer_studio.compose_design_set(
+                base_photos, copy, photo_order=photo_order, people=people_flags
+            )
+        if not rendered:
+            if ai_notes is not None:
+                ai_notes.append("designer:render-failed")
+            return []
+
+        parts = [
+            GeneratedMedia(
+                stage=f"designer_image_{index + 1}",
+                content=data,
+                content_type="image/jpeg",
+                suffix=".jpg",
+                provider="local-designer",
+                model="pillow",
+                reference_count=min(4, len(photos)),
+            )
+            for index, data in enumerate(rendered)
+        ]
+        try:
+            paths = self._persist_media_for_preview(parts, task_id, draft_id, workspace_id)
+        except Exception as exc:  # noqa: BLE001 - 落盘失败不影响底图轮播
+            if ai_notes is not None:
+                ai_notes.append(f"designer:persist-failed:{str(exc)[:80]}")
+            return []
+        # 图位 → 落盘预览地址：预检重做按图位定位轮播槽位，必须和最终顺序对齐。
+        shot_ids = [
+            str(value)
+            for value in ((regen_out or {}).get("shot_ids") or [])
+            if str(value).strip()
+        ]
+        if regen_out is not None and len(shot_ids) == len(paths):
+            regen_out["path_by_shot"] = dict(zip(shot_ids, paths))
+        return paths
+
+    def _generate_detail_images_local(
+        self,
+        task_id: int,
+        draft_id: int,
+        source_values: list[Any],
+        optimized_title: str,
+        category: str,
+        target_language: str,
+        ai_notes: list[str] | None = None,
+        workspace_id: str = "local",
+    ) -> list[str]:
+        """本地合成详情图（0 AI，对齐原项目 detail_image_local_synthesis）。
+
+        用四宫格分图/4 张独立方图（已是干净图）Pillow 拼一张 1024 详情海报；
+        本地合成文字为确定性英文，OCR 质量门正常直接通过。合成失败或合成结果仍含
+        中文时返回 ``[]``，由调用方回退 AI 详情图生成。
+
+        同时接入 ``count_budget`` 之外的普通详情链路：调用方拿到空列表时再决定是否
+        回退到 ``_generate_detail_photo``。
+        """
+        if not source_values:
+            if ai_notes is not None:
+                ai_notes.append("detail_images:local_skipped:no_sources")
+            return []
+        media_types = _media_types()
+        if not media_types:
+            if ai_notes is not None:
+                ai_notes.append("detail_images:local_skipped:media_unavailable")
+            return []
+        processor_cls, media_config_error, media_error = media_types
+        try:
+            # 兜底解析：正常情况下传来的是 GeneratedMedia/本地路径（内存或可直接读的字节）；
+            # 若上游只给了预览 URL / 资产字典，先从媒体资产库读回字节，避免本地合成误判失败。
+            preview_images = getattr(self, "preview_images", None)
+            media_assets = getattr(self, "media_assets", None)
+            resolved_sources: list[Any] = []
+            for value in source_values:
+                data = self._local_source_bytes(value)
+                if not data and preview_images is not None and media_assets is not None:
+                    try:
+                        asset_id = preview_images.media_asset_id_for_preview_url(
+                            str(value), workspace_id
+                        )
+                    except Exception:  # noqa: BLE001
+                        asset_id = ""
+                    if asset_id:
+                        try:
+                            data = media_assets.read_ready_asset(
+                                asset_id, workspace_id=workspace_id
+                            )
+                        except Exception:  # noqa: BLE001
+                            data = None
+                resolved_sources.append(data if data else value)
+            content = self._compose_local_detail_image(
+                resolved_sources, optimized_title, category, target_language
+            )
+            if not content:
+                if ai_notes is not None:
+                    ai_notes.append("detail_images:local_failed:no_readable_sources")
+                return []
+            chinese = detect_chinese_text(content)
+            if chinese:
+                if ai_notes is not None:
+                    ai_notes.append("detail_images:chinese_unresolved")
+                return []
+            if ai_notes is not None:
+                ai_notes.append("detail_images:local_synthesis")
+                # OCR 不可用（返回 None）时无法判定中文，不得记 ocr_passed，标记为未校验。
+                ai_notes.append(
+                    "detail_images:ocr_unavailable"
+                    if chinese is None
+                    else "detail_images:ocr_passed"
+                )
+            from .infrastructure.media import GeneratedMedia  # noqa: PLC0415
+
+            media = GeneratedMedia(
+                stage="detail_image",
+                content=content,
+                content_type="image/jpeg",
+                suffix=".jpg",
+                provider="local-synthesis",
+                model="pillow",
+                reference_count=min(4, len(source_values)),
+            )
+            return self._persist_media_for_preview([media], task_id, draft_id, workspace_id)
+        except (media_config_error, media_error, ValueError, OSError) as exc:
+            if ai_notes is not None:
+                ai_notes.append(
+                    f"detail_images:local_failed:{_ai_error_reason(exc)}"
+                )
+            self._note_ai_failure(ai_notes, "detail_images", _ai_error_reason(exc))
+            return []
+
+    @staticmethod
+    def _compose_local_detail_image(
+        source_values: list[Any],
+        title: str,
+        category: str,
+        target_language: str,
+    ) -> bytes | None:
+        """用最多 4 张来源图（四宫格分图）本地合成 1024×1024 详情海报。
+
+        模板卡池 D/E/F 随机抽取（每张详情图随机一种版式）：
+          D 极简白底：标题置顶 + 居中大图 + 底部三小图 + 类目注脚；
+          E 圆形拼贴：主图居中 + 三张圆形蒙版嵌图 + 顶部压暗标题条；
+          F 混合形状：主图居中 + 圆形/圆角方形/菱形三种蒙版嵌图 + 顶部压暗标题条。
+
+        文案全部为确定性英文（标题/类目），不产生中文；返回 JPEG 字节，素材不足返回 None。
+        """
+        import random  # noqa: PLC0415
+        from io import BytesIO  # noqa: PLC0415
+        from PIL import Image, ImageDraw, ImageFont  # type: ignore  # noqa: PLC0415
+
+        images: list[Image.Image] = []
+        for value in source_values[:4]:
+            data = ProductProcessingService._local_source_bytes(value)
+            if not data:
+                continue
+            try:
+                with Image.open(BytesIO(data)) as opened:
+                    images.append(opened.convert("RGB"))
+            except Exception:
+                continue
+        if not images:
+            return None
+        while len(images) < 4:
+            images.append(images[len(images) % len(images)])
+
+        target = 1024
+
+        def font(size: int, *, bold: bool = False):
+            candidates = [
+                "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
+                "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+            ]
+            for candidate in candidates:
+                try:
+                    return ImageFont.truetype(candidate, size)
+                except Exception:
+                    continue
+            return ImageFont.load_default()
+
+        def cover(image: Image.Image, box_w: int, box_h: int) -> Image.Image:
+            ratio = max(box_w / image.width, box_h / image.height)
+            resized = image.resize(
+                (max(1, int(image.width * ratio)), max(1, int(image.height * ratio))),
+                Image.Resampling.LANCZOS,
+            )
+            left = max((resized.width - box_w) // 2, 0)
+            top = max((resized.height - box_h) // 2, 0)
+            return resized.crop((left, top, left + box_w, top + box_h))
+
+        def paste_rounded(base: Image.Image, image: Image.Image, box: tuple[int, int, int, int], radius: int = 22) -> None:
+            part = cover(image, box[2] - box[0], box[3] - box[1])
+            mask = Image.new("L", part.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, part.width, part.height), radius=radius, fill=255)
+            base.paste(part, box[:2], mask)
+
+        def shape_mask(size: int, shape: str) -> Image.Image:
+            mask = Image.new("L", (size, size), 0)
+            shape_draw = ImageDraw.Draw(mask)
+            if shape == "circle":
+                shape_draw.ellipse((0, 0, size - 1, size - 1), fill=255)
+            elif shape == "square":
+                shape_draw.rounded_rectangle((0, 0, size - 1, size - 1), radius=int(size * 0.18), fill=255)
+            elif shape == "diamond":
+                shape_draw.polygon(
+                    [(size / 2, 0), (size - 1, size / 2), (size / 2, size - 1), (0, size / 2)], fill=255
+                )
+            return mask
+
+        def paste_shaped(base: Image.Image, image: Image.Image, center, size: int, shape: str, ring: int = 10) -> None:
+            """以指定形状蒙版把图嵌到画布上，外围带一圈白边（ring px）。"""
+            cx, cy = center
+            mask = shape_mask(size, shape)
+            base.paste(Image.new("RGB", (size, size), (255, 255, 255)), (cx - size // 2, cy - size // 2), mask)
+            inner = size - 2 * ring
+            part = cover(image, inner, inner)
+            base.paste(part, (cx - inner // 2, cy - inner // 2), shape_mask(inner, shape))
+
+        measure_draw = ImageDraw.Draw(Image.new("RGB", (target, target), (255, 255, 255)))
+        text_width = measure_draw.textlength
+
+        def wrap(text: str, text_font, max_width: int, max_lines: int) -> list[str]:
+            words = text.split()
+            lines: list[str] = []
+            current = ""
+            for word in words:
+                candidate = f"{current} {word}".strip()
+                if current and text_width(candidate, font=text_font) > max_width:
+                    lines.append(current)
+                    current = word
+                    if len(lines) >= max_lines:
+                        break
+                else:
+                    current = candidate
+            if current and len(lines) < max_lines:
+                lines.append(current)
+            return lines or [text[:40]]
+
+        def drop_unsupported(text_font, text: str) -> str:
+            """剔除当前字体无法渲染的字符，避免标题出现 □□ 方块。
+
+            用固定缺字字符（“中”）在该字体下的 .notdef 掩码作为判据：任何字形与它
+            逐字节一致的字符都视为缺字（tofu），直接丢弃；其余可正常渲染的字符保留。
+            """
+            if not text:
+                return text
+            try:
+                reference = text_font.getmask("中")
+                ref_bytes = bytes(reference)
+            except Exception:
+                return text
+            kept: list[str] = []
+            for ch in text:
+                try:
+                    mask = text_font.getmask(ch)
+                except Exception:
+                    continue
+                if mask.size == reference.size and bytes(mask) == ref_bytes:
+                    continue
+                kept.append(ch)
+            return "".join(kept)
+
+        title_font_detector = font(38, bold=True)
+        sub_font_detector = font(19)
+        clean_text = drop_unsupported(title_font_detector, re.sub(r"\s+", " ", str(title or "")).strip(" -_|/")).strip()
+        title_text = clean_text[:96] or ("Detalle del producto" if target_language == "es" else "Product Detail")
+        category_clean = drop_unsupported(
+            sub_font_detector, (re.sub(r"\s+", " ", str(category or "")).strip(" -_|/")[:44])
+        ).strip()
+        category_text = category_clean or "Selected Detail"
+
+        def compose_d() -> Image.Image:
+            """D 极简白底：标题置顶 + 居中大图 + 底部三小图 + 类目注脚"""
+            canvas = Image.new("RGB", (target, target), (255, 255, 255))
+            text_draw = ImageDraw.Draw(canvas)
+            title_font = font(38, bold=True)
+            sub_font = font(19)
+            y = 64
+            for line in wrap(title_text, title_font, 880, 2):
+                text_draw.text((52, y), line, font=title_font, fill=(28, 30, 32))
+                y += 44
+            text_draw.rounded_rectangle((54, y + 8, 118, y + 16), radius=4, fill=(232, 150, 62))
+            y += 38
+            text_draw.text((54, y), category_text.upper(), font=sub_font, fill=(120, 123, 124))
+            hero_top = 210
+            hero_h = 540
+            paste_rounded(canvas, images[0], (62, hero_top, target - 62, hero_top + hero_h), 26)
+            margin, gap, radius = 62, 20, 18
+            thumbs_w = (target - 2 * margin - 2 * gap) // 3
+            thumbs_h = target - hero_top - hero_h - 56
+            for index in range(3):
+                x0 = margin + index * (thumbs_w + gap)
+                paste_rounded(
+                    canvas,
+                    images[index + 1],
+                    (x0, hero_top + hero_h + 24, x0 + thumbs_w, hero_top + hero_h + 24 + thumbs_h),
+                    radius,
+                )
+            return canvas
+
+        def compose_e() -> Image.Image:
+            """E 圆形拼贴：主图居中 + 三张圆形蒙版嵌图（无文字覆盖）"""
+            canvas = Image.new("RGB", (target, target), (244, 242, 238))
+            canvas.paste(cover(images[0], 820, 820), (102, 102))
+            paste_shaped(canvas, images[1], (150, 150), 290, "circle")
+            paste_shaped(canvas, images[2], (874, 150), 290, "circle")
+            paste_shaped(canvas, images[3], (512, 950), 290, "circle")
+            return canvas
+
+        def compose_f() -> Image.Image:
+            """F 混合形状：主图居中 + 圆形/圆角方形/菱形蒙版嵌图（无文字覆盖）"""
+            canvas = Image.new("RGB", (target, target), (244, 242, 238))
+            canvas.paste(cover(images[0], 820, 820), (102, 102))
+            paste_shaped(canvas, images[1], (150, 150), 300, "circle")
+            paste_shaped(canvas, images[2], (874, 150), 300, "square")
+            paste_shaped(canvas, images[3], (512, 950), 320, "diamond")
+            return canvas
+
+        compositor = {"D": compose_d, "E": compose_e, "F": compose_f}[random.choice(("D", "E", "F"))]
+        canvas = compositor()
+        buffer = BytesIO()
+        canvas.save(buffer, format="JPEG", quality=92)
+        return buffer.getvalue()
 
     def _detail_photo_sources(
         self, source_values: Sequence[Any] | None, workspace_id: str = "local"
@@ -23877,6 +26482,33 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "cos": cos_config,
             "limits": limits,
         }
+
+    def _save_regen_base(self, content: bytes | None, workspace_id: str) -> str:
+        """把 AI 原始底图落到内容寻址目录，供预检「单图重做」当 image1 参考。"""
+        if not content:
+            return ""
+        try:
+            data = bytes(content)
+            digest = hashlib.sha256(data).hexdigest()
+            return str(
+                self.assets.save_preview_asset(
+                    data, digest, ".jpg", workspace_id=workspace_id
+                )
+            )
+        except (OSError, ValueError):
+            return ""
+
+    def _media_bytes_for_regen(self, media_id: str, workspace_id: str) -> bytes:
+        """读回某个统一素材的字节；素材缺失时返回空，重做入口据此判断不可用。"""
+        media_id = str(media_id or "").strip()
+        if not media_id or self.media_assets is None:
+            return b""
+        try:
+            return bytes(
+                self.media_assets.read_ready_asset(media_id, workspace_id=workspace_id) or b""
+            )
+        except (LookupError, ValueError, OSError):
+            return b""
 
     def _persist_media_for_preview(
         self,

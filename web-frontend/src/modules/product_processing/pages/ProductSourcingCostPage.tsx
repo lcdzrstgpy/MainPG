@@ -6,6 +6,7 @@ import { productProcessingApiContext } from "../api/context";
 import type { DraftCollectionBatch } from "../api/productProcessingApi";
 import type { DraftProcessedPreview, Draft, DraftListResponse, PreviewImageAsset, PreviewItem } from "../types";
 import type { ProfitActivityPrefill } from "../../profit_activity/types/products";
+import { normalizeCdnImageUrl } from "../utils/cdnImage";
 import "../styles/ProductProcessingVerifyPage.css";
 import "../styles/ProductSourcingCostPage.css";
 
@@ -174,13 +175,13 @@ function processedImageSections(item: PreviewItem): { label: string; urls: strin
   const resolve = (ids?: string[]) =>
     (ids || []).map((id) => assetImageUrl(assetById.get(id))).filter(Boolean);
   const manifest = item.image_manifest;
-  const main = assetImageUrl(assetById.get(manifest?.main_asset_id || "")) || item.main_image || "";
+  const main = assetImageUrl(assetById.get(manifest?.main_asset_id || "")) || normalizeCdnImageUrl(item.main_image) || "";
   return [
     { label: "处理后主图", urls: main ? [main] : [] },
     { label: "轮播图", urls: resolve(manifest?.carousel_asset_ids) },
     { label: "详情图", urls: resolve(manifest?.detail_asset_ids) },
     { label: "素材库", urls: resolve(manifest?.library_asset_ids) },
-    { label: "来源图", urls: item.source_image_urls || [] },
+    { label: "来源图", urls: (item.source_image_urls || []).map((url) => normalizeCdnImageUrl(url)) },
   ].filter((section) => section.urls.length > 0);
 }
 
@@ -276,7 +277,8 @@ function parseSkus(raw: Record<string, any>, fallbackImageUrl = "", fallbackCurr
         skuId: String(record.sku_id || record.source_sku_id || ""),
         label,
         // 部分渠道（如整页兜底采用万邦清单）没有规格图，回落到商品主图。
-        imageUrl: String(record.image_url || fallbackImageUrl || ""),
+        // 采集 URL 可能带 CDN 缩图管道（如 Temu 的 thumbnail/50x9999），统一提升为原图。
+        imageUrl: normalizeCdnImageUrl(record.image_url || fallbackImageUrl || ""),
         price: Number.isFinite(price) && price > 0 ? price : null,
         currency,
         quantity: Number.isFinite(quantity) ? quantity : null,
@@ -311,7 +313,7 @@ function rowCost(row: SourcingRow): number | null {
 function toRow(draft: Draft): SourcingRow {
   const raw = draft.raw_payload || {};
   const sourceUrl = String(raw.source_url || raw.product_link || draft.source_ref || "");
-  const imageUrl = draft.image_url || String(raw.main_image_url || "");
+  const imageUrl = normalizeCdnImageUrl(draft.image_url || String(raw.main_image_url || ""));
   const currency = draftCurrency(raw);
   return {
     id: draft.id,

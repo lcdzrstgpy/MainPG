@@ -81,7 +81,7 @@ function batch(status = "completed", result: Record<string, unknown> = {}, succe
 }
 
 function taskPage(data: any) {
-  const state = hooks({ 2: data, 9: true });
+  const state = hooks({ 2: data, 10: true });
   const opened: number[] = [];
   const { ProductProcessingTaskPage } = loadComponent("./ProductProcessingTaskPage.tsx", { react: state.react });
   return { tree: ProductProcessingTaskPage({ onOpenPrecheck: (id: number) => opened.push(id) }), opened };

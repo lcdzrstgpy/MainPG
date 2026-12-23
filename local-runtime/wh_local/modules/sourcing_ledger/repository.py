@@ -377,11 +377,14 @@ class SourcingLedgerRepository:
                 rows = connection.execute(
                     "SELECT i.skc AS skc, "
                     "COALESCE(NULLIF(i.title, ''), json_extract(i.result_json, '$.optimized_title')) AS title, "
+                    "json_extract(i.result_json, '$.carousel_public_urls[0]') AS public_image, "
                     "json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed_image, "
                     "COALESCE(NULLIF(i.image_url, ''), json_extract(i.result_json, '$.image_url')) AS source_image "
                     "FROM product_processing_task_items i "
                     "JOIN product_processing_tasks t ON t.id = i.task_id "
                     "WHERE t.workspace_id = ? AND i.skc LIKE 'PP-%' AND i.status = 'completed' "
+                    # 严格口径：图床发布失败的成品不允许进入产品库展示。
+                    "AND COALESCE(json_extract(i.result_json, '$.publication_status'), 'legacy') <> 'failed' "
                     "ORDER BY i.id DESC LIMIT ?",
                     (workspace, limit),
                 ).fetchall()
@@ -393,8 +396,10 @@ class SourcingLedgerRepository:
                     continue
                 titles[skc] = {
                     "title": _text(row["title"]),
-                    # 处理后的主图（带新签名）；没有处理结果时回退采集原图。
-                    "image_url": _preview_url(connection, row["processed_image"])
+                    # 图床公网地址优先；历史数据没有图床地址时回退本地重签地址，
+                    # 再没有就回退采集原图。
+                    "image_url": _text(row["public_image"])
+                    or _preview_url(connection, row["processed_image"])
                     or _text(row["source_image"]),
                     # 采集原图（外链稳定），入产品库等需要长期有效的场景用它。
                     "source_image_url": _text(row["source_image"]),
@@ -1147,6 +1152,60 @@ class SourcingLedgerRepository:
                 )
                 updated += int(cursor.rowcount or 0)
         return updated
+
+    # ---- 迁移导入 / 勾选导出 ----
+
+    def exported_sources(
+        self, workspace_id: str, product_keys: Sequence[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """导出用的全部有效货源；``product_keys`` 为空表示整个 workspace。"""
+        workspace = _text(workspace_id)
+        sql = "SELECT * FROM product_sourcing_sources WHERE workspace_id = ? AND status = 'active'"
+        params: list[Any] = [workspace]
+        keys = [_text(value) for value in product_keys or [] if _text(value)]
+        if keys:
+            sql += f" AND product_key IN ({','.join('?' for _ in keys)})"
+            params.extend(keys)
+        sql += " ORDER BY product_key, is_primary DESC, landed_cost_cny ASC"
+        with self._session() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def exported_declared_rows(
+        self, workspace_id: str, skcs: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        """导出用的申报价行（含站点/批次/SKU 明细，导入时按原样回填）。"""
+        code_list = [_text(value) for value in skcs or [] if _text(value)]
+        if not code_list:
+            return []
+        sql = (
+            "SELECT * FROM product_declared_prices WHERE workspace_id = ? "
+            f"AND skc IN ({','.join('?' for _ in code_list)}) "
+            "ORDER BY captured_at DESC"
+        )
+        with self._session() as connection:
+            rows = connection.execute(sql, [_text(workspace_id), *code_list]).fetchall()
+        return [dict(row) for row in rows]
+
+    def market_link_by_skc(
+        self, workspace_id: str, skc: str, market: str = "temu"
+    ) -> dict[str, Any] | None:
+        with self._session() as connection:
+            row = connection.execute(
+                "SELECT * FROM product_market_links WHERE workspace_id = ? AND skc = ? "
+                "AND market = ? ORDER BY updated_at DESC LIMIT 1",
+                (_text(workspace_id), _text(skc), _text(market)),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def add_import_declared(self, row: Mapping[str, Any]) -> str:
+        """迁移导入专用的申报价落库：同一导入批次 + 同 SKU 直接覆盖。
+
+        与采集链路分开，避免导入行把平台采集的申报价挤掉；导入行只用于
+        让「未核价 / 已核价」条目在台账里出现并能算出利润。
+        """
+        self.upsert_declared_prices([row])
+        return _text(row.get("id")) or ""
 
     def capture_chunks(self, workspace_id: str) -> list[dict[str, Any]]:
         """已落库的采集分片（启动时把历史采集补进台账）。"""

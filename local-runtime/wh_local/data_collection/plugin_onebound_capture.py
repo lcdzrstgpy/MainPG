@@ -22,6 +22,11 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
 from pydantic import ValidationError
 
+from ..sensitive_words import (
+    candidate_matches_sensitive_word,
+    read_sensitive_words,
+)
+from ..weight_filter import active_weight_limit, weight_limit_message
 from .link_collection import canonical_platform_url
 from .normalizer import normalize_detail_response
 from .plugin_queue import DataCollectionPluginQueue
@@ -877,6 +882,30 @@ class PluginOneBoundCaptureService:
         item.source_title = _candidate_source_title(candidate)
         item.price_cny = _number_or_none(candidate.get("price_cny"))
         item.shop_name = str(candidate.get("shop_name") or "")
+        matched_word = candidate_matches_sensitive_word(
+            candidate, read_sensitive_words(self._dependencies.database_path)
+        )
+        if matched_word:
+            # 命中用户敏感词库：跳过为候选，不进入确认入池与草稿池。
+            item.status = "skipped"
+            item.outcome = "skipped"
+            item.candidate = None
+            item.review_status = ""
+            item.error_code = "sensitive_word"
+            item.message = f"命中敏感词「{matched_word}」，已跳过"
+            return _item_response(item)
+        weight_message = weight_limit_message(
+            candidate, active_weight_limit(self._dependencies.database_path)
+        )
+        if weight_message:
+            # 已采集重量超过用户设置的上限：跳过为候选；无准确重量的商品不受影响。
+            item.status = "skipped"
+            item.outcome = "skipped"
+            item.candidate = None
+            item.review_status = ""
+            item.error_code = "weight_limit"
+            item.message = weight_message
+            return _item_response(item)
         # 采集成功仅登记为候选，不直接写入草稿池；确认入池由用户在插件页手动完成。
         item.status = "succeeded"
         item.outcome = ""

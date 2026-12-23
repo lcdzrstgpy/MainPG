@@ -9,7 +9,7 @@ from typing import Any, Literal, NoReturn
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
 from ....customer.contracts import (
@@ -65,6 +65,7 @@ from .schemas import (
     PreviewAssetImportRequest,
     PreviewExcludeRequest,
     PreviewFinalizeRequest,
+    PreviewImageRegenRequest,
     PreviewSaveRequest,
     PromptTemplateRequest,
     PromptUpdateRequest,
@@ -640,6 +641,13 @@ def create_product_processing_router(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "draft_ids is required")
         return service.delete_drafts(None if body.delete_all else body.draft_ids, _workspace(workspace_id))
 
+    @router.post("/drafts/purge-sensitive")
+    def purge_sensitive_drafts(
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        """按敏感词库一键剔除（软删，可撤回）标题命中的待处理草稿。"""
+        return service.purge_sensitive_drafts(_workspace(workspace_id))
+
     @router.post("/drafts/restore")
     def restore_drafts(
         body: DraftRestoreRequest,
@@ -662,6 +670,34 @@ def create_product_processing_router(
             workspace_id=_workspace(workspace_id),
             force=bool(body.force),
             skip_text_check=bool(body.skip_text_check),
+            strict_sku_source=bool(body.strict_sku_source),
+        )
+
+    @router.get("/drafts/{draft_id}/variants/{variant_key}/export-preview")
+    def sku_export_image_preview(
+        draft_id: int,
+        variant_key: str,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+        workspace: str | None = Query(default=None, alias="workspace_id"),
+        mode: str | None = Query(default=None),
+    ) -> Response:
+        """返回该 SKU 按导出规则处理后的图（避让中文裁剪 + 整条链接统一缩放）。
+
+        预检页用它直接核对成品效果，不必先导出表格。``<img>`` 无法带自定义请求头，
+        因此除 Header 外也接受同名查询参数；``mode`` 为预检页当前选择的策略
+        （可能尚未保存），传给后端保证缩略图与页面选择一致。
+        """
+        content, media_type = _call(
+            service.sku_export_image_preview,
+            draft_id,
+            variant_key,
+            workspace_id=_workspace(workspace or workspace_id),
+            mode=mode,
+        )
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=600"},
         )
 
     @router.post("/drafts/process")
@@ -799,6 +835,25 @@ def create_product_processing_router(
             service.task_outputs,
             task_id,
             light=light,
+            workspace_id=_workspace(workspace_id),
+        )
+
+    @router.get("/tasks/{task_id}/live")
+    def task_live(
+        task_id: int,
+        draft_ids: str = Query(default=""),
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        """处理中实时快照：各链接阶段 + 已生成的图片（不像 preview 那样要求终态）。"""
+        parsed = [
+            int(chunk)
+            for chunk in draft_ids.split(",")
+            if chunk.strip().isdigit()
+        ]
+        return _call(
+            service.task_live_snapshot,
+            task_id,
+            draft_ids=parsed,
             workspace_id=_workspace(workspace_id),
         )
 
@@ -1031,6 +1086,37 @@ def create_product_processing_router(
             service.regenerate_preview_detail_images,
             task_id,
             int(draft_id),
+            workspace_id=_workspace(workspace_id),
+        )
+
+    @router.post("/tasks/{task_id}/preview/items/{draft_id}/regenerate-images")
+    def start_preview_image_regen(
+        task_id: int,
+        draft_id: int,
+        body: PreviewImageRegenRequest,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        # 重做 AI 底图比较慢（单张 60-90s）：立即返回 job_id，前端轮询进度。
+        return _call(
+            service.start_preview_image_regen,
+            task_id,
+            int(draft_id),
+            [item.model_dump() for item in body.items],
+            workspace_id=_workspace(workspace_id),
+        )
+
+    @router.get("/tasks/{task_id}/preview/items/{draft_id}/regen-jobs/{job_id}")
+    def preview_image_regen_job(
+        task_id: int,
+        draft_id: int,
+        job_id: str,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        return _call(
+            service.preview_image_regen_job,
+            task_id,
+            int(draft_id),
+            job_id,
             workspace_id=_workspace(workspace_id),
         )
 

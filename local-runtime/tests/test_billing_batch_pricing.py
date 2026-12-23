@@ -53,11 +53,11 @@ def test_pricing_items_seeded_with_defaults(tmp_path: Path) -> None:
     init_db(database_path)
     pricing = pricing_items(database_path)
     assert pricing["rule_version"] >= 1
-    assert pricing["max_charge_per_link"] == 45
+    assert pricing["max_charge_per_link"] == 25
     assert set(pricing["items"].keys()) == {
         "title", "description", "product_dimensions", "four_grid", "detail_images",
     }
-    assert pricing["items"]["four_grid"]["charge_points"] == 12
+    assert pricing["items"]["four_grid"]["charge_points"] == 6
 
 
 def test_freeze_and_full_success_settle(tmp_path: Path) -> None:
@@ -70,7 +70,7 @@ def test_freeze_and_full_success_settle(tmp_path: Path) -> None:
         idempotency_key="freeze:task-1:links-1",
     )
     assert freeze["status"] == "frozen"
-    assert freeze["frozen_points"] == 45
+    assert freeze["frozen_points"] == 25
 
     settled = settle_batch_points(
         database_path,
@@ -79,7 +79,7 @@ def test_freeze_and_full_success_settle(tmp_path: Path) -> None:
         expected_account_id=actor.id,
     )
     assert settled["status"] == "settled"
-    assert settled["charged_points"] == 45
+    assert settled["charged_points"] == 25
     assert settled["refunded_points"] == 0
     assert not settled["already_settled"]
 
@@ -91,14 +91,14 @@ def test_freeze_and_full_success_settle(tmp_path: Path) -> None:
         expected_account_id=actor.id,
     )
     assert repeated["already_settled"] is True
-    assert repeated["charged_points"] == 45
+    assert repeated["charged_points"] == 25
 
     with transaction(database_path) as conn:
         wallet = conn.execute(
             "SELECT points_balance, locked_points FROM billing_wallets WHERE account_id = ?",
             (actor.id,),
         ).fetchone()
-    assert dict(wallet) == {"points_balance": 550, "locked_points": 0}
+    assert dict(wallet) == {"points_balance": 750, "locked_points": 0}
 
 
 def test_settle_with_intercept_refunds_half_and_no_return_full(tmp_path: Path) -> None:
@@ -119,9 +119,9 @@ def test_settle_with_intercept_refunds_half_and_no_return_full(tmp_path: Path) -
         ],
         expected_account_id=actor.id,
     )
-    # charge = 4 + 0 + 7 + 0 + 10 = 21 ; refund = 4 + 8 + 12 = 24
-    assert settled["charged_points"] == 21
-    assert settled["refunded_points"] == 24
+    # charge = 2.5 + 0 + 4 + 0 + 5 = 11.5 ; refund = 2.5 + 5 + 6 = 13.5
+    assert settled["charged_points"] == 11.5
+    assert settled["refunded_points"] == 13.5
 
 
 def test_retry_premium_batch_settle_charges_extra_per_link(tmp_path: Path) -> None:
@@ -142,8 +142,8 @@ def test_retry_premium_batch_settle_charges_extra_per_link(tmp_path: Path) -> No
         item_results=[{"subitems": retried_subitems}],
         expected_account_id=actor.id,
     )
-    # 基础 45 积分（450 单位）+ 重试溢价 10 积分（100 单位）= 55 积分。
-    assert settled["charged_points"] == 55
+    # 基础 25 积分（250 单位）+ 重试溢价 10 积分（100 单位）= 35 积分。
+    assert settled["charged_points"] == 35
     assert settled["retry_premium_points"] == 10
     assert settled["refunded_points"] == 0
     with transaction(database_path) as conn:
@@ -151,8 +151,8 @@ def test_retry_premium_batch_settle_charges_extra_per_link(tmp_path: Path) -> No
             "SELECT points_balance, locked_points FROM billing_wallets WHERE account_id = ?",
             (actor.id,),
         ).fetchone()
-    # 冻结 450 全扣（无退款），额外 100 单位从余额扣：1000 - 450 - 100 = 450。
-    assert dict(wallet) == {"points_balance": 450, "locked_points": 0}
+    # 冻结 250 全扣（无退款），额外 100 单位从余额扣：1000 - 250 - 100 = 650。
+    assert dict(wallet) == {"points_balance": 650, "locked_points": 0}
 
 
 def test_retry_premium_not_charged_when_no_retry_marker(tmp_path: Path) -> None:
@@ -165,13 +165,13 @@ def test_retry_premium_not_charged_when_no_retry_marker(tmp_path: Path) -> None:
         item_results=_full_success_subitems(),
         expected_account_id=actor.id,
     )
-    assert settled["charged_points"] == 45
+    assert settled["charged_points"] == 25
     assert settled["retry_premium_points"] == 0
 
 
 def test_freeze_rejects_insufficient_balance(tmp_path: Path) -> None:
     database_path = tmp_path / "billing.sqlite3"
-    actor = _service_account(database_path, balance=40)
+    actor = _service_account(database_path, balance=20)
     with pytest.raises(HTTPException) as exc:
         freeze_batch_points(database_path, actor, link_count=1, idempotency_key="freeze:insufficient-1")
     assert exc.value.status_code == 402
@@ -197,9 +197,9 @@ def test_ttl_release_frees_locked_points(tmp_path: Path) -> None:
             (actor.id,),
         ).fetchone()
     # 产品语义（billing.BATCH_EXPIRY_RELEASE_PERCENT=85）：过期释放只退 85%，
-    # 15% 作为过期惩罚扣留。1 条 link 冻结 453 units → 退 385、扣 68，
-    # 余额 1000-68=932，locked 归零。
-    assert dict(wallet) == {"points_balance": 932, "locked_points": 0}
+    # 15% 作为过期惩罚扣留。1 条 link 冻结 250 units → 退 212、扣 38，
+    # 余额 1000-38=962，locked 归零。
+    assert dict(wallet) == {"points_balance": 962, "locked_points": 0}
 
 
 
@@ -338,7 +338,7 @@ def test_update_pricing_items_bumps_version_and_writes_changelog(tmp_path: Path)
     assert log[0]["before"]["rule_version"] == before["rule_version"]
     assert log[0]["after"]["rule_version"] == updated["rule_version"]
 
-    # Total must stay within 35..45.
+    # Total must stay within 20..45.
     with pytest.raises(HTTPException) as exc:
         update_pricing_items(
             database_path,
@@ -378,8 +378,8 @@ def test_freeze_is_idempotent_by_idempotency_key(tmp_path: Path) -> None:
             "SELECT locked_points FROM billing_wallets WHERE account_id = ?",
             (actor.id,),
         ).fetchone()
-    # Only locked once (450 units = 45 points).
-    assert wallet["locked_points"] == 450
+    # Only locked once (250 units = 25 points).
+    assert wallet["locked_points"] == 250
 
 
 def test_pod_random_profile_persists_prices_and_settles_whole_styles(
@@ -602,15 +602,15 @@ def test_product_batch_still_uses_current_rule_when_settled(tmp_path: Path) -> N
         link_count=1,
         idempotency_key="product:settlement-rule-0001",
     )
-    assert freeze["frozen_points"] == 45
+    assert freeze["frozen_points"] == 25
     update_pricing_items(
         database_path,
         items={
-            "title": {"charge_points": 8},
-            "description": {"charge_points": 6},
-            "product_dimensions": {"charge_points": 7},
-            "four_grid": {"charge_points": 12},
-            "detail_images": {"charge_points": 10},
+            "title": {"charge_points": 5},
+            "description": {"charge_points": 4},
+            "product_dimensions": {"charge_points": 3},
+            "four_grid": {"charge_points": 5},
+            "detail_images": {"charge_points": 3},
         },
         updated_by="admin-1",
         change_reason="verify product billing isolation",
@@ -623,7 +623,7 @@ def test_product_batch_still_uses_current_rule_when_settled(tmp_path: Path) -> N
         expected_account_id=actor.id,
     )
 
-    assert settled["charged_points"] == 43
+    assert settled["charged_points"] == 20
 
 
 def test_pod_random_settlement_rejects_reordered_link_indexes(

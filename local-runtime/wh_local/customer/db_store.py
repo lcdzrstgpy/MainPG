@@ -7,15 +7,13 @@ import secrets
 import sqlite3
 import threading
 
-from ..db import transaction
+from ..db import is_shared_workspace_code, personal_workspace_id, transaction
 from .contracts import CustomerAuthResult, LocalSession
 from .local_session import CustomerSessionStore, SESSION_TTL
 from .token_vault import protect_remote_token, unprotect_remote_token
 
 
 DEFAULT_WORKSPACE_ID = "default"
-DEFAULT_WORKSPACE_CODE = "local-demo"
-DEFAULT_WORKSPACE_NAME = "本地演示工作区"
 
 
 class SQLiteCustomerSessionStore(CustomerSessionStore):
@@ -32,23 +30,27 @@ class SQLiteCustomerSessionStore(CustomerSessionStore):
 
     def upsert_customer_user(self, customer: CustomerAuthResult) -> tuple[str, str]:
         user_id = _stable_user_id(customer)
-        workspace_code = customer.workspace_code or DEFAULT_WORKSPACE_CODE
-        workspace_name = customer.workspace_name or DEFAULT_WORKSPACE_NAME
         now = _utc_now()
         with transaction(self.database_path) as conn:
-            workspace_row = conn.execute(
-                "SELECT workspace_id FROM workspaces WHERE workspace_code = ?",
-                (workspace_code,),
+            existing = conn.execute(
+                "SELECT workspace_id FROM customer_users WHERE user_id = ?", (user_id,)
             ).fetchone()
-            workspace_id = workspace_row["workspace_id"] if workspace_row else _workspace_id(customer)
+            existing_workspace = str(existing["workspace_id"] or "") if existing else ""
+            if existing_workspace and not is_shared_workspace_code(existing_workspace):
+                # 已分配过独立工作区：保持稳定，避免账号数据因公司编码变化而“消失”。
+                workspace_id = existing_workspace
+            else:
+                # 本机每个登录账号一个独立工作区；不再让所有账号共用 default。
+                workspace_id = personal_workspace_id(user_id)
+            workspace_code = workspace_id
+            workspace_name = f"{customer.username or user_id} 的个人工作区"
             conn.execute(
                 """
                 INSERT INTO workspaces (
                     workspace_id, workspace_code, workspace_name, status, created_at, updated_at
                 )
                 VALUES (?, ?, ?, 'active', ?, ?)
-                ON CONFLICT(workspace_id) DO UPDATE SET
-                    workspace_code = excluded.workspace_code,
+                ON CONFLICT(workspace_code) DO UPDATE SET
                     workspace_name = excluded.workspace_name,
                     updated_at = excluded.updated_at
                 """,
@@ -316,13 +318,6 @@ def _stable_user_id(customer: CustomerAuthResult) -> str:
     if safe_candidate:
         return safe_candidate
     return f"cust_{secrets.token_urlsafe(12)}"
-
-
-def _workspace_id(customer: CustomerAuthResult) -> str:
-    value = str(customer.workspace_code or "").strip()
-    if value:
-        return value
-    return DEFAULT_WORKSPACE_ID
 
 
 def _hash_token(token: str) -> str:

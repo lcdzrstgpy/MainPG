@@ -36,6 +36,11 @@ DECIDED_STATUSES = frozenset({STATUS_CLEAN, STATUS_UNAVAILABLE})
 # 仅差一两像素的方图误判成非方图；来源图本质上不会有这种舍入误差。
 SQUARE_TOLERANCE_RATIO = 0.01
 
+# 店小秘还要求变种预览图最小边不低于 800px，否则整单发布失败。来源规格原图常是
+# 750x750 之类的旧尺寸，导出时会物理放大到该下限（见 preview_image_service 的
+# 800×800 规范化）。这里只负责「是否需要规范化」的判定。
+MIN_SKU_IMAGE_SIZE = 800
+
 
 def is_square_view(view: Mapping[str, Any]) -> bool:
     """该规格图宽高是否为 1:1。
@@ -51,6 +56,40 @@ def is_square_view(view: Mapping[str, Any]) -> bool:
     if width <= 0 or height <= 0:
         return True
     return abs(width - height) <= max(1, round(max(width, height) * SQUARE_TOLERANCE_RATIO))
+
+
+def is_min_side_ok(view: Mapping[str, Any], *, minimum: int = MIN_SKU_IMAGE_SIZE) -> bool:
+    """该规格图最小边是否 ≥ 店小秘下限（默认 800px）。
+
+    宽高缺失（0 / 非法值）时返回 True：无从判断不误报，交由后续实际读取图片时兜底，
+    避免把「尺寸元数据读不出来」的图误判成「太小」而错误回退主图。
+    """
+    try:
+        width = int(view.get("width") or 0)
+        height = int(view.get("height") or 0)
+    except (TypeError, ValueError):
+        return True
+    if width <= 0 or height <= 0:
+        return True
+    return min(width, height) >= int(minimum)
+
+
+def needs_normalize_view(view: Mapping[str, Any], *, minimum: int = MIN_SKU_IMAGE_SIZE) -> bool:
+    """该规格原图导出前是否需要「物理规范化」到 800×800。
+
+    命中任一条件即需要：非 1:1（店小秘强制方图），或最小边 < 800（店小秘最小尺寸）。
+    宽高缺失时视为「无需规范化」——导出侧会直接沿用原始字节，不做无谓重编码。
+    """
+    try:
+        width = int(view.get("width") or 0)
+        height = int(view.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    if not is_square_view(view):
+        return True
+    return min(width, height) < int(minimum)
 
 
 def fingerprint_of(sku_views: Sequence[Mapping[str, Any]]) -> str:
@@ -99,6 +138,25 @@ def load(raw: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def text_boxes_map(stored: Mapping[str, Any] | None) -> dict[str, str]:
+    """落库结论里各变种的中文框原文 ``x0,y0,x1,y1|...``（原图像素）。
+
+    导出侧的避让裁剪必须拿到这份数据才能真正裁字；此前只在预览链路里直接读了落库
+    原值，导出侧拿到的是 ``resolve_draft_usable`` 的解析结果，其中没有这一项，导致
+    「预览显示已裁字、导出却是带中文的原图」。
+    """
+    if not stored:
+        return {}
+    boxes_map = stored.get("sku_text_boxes")
+    if not isinstance(boxes_map, Mapping):
+        return {}
+    return {
+        str(key).strip(): str(value or "").strip()
+        for key, value in boxes_map.items()
+        if str(key or "").strip() and str(value or "").strip()
+    }
+
+
 def resolve_draft_usable(
     stored: Mapping[str, Any] | None,
     *,
@@ -110,15 +168,28 @@ def resolve_draft_usable(
     ``fingerprint_error=True`` 表示当前图集读不出来（媒体不可用），保守按未判定处理。
     """
     judged, clean, reason = _resolve(stored, current_fingerprint=current_fingerprint, fingerprint_error=fingerprint_error)
+    text_box_keys = text_box_variant_keys(stored) if judged else []
     return {
         "judged": judged,
         "clean": clean,
-        "usable_source": clean,
+        # 「检出中文」但文字位置已知时，导出侧会先尝试避让裁剪：裁得下来就照常使用规格
+        # 原图（比整条回退商品主图好得多），裁不下来仍回退主图，因此这里按可用放行。
+        "usable_source": clean or bool(text_box_keys),
         "reason": reason,
         # 结论有效时一并给出「检出中文的 SKU」，供导出侧兜底剔除。
         "chinese_variant_keys": chinese_variant_keys(stored) if judged else [],
         # 结论有效时给出「规格原图不是 1:1」的 SKU，供预检页给出可照做的提示。
         "not_square_variant_keys": not_square_variant_keys(stored) if judged else [],
+        # 结论有效时给出「中文位置已知、导出可尝试避让裁剪」的 SKU：裁剪能把「检出中文 =
+        # 整条回退主图」救济成「保留规格原图」，是这里唯一可能让结果变好的余量。
+        "text_box_variant_keys": text_box_keys,
+        # 各变种的中文框原文：导出侧据此真正执行避让裁剪（没有它就只能整条回退主图）。
+        "sku_text_boxes": text_boxes_map(stored) if judged else {},
+        # 文字框已知但裁不出可用正方形的变种：导出与预检都改用商品主图。
+        "uncropable_variant_keys": uncropable_variant_keys(stored) if judged else [],
+        # 结论有效时给出「导出前需物理规范化到 800×800」的 SKU 变种导出键：非 1:1 或最小边
+        # < 800 的规格原图，导出侧据此放大/补方，保证店小秘能发布。
+        "needs_normalize_variant_keys": needs_normalize_variant_keys(stored) if judged else [],
     }
 
 
@@ -161,6 +232,81 @@ def not_square_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
     if not isinstance(raw, (list, tuple)):
         return []
     return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def needs_normalize_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「导出前需物理规范化到 800×800」的变种导出键（去重排序）。
+
+    覆盖「非 1:1」与「最小边 < 800」两类规格原图，导出侧据实际字节再做一次精确判断
+    （宽高元数据缺失时宁可保留原图也不误放大）。
+    """
+    if not stored:
+        return []
+    raw = stored.get("needs_normalize_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def text_box_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「带中文文字框、导出时可尝试避让裁剪」的变种导出键（去重排序）。
+
+    与 ``chinese_variant_keys`` 的区别：那个是「检出中文 → 剔除整个变种」，这里只是
+    「文字位置已知 → 裁掉文字保留原图」。``all_sku_chinese`` 时原逻辑不剔除变种而是
+    整条回退主图，但裁剪仍可能救回其中几张图，因此不在此处排除。
+    """
+    if not stored:
+        return []
+    raw = stored.get("text_box_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def uncropable_variant_keys(stored: Mapping[str, Any] | None) -> list[str]:
+    """落库结论里「中文框已知但裁不出可用正方形」的变种导出键（去重排序）。
+
+    这类规格图多是尺寸/卖点信息图，中文几乎铺满，硬裁会把主体切掉；导出与预检统一
+    改用商品主图，界面上也不会再标「已裁字」。
+    """
+    if not stored:
+        return []
+    raw = stored.get("uncropable_variant_keys") or []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return sorted({str(value).strip() for value in raw if str(value or "").strip()})
+
+
+def parse_boxes(raw: Any) -> list[tuple[int, int, int, int]]:
+    """把 ``x0,y0,x1,y1|x0,y0,x1,y1`` 解析成框列表（非法片段直接丢弃）。"""
+    boxes: list[tuple[int, int, int, int]] = []
+    for chunk in str(raw or "").split("|"):
+        parts = [part.strip() for part in chunk.split(",") if part.strip()]
+        if len(parts) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (int(float(part)) for part in parts)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def text_boxes_for(
+    stored: Mapping[str, Any] | None, variant_key: str,
+) -> list[tuple[int, int, int, int]] | None:
+    """取某个变种落库的中文框 ``x0,y0,x1,y1|...``（原图像素）。
+
+    返回 ``None`` 表示「该变种从没被检测过」，调用方需要现场补一次 OCR；返回 ``[]``
+    表示「检测过且没有残留可用框」，不必再跑推理。
+    """
+    if not stored:
+        return None
+    boxes_map = stored.get("sku_text_boxes")
+    if not isinstance(boxes_map, Mapping) or variant_key not in boxes_map:
+        return None
+    return parse_boxes(boxes_map.get(variant_key))
 
 
 def merge_excluded_variant_keys(

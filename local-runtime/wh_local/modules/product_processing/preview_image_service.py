@@ -11,10 +11,19 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 from uuid import NAMESPACE_URL, uuid5
+
+if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用，避免与执行器互相导入
+    from .sku_redraw_service import SkuRedrawService
+
+try:  # Pillow 是可选依赖：缺了只影响规格图规范化，不影响其余导出能力
+    from PIL import Image
+except ImportError:  # pragma: no cover - 无 Pillow 环境
+    Image = None  # type: ignore[assignment]
 
 try:
     import fcntl
@@ -34,6 +43,11 @@ from .domain.policy import (
     is_safe_external_url,
 )
 from .domain import sku_availability
+from .domain import sku_redraw as sku_redraw_domain
+from .domain.sku_image_crop import (
+    crop_scale_reference,
+    find_text_free_square,
+)
 from .domain.preview_images import (
     MANIFEST_KEY,
     SLOT_INDEX,
@@ -49,6 +63,7 @@ from .domain.workbooks import (
     create_miaoshou_workbook,
     create_result_workbook,
     require_final_public_image_urls,
+    variant_export_key,
     variant_grid_gaps,
 )
 from .infrastructure.assets import ProductProcessingAssets
@@ -61,9 +76,23 @@ from .infrastructure.preview_image_repository import (
     frozen_export_row_is_valid,
 )
 from .infrastructure.repository import ProductProcessingRepository
+from .infrastructure.media import _normalize_reference_url
 from .media_asset_service import MediaAssetService
 
 logger = logging.getLogger(__name__)
+
+
+def _normalized_image_fetcher(
+    fetcher: Callable[[str], FetchedPublicImage],
+) -> Callable[[str], FetchedPublicImage]:
+    """下载前把 CDN 缩略管道 URL 归一化为原图，避免 50px 缩略图被放大成糊图。"""
+
+    def _fetch(url: str) -> FetchedPublicImage:
+        raw = str(url or "").strip()
+        target = _normalize_reference_url(raw) or raw
+        return fetcher(target)
+
+    return _fetch
 
 # 发布到 COS 的自动重连策略：区分瞬时网络错误（连接/DNS/超时/节点切换）与业务错误。
 # 瞬时错误自动重连重试次数更多；业务错误（如空 URL）快速失败，减少无谓等待。
@@ -88,9 +117,28 @@ _PUBLISH_FAST_MAX_ATTEMPTS = 2
 _PUBLISH_RETRY_BASE_DELAY = 0.5
 _PUBLISH_RETRY_MAX_DELAY = 4.0
 
+# 规格图规范化的每链接上限：导出时把「非 1:1 / 最小边 < 800」的规格原图重编码后上传
+# 图床，是整条链路里唯一按 SKU 数量线性增长的成本（下载 + 重编码 + 上传 + 存储流量）。
+# 默认每个链接最多为 5 个变种保留规范化后的规格原图，其余变种一律回退商品主图，
+# 既保证店小秘能整单导入，又让图床成本有上限；改成 0 即完全不做规范化（全部用主图）。
+_SKU_NORMALIZE_LIMIT_PER_DRAFT = 5
+
 
 class _PublishUntrustedUrlError(RuntimeError):
     """COS 返回的 URL 暂未被判定为公开可信（CDN 传播中或网络节点切换），应重试重新发布。"""
+
+
+class PreviewExportInvalid(ValueError):
+    """导出阶段发现不可导出的商品。
+
+    ``errors`` 逐商品归因（含 ``product_draft_id``），供预检页定位失败链接并
+    「一键剔除失败商品」后重新导出；此前只报一条无归属的错误，前端无从定位。
+    """
+
+    def __init__(self, errors: list[dict[str, Any]]):
+        first = errors[0].get("message") if errors else ""
+        super().__init__(str(first or "export invalid"))
+        self.errors = errors
 
 
 @contextlib.contextmanager
@@ -159,6 +207,93 @@ def _instance_recover_lock(directory: Path, *, timeout: float = 5.0):
         os.close(fd)
 
 
+def _parse_sku_text_boxes(raw: Any) -> list[tuple[int, int, int, int]]:
+    """解析落库的中文框公式 ``x0,y0,x1,y1|x0,y0,x1,y1``（原图像素）。"""
+    boxes: list[tuple[int, int, int, int]] = []
+    for chunk in str(raw or "").split("|"):
+        parts = [part for part in chunk.strip().split(",") if part.strip()]
+        if len(parts) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (int(float(part)) for part in parts)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def _normalize_sku_image_800(
+    content: bytes,
+    *,
+    text_boxes: Sequence[tuple[int, int, int, int]] | None = None,
+    scale_reference: float = 0.0,
+    reference_short_side: int = 0,
+) -> bytes | None:
+    """把 SKU 规格原图规范化为 800×800 的 JPEG 字节（用于店小秘发布兜底）。
+
+    - 有 ``text_boxes``（原图像素中文框）时：先在不含中文的区域裁出最大正方形，避开
+      商品主图上的中文卖点，比整图白底补方保留更多有效画面。
+    - 已是 1:1 且最小边 ≥ 800 且无需裁剪：无需规范化，返回 None，调用方沿用原图 URL，
+      避免无谓重编码。
+    - 否则：先按 ``reference_short_side`` 把「出图短边」统一到同一物理尺度，再居中铺白底
+      补成方图，最后 LANCZOS 缩放到 800×800 输出 JPEG。
+    - ``reference_short_side`` 是整条链接统一的出图短边（``scale_reference`` 是它的兼容
+      写法）：各变种按同一尺度缩放（只缩不放），商品在 800×800 里的占比因此一致。
+    - 解码失败 / 空字节也返回 None：调用方据此保留原图，绝不因规范化失败而丢图。
+    """
+    if not content:
+        return None
+    if Image is None:
+        return None
+    try:
+        with Image.open(BytesIO(content)) as img:
+            img.load()
+            width, height = int(img.size[0]), int(img.size[1])
+            if width <= 0 or height <= 0:
+                return None
+            square = abs(width - height) <= max(
+                1, round(max(width, height) * sku_availability.SQUARE_TOLERANCE_RATIO)
+            )
+            rgb = img.convert("RGB")
+            if text_boxes:
+                crop = find_text_free_square(width, height, text_boxes)
+                # 裁不下来（会切掉太多主体）就走整图白底补方，绝不裁掉半个商品。
+                if crop:
+                    rgb = rgb.crop(crop)
+            elif square and min(width, height) >= sku_availability.MIN_SKU_IMAGE_SIZE:
+                # 已是合格方图、无需裁字，且没有整条链接的统一尺度要求：原样返回，
+                # 调用方沿用原图 URL，避免无谓重编码与图床开销。
+                if int(reference_short_side or 0) <= 0:
+                    return None
+            width, height = int(rgb.size[0]), int(rgb.size[1])
+            target = sku_availability.MIN_SKU_IMAGE_SIZE
+            short_side = min(width, height)
+            # 同链接统一尺度：所有变种先等比缩到同一「出图短边」基准，再补白成方图后统一
+            # 放大到 800×800。于是每条链接里各变种的商品都落在同一像素画布上，占比一致
+            # （只缩不放，避免放大后糊）。
+            shared = int(reference_short_side or 0)
+            if shared <= 0 and scale_reference and 0.0 < scale_reference <= 1.0:
+                shared = int(round(short_side * scale_reference))
+            side = max(width, height)
+            if shared > 0 and short_side > shared:
+                # 先补白到原图方图，再整体缩到统一基准，保证白底比例一致。
+                canvas = Image.new("RGB", (side, side), (255, 255, 255))
+                canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
+                rgb = canvas.resize((shared, shared), Image.LANCZOS)
+                side = shared
+            else:
+                canvas = Image.new("RGB", (side, side), (255, 255, 255))
+                canvas.paste(rgb, ((side - width) // 2, (side - height) // 2))
+                rgb = canvas
+            final = rgb.resize((target, target), Image.LANCZOS)
+            buffer = BytesIO()
+            final.save(buffer, format="JPEG", quality=92)
+            return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 任何解码/编码失败都回退原图，不影响导出
+        return None
+
+
 class PreviewImageService:
     """Stable local image manifests plus deferred, idempotent COS publication."""
 
@@ -174,6 +309,7 @@ class PreviewImageService:
         media_assets: MediaAssetService | None = None,
         finalize_deadline_seconds: int = 1200,
         finalize_export_timeout_seconds: int = 900,
+        sku_redraw: "SkuRedrawService | None" = None,
     ):
         if not 1 <= int(max_publish_workers) <= 6:
             raise ValueError("preview publish workers must be between 1 and 6")
@@ -187,7 +323,7 @@ class PreviewImageService:
             from wh_local.data_collection.public_image_fetch import fetch_public_image
 
             public_image_fetcher = fetch_public_image
-        self.public_image_fetcher = public_image_fetcher
+        self.public_image_fetcher = _normalized_image_fetcher(public_image_fetcher)
         self.max_publish_workers = int(max_publish_workers)
         # 兜底看门狗：finalize 一旦被卡住（发布循环后收尾挂起、或被吞掉的异常），
         # 心跳仍会无限续约导致任务永远停在 publishing、前端无限轮询 100%。
@@ -204,6 +340,13 @@ class PreviewImageService:
         # 它只是只读检测，不持租约、不参与恢复流程。
         self._text_review_worker_lock = threading.Lock()
         self._text_review_workers: dict[tuple[str, int], threading.Thread] = {}
+        # SKU 规格图「AI 重绘」执行器：只救检测不通过的原图，失败回退避让裁剪。
+        self.sku_redraw = sku_redraw
+        # 预检侧按任务复用同一份重绘计划（避免每张变种图都重算一遍分组）。
+        self._sku_redraw_plan_cache: dict[
+            tuple[str, int, int], tuple[float, list[Any]]
+        ] = {}
+        self._sku_redraw_plan_lock = threading.Lock()
 
     def require_task_draft(self, task_id: int, product_draft_id: int, workspace_id: str) -> None:
         task = self.product_repository.get_task(int(task_id), str(workspace_id))
@@ -1163,8 +1306,9 @@ class PreviewImageService:
                     AI_GENERATION_FAILED_HINT if grid_fallback else FAILED_LINK_OPERATOR_HINT
                 )
         if "four_grid" in scope:
-            if len(carousel_ids) != 4:
-                blockers.append(f"轮播图需 4 张，当前 {len(carousel_ids)} 张")
+            # 至少 4 张；允许追加原尺寸图改版等额外图（第 5 张起）。
+            if len(carousel_ids) < 4:
+                blockers.append(f"轮播图至少需 4 张，当前 {len(carousel_ids)} 张")
             if not manifest.main_asset_id:
                 blockers.append("缺少主图")
             carousel_assets = [
@@ -1573,6 +1717,23 @@ class PreviewImageService:
                 semantic_asset_ids=semantic,
             )
 
+        # 补跑：已保存的 manifest 可能早于「原尺寸图改版」生成，缺少第 5 张。
+        # 只按 result 的标记补这一张，不回填用户手动删除的其他图。
+        chart_media_id = ""
+        v2_for_chart = result.get("image_manifest_v2")
+        if isinstance(v2_for_chart, Mapping):
+            chart_media_id = str(v2_for_chart.get("dimension_chart_asset_id") or "").strip()
+        if chart_media_id:
+            chart_proxy = ensure_proxy_for_media(chart_media_id)
+            if chart_proxy and chart_proxy not in manifest.carousel_asset_ids:
+                manifest = PreviewImageManifest(
+                    main_asset_id=manifest.main_asset_id,
+                    carousel_asset_ids=(*manifest.carousel_asset_ids, chart_proxy),
+                    detail_asset_ids=manifest.detail_asset_ids,
+                    library_asset_ids=manifest.library_asset_ids,
+                    semantic_asset_ids=manifest.semantic_asset_ids,
+                )
+
         # The library always auto-contains every processed proxy. Source proxies
         # only appear when the operator explicitly added them (persisted as
         # library_asset_ids). This keeps the source pool read-only.
@@ -1952,6 +2113,7 @@ class PreviewImageService:
                         try:
                             published[digest] = future.result()
                         except Exception as exc:
+                            failed_asset = by_hash.get(digest) or {}
                             errors.append(
                                 {
                                     "content_hash": digest,
@@ -2035,11 +2197,30 @@ class PreviewImageService:
             rows = self._export_rows(int(claimed["task_id"]), snapshot, asset_urls, workspace_id)
             if len(rows) != len(snapshot):
                 raise ValueError("finalization export rows do not match its snapshot")
+            # _export_rows 只返回全部商品都合格时的行，顺序与 snapshot 一一对应；
+            # 这里按商品归因工作簿阶段（如轮播图数量不足）的失败。
+            row_draft_ids = [
+                int(entry.get("product_draft_id") or 0) for entry in snapshot
+            ]
+            exports: list[list[Any]] = []
+            export_errors: list[dict[str, Any]] = []
+            for row, draft_id in zip(rows, row_draft_ids):
+                try:
+                    exports.extend(_dxm_export_rows(row))
+                except ValueError as exc:
+                    export_errors.append(
+                        {
+                            "code": "preview_export_invalid",
+                            "message": self._bounded_error(exc),
+                            "product_draft_id": draft_id,
+                        }
+                    )
+            if export_errors:
+                raise PreviewExportInvalid(export_errors)
             snapshot = [
                 {**entry, "_export_row_version": 1, "export_row": deepcopy(row)}
                 for entry, row in zip(snapshot, rows)
             ]
-            exports = [value for row in rows for value in _dxm_export_rows(row)]
             if not exports:
                 raise ValueError("task has no exportable rows")
             logger.info(
@@ -2125,10 +2306,20 @@ class PreviewImageService:
         except Exception as exc:
             if candidate_workbook is not None:
                 candidate_workbook.unlink(missing_ok=True)
-            error = {
-                "code": "preview_finalize_failed",
-                "message": self._bounded_error(exc),
-            }
+            if isinstance(exc, PreviewExportInvalid):
+                # 导出阶段逐商品归因的失败：保留每条的 product_draft_id，
+                # 前端据此定位失败链接并一键剔除。
+                errors = exc.errors
+            else:
+                errors = [
+                    {
+                        "code": "preview_finalize_failed",
+                        "message": self._bounded_error(exc),
+                        # 兜底失败也要带归属：导出阶段的异常（工作簿生成、写盘等）
+                        # 只影响单个商品时，前端才能「只看失败链接」并一键剔除。
+                        "product_draft_id": self._infer_failed_draft_id(exc, snapshot),
+                    }
+                ]
             logger.exception(
                 "preview finalize run=%s: failed after %.1fs: %s",
                 run_id,
@@ -2140,7 +2331,7 @@ class PreviewImageService:
                     run_id,
                     workspace_id,
                     token,
-                    [error],
+                    errors,
                 )
                 return self._public_run(failed)
             except PreviewPublicationConflict:
@@ -2450,6 +2641,73 @@ class PreviewImageService:
             )
             raise
 
+    def ensure_public_urls(
+        self, values: Sequence[Any], workspace_id: str
+    ) -> dict[str, str]:
+        """把最终保留图片发布到图床，返回「原地址 → 公网地址」映射。
+
+        严格口径：映射值为空串表示该图没有通过图床（资产已删、上传失败等），
+        调用方据此把商品标记为发布失败、不允许进入产品库展示。
+        已发布过的资产直接复用 ``public_url``；多张图并发发布，单张失败不影响其他张。
+        已经是可信公网地址的（如采集原图兜底）原样返回。
+        """
+        mapping: dict[str, str] = {}
+        pending: list[tuple[str, dict[str, Any]]] = []
+        for raw in values or []:
+            value = str(raw or "").strip()
+            if not value or value in mapping:
+                continue
+            mapping[value] = ""
+            lowered = value.lower()
+            if lowered.startswith(("http://", "https://")):
+                if self._trusted(value) or (lowered.startswith("https://") and is_safe_external_url(value)):
+                    mapping[value] = value
+                continue
+            asset_id = self._preview_asset_id(value)
+            if not asset_id:
+                continue
+            asset = self.repository.get_asset(asset_id, workspace_id)
+            if asset is None:
+                continue
+            existing = self._safe_public_value(asset.get("public_url"))
+            if existing and self._trusted(existing):
+                mapping[value] = existing
+                continue
+            pending.append((value, asset))
+        if not pending:
+            return mapping
+
+        def _publish_one(value: str, asset: dict[str, Any]) -> str:
+            materialized = self._materialize(asset, workspace_id)
+            digest = str(materialized.get("content_hash") or "")
+            if not digest:
+                raise ValueError("image asset has no content hash")
+            url = self._safe_public_value(
+                self._publish_hash(digest, materialized, workspace_id)
+            )
+            if not url:
+                raise ValueError("publisher returned an empty URL")
+            self.repository.mark_asset_reused_public_url(
+                str(asset.get("id") or ""), workspace_id, url, content_hash=digest
+            )
+            return url
+
+        with ThreadPoolExecutor(
+            max_workers=min(self.max_publish_workers, len(pending))
+        ) as pool:
+            futures = {
+                pool.submit(_publish_one, value, asset): value
+                for value, asset in pending
+            }
+            for future, value in futures.items():
+                try:
+                    mapping[value] = future.result()
+                except Exception:  # noqa: BLE001 - 单张失败只影响该图，由调用方判失败
+                    logger.warning(
+                        "final image publish failed value=%s", value[:80], exc_info=True
+                    )
+        return mapping
+
     def _publish_with_retry(
         self,
         content: bytes,
@@ -2533,6 +2791,32 @@ class PreviewImageService:
                 resolved[variant_key] = url
         return resolved
 
+    def _infer_failed_draft_id(
+        self, exc: BaseException, snapshot: Sequence[Mapping[str, Any]]
+    ) -> int | None:
+        """从异常里推断失败商品。
+
+        工作簿阶段的部分异常（如 ``KeyError('12')``、消息里带草稿 id）只归咎某一个
+        商品；能对上快照里的草稿就返回该 id，否则返回 None（整批失败，无法定位）。
+        """
+        candidate = getattr(exc, "product_draft_id", None)
+        tokens = [candidate]
+        for arg in exc.args:
+            tokens.append(arg)
+        draft_ids = {
+            int(entry.get("product_draft_id") or 0)
+            for entry in snapshot
+            if entry.get("product_draft_id") is not None
+        }
+        for token in tokens:
+            try:
+                value = int(str(token).strip())
+            except (TypeError, ValueError):
+                continue
+            if value in draft_ids:
+                return value
+        return None
+
     def _export_rows(
         self,
         task_id: int,
@@ -2558,88 +2842,156 @@ class PreviewImageService:
             )
         }
         rows: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
         for entry in snapshot:
             draft_id = int(entry["product_draft_id"])
-            item = by_draft.get(draft_id) or {}
-            result = dict(item.get("result") or {})
-            # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
-            # 精选部分版式成功（有成功版式且详情/人物图齐全）按可导出处理。
-            status = str(item.get("status") or result.get("status") or "")
-            media_integrity = result.get("media_integrity")
-            if (
-                status in {"failed", "attention_required"}
-                or bool(result.get("partial_result"))
-                or (
-                    isinstance(media_integrity, Mapping)
-                    and media_integrity.get("ok") is False
+            try:
+                rows.append(
+                    self._export_row(
+                        draft_id, entry, by_draft, drafts_by_id, asset_urls, workspace_id
+                    )
                 )
-            ) and not marketing_partial_exportable(result):
-                title = str(result.get("optimized_title") or "").strip()
-                # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
-                grid_status = str(
-                    ((result.get("provider_status_classes") or {}).get("four_grid") or "")
+            except ValueError as exc:
+                # 逐商品归因：单个商品不满足导出条件时保留 product_draft_id，
+                # 收集完再整体抛错，前端才能「只看失败链接」并一键剔除。
+                errors.append(
+                    {
+                        "code": "preview_export_invalid",
+                        "message": self._bounded_error(exc),
+                        "product_draft_id": draft_id,
+                    }
                 )
-                hint = (
-                    AI_GENERATION_FAILED_HINT
-                    if grid_status == "source_fallback"
-                    else FAILED_LINK_OPERATOR_HINT
-                )
-                raise ValueError(f"{title or '商品'}：{hint}")
-            manifest = PreviewImageManifest.from_value(entry.get("manifest"))
-            main = asset_urls.get(manifest.main_asset_id, "")
-            if not main:
-                # 未生成/未选择主图时回退来源主图（同强制入库回退来源图），保证可直接导出。
-                main = self._source_main_fallback(
-                    draft_id, result, workspace_id, drafts_by_id
-                )
-            carousel = [asset_urls.get(asset_id, "") for asset_id in manifest.carousel_asset_ids]
-            details = [asset_urls.get(asset_id, "") for asset_id in manifest.detail_asset_ids]
-            require_final_public_image_urls([main, *carousel, *details])
-            overrides = dict(entry.get("overrides") or {})
-            overrides.update(
-                {
-                    "main_image": main,
-                    "carousel_images": carousel,
-                    "detail_images": details,
-                }
+        if errors:
+            raise PreviewExportInvalid(errors)
+        # 规格图 AI 重绘：只救「检测不通过」的 SKU（判定干净的原图不动），失败保留避让裁剪。
+        # 重绘是增益能力，任何异常都不能把用户已经跑完的导出搞挂。
+        try:
+            self.apply_sku_redraw_rows(
+                rows,
+                [int(entry.get("product_draft_id") or 0) for entry in snapshot],
+                drafts_by_id,
+                workspace_id,
+                task_id=task_id,
             )
-            overrides.pop("image_slot_overrides", None)
-            # 逐个 SKU 换图：原始值可能是预览资产 ID，这里统一解析成公网地址，
-            # 供工作簿按 variantKey 直接取用（http(s) 直链原样保留）。
-            variant_image_urls = self._resolve_variant_image_urls(
-                overrides.get("variant_image_overrides"), asset_urls
-            )
-            if variant_image_urls:
-                overrides["variant_image_urls"] = variant_image_urls
-            # 草稿 SKU 结论随行下发（指纹校验需要当前图集，工作簿是纯函数模块拿不到）：
-            # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
-            # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
-            # 也照样过滤。
-            sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
-            sku_availability.merge_excluded_variant_keys(
-                overrides, sku_state.get("chinese_variant_keys") or [],
-            )
-            result["preview_overrides"] = overrides
-            # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
-            # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
-            if "source_variant_records" not in result:
-                draft = drafts_by_id.get(draft_id) or {}
-                raw_payload = draft.get("raw_payload")
-                if isinstance(raw_payload, Mapping):
-                    variants = raw_payload.get("source_variant_records")
-                    if not variants and (
-                        raw_payload.get("source_variant_records_all")
-                        or raw_payload.get("sku_name_deletes")
-                    ):
-                        raise ValueError("没有保留的 SKU，请先恢复规格或重新采集")
-                    if variants:
-                        result["source_variant_records"] = variants
-                        if "source_variant_deleted_records" in raw_payload:
-                            result["source_variant_deleted_records"] = raw_payload["source_variant_deleted_records"]
-            # auto 策略：原图是否可用（口径与 service.mark_row_sku_availability 一致）。
-            result["sku_source_usable"] = bool(sku_state.get("usable_source"))
-            rows.append(result)
+        except Exception:  # noqa: BLE001 - 重绘失败按未重绘处理，导出继续
+            logger.warning("sku redraw export pass skipped", exc_info=True)
         return rows
+
+    def _export_row(
+        self,
+        draft_id: int,
+        entry: Mapping[str, Any],
+        by_draft: Mapping[int, Mapping[str, Any]],
+        drafts_by_id: Mapping[int, Mapping[str, Any]],
+        asset_urls: Mapping[str, str],
+        workspace_id: str,
+    ) -> dict[str, Any]:
+        item = by_draft.get(draft_id) or {}
+        result = dict(item.get("result") or {})
+        # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
+        status = str(item.get("status") or result.get("status") or "")
+        media_integrity = result.get("media_integrity")
+        if (
+            status in {"failed", "attention_required"}
+            or bool(result.get("partial_result"))
+            or (
+                isinstance(media_integrity, Mapping)
+                and media_integrity.get("ok") is False
+            )
+        ) and not marketing_partial_exportable(result):
+            title = str(result.get("optimized_title") or "").strip()
+            # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
+            grid_status = str(
+                ((result.get("provider_status_classes") or {}).get("four_grid") or "")
+            )
+            hint = (
+                AI_GENERATION_FAILED_HINT
+                if grid_status == "source_fallback"
+                else FAILED_LINK_OPERATOR_HINT
+            )
+            raise ValueError(f"{title or '商品'}：{hint}")
+        manifest = PreviewImageManifest.from_value(entry.get("manifest"))
+        main = asset_urls.get(manifest.main_asset_id, "")
+        if not main:
+            # 未生成/未选择主图时回退来源主图（同强制入库回退来源图），保证可直接导出。
+            main = self._source_main_fallback(
+                draft_id, result, workspace_id, drafts_by_id
+            )
+        carousel = [asset_urls.get(asset_id, "") for asset_id in manifest.carousel_asset_ids]
+        details = [asset_urls.get(asset_id, "") for asset_id in manifest.detail_asset_ids]
+        require_final_public_image_urls([main, *carousel, *details])
+        overrides = dict(entry.get("overrides") or {})
+        overrides.update(
+            {
+                "main_image": main,
+                "carousel_images": carousel,
+                "detail_images": details,
+            }
+        )
+        overrides.pop("image_slot_overrides", None)
+        # 逐个 SKU 换图：原始值可能是预览资产 ID，这里统一解析成公网地址，
+        # 供工作簿按 variantKey 直接取用（http(s) 直链原样保留）。
+        variant_image_urls = self._resolve_variant_image_urls(
+            overrides.get("variant_image_overrides"), asset_urls
+        )
+        if variant_image_urls:
+            overrides["variant_image_urls"] = variant_image_urls
+        mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+        draft_for_mode = drafts_by_id.get(draft_id) or {}
+        if not overrides.get("variant_image_mode") and isinstance(draft_for_mode, Mapping):
+            draft_overrides = draft_for_mode.get("preview_overrides")
+            if isinstance(draft_overrides, Mapping) and draft_overrides.get("variant_image_mode"):
+                overrides["variant_image_mode"] = str(draft_overrides["variant_image_mode"]).strip().lower()
+                mode = str(overrides["variant_image_mode"]).strip().lower()
+        # 草稿 SKU 结论随行下发（指纹校验需要当前图集，工作簿是纯函数模块拿不到）：
+        # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
+        # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
+        # 也照样过滤。
+        sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
+        # 文字位置已知的变种不剔除：导出前会避让裁字并保留规格原图。只有「检出中文但
+        # 不知道文字在哪」（无从裁剪）的变种才走整行剔除。
+        cropable_keys = {
+            str(key).strip() for key in (sku_state.get("text_box_variant_keys") or [])
+        }
+        sku_availability.merge_excluded_variant_keys(
+            overrides,
+            [
+                key for key in (sku_state.get("chinese_variant_keys") or [])
+                if str(key).strip() not in cropable_keys
+            ],
+        )
+        # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
+        # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
+        # ai 模式全部由重绘成品替代，不能再用规格原图规范化结果去覆盖人工/重绘口径。
+        if mode != "ai":
+            self._normalize_sku_source_images(
+                records=result.get("source_variant_records") or [],
+                overrides=overrides,
+                sku_state=sku_state,
+                draft=draft_for_mode,
+                workspace_id=workspace_id,
+                main_image=main,
+            )
+        result["preview_overrides"] = overrides
+        # SKU 规格图来源：老批次结果里可能没有 source_variant_records，
+        # 从草稿 raw_payload 回填，保证店小秘/妙手导出能按 SKU 落规格图。
+        if "source_variant_records" not in result:
+            draft = drafts_by_id.get(draft_id) or {}
+            raw_payload = draft.get("raw_payload")
+            if isinstance(raw_payload, Mapping):
+                variants = raw_payload.get("source_variant_records")
+                if not variants and (
+                    raw_payload.get("source_variant_records_all")
+                    or raw_payload.get("sku_name_deletes")
+                ):
+                    raise ValueError("没有保留的 SKU，请先恢复规格或重新采集")
+                if variants:
+                    result["source_variant_records"] = variants
+                    if "source_variant_deleted_records" in raw_payload:
+                        result["source_variant_deleted_records"] = raw_payload["source_variant_deleted_records"]
+        # auto 策略：原图是否可用（口径与 service.mark_row_sku_availability 一致）。
+        result["sku_source_usable"] = bool(sku_state.get("usable_source"))
+        return result
 
     def _record_listed_titles(
         self, workspace_id: str, rows: Sequence[Mapping[str, Any]]
@@ -2730,7 +3082,50 @@ class PreviewImageService:
             )
         except Exception:  # noqa: BLE001 - 当前图集读不出来时保守按未判定
             return {"judged": False, "clean": False, "usable_source": False, "reason": "media_unavailable"}
-        return sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        result = sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        # 老结论里没有 uncropable_variant_keys：用当前图幅尺寸现算，避免要求用户重跑
+        # 一次可用性判断才能看到正确预览。
+        if result.get("judged"):
+            result["uncropable_variant_keys"] = self._uncropable_variant_keys(
+                stored, views, draft.get("raw_payload") or {},
+            )
+        return result
+
+    @staticmethod
+    def _uncropable_variant_keys(
+        stored: Mapping[str, Any],
+        views: Sequence[Mapping[str, Any]],
+        raw_payload: Mapping[str, Any],
+    ) -> list[str]:
+        """文字框已知但裁不出可用正方形（中文铺满）的变种导出键。"""
+        key_by_sku: dict[str, str] = {}
+        records = raw_payload.get("source_variant_records")
+        if isinstance(records, list):
+            for record in records:
+                if not isinstance(record, Mapping):
+                    continue
+                sku = str(record.get("sku_id") or record.get("source_sku_id") or "").strip()
+                key = variant_export_key(record)
+                if sku and key:
+                    key_by_sku[sku] = key
+        sizes: dict[str, tuple[int, int]] = {}
+        for view in views:
+            key = key_by_sku.get(str(view.get("sku_id") or "").strip())
+            if not key:
+                continue
+            try:
+                sizes[key] = (int(view.get("width") or 0), int(view.get("height") or 0))
+            except (TypeError, ValueError):
+                continue
+        keys: list[str] = []
+        for key, raw_boxes in (sku_availability.text_boxes_map(stored) or {}).items():
+            width, height = sizes.get(key, (0, 0))
+            if width <= 0 or height <= 0:
+                continue
+            boxes = sku_availability.parse_boxes(raw_boxes)
+            if boxes and find_text_free_square(width, height, boxes) is None:
+                keys.append(key)
+        return sorted(keys)
 
     def _row_sku_availability(
         self,
@@ -2771,7 +3166,790 @@ class PreviewImageService:
             return sku_availability.resolve_draft_usable(
                 stored, current_fingerprint=None, fingerprint_error=True,
             )
-        return sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        result = sku_availability.resolve_draft_usable(stored, current_fingerprint=current)
+        if result.get("judged"):
+            result["uncropable_variant_keys"] = self._uncropable_variant_keys(
+                stored, views, draft.get("raw_payload") or {},
+            )
+        return result
+
+    def _publish_bytes_best_effort(
+        self, content: bytes, content_type: str, workspace_id: str
+    ) -> str:
+        """把内存字节发布到 COS，返回公网 URL；任何失败都吞掉返回空串。
+
+        用于导出前的规格原图 800×800 规范化兜底：这是锦上添花的物理修正，即便发布失败
+        也应保留原图继续导出，绝不能因为「顺手规范化」把整单导出搞挂。复用公共发布回执表
+        （同一内容 digest 命中已发布对象则直接复用），成功后才登记 published。
+        """
+        if self.publisher is None or not content:
+            return ""
+        digest = hashlib.sha256(content).hexdigest()
+        try:
+            existing = self.repository.get_publication(workspace_id, digest)
+            if existing and existing.get("status") == "published" and self._trusted(
+                existing.get("public_url")
+            ):
+                return str(existing["public_url"])
+            try:
+                claim = self.repository.claim_publication(
+                    workspace_id, digest, content_type=content_type, byte_size=len(content)
+                )
+            except PreviewPublicationConflict:
+                current = self.repository.get_publication(workspace_id, digest)
+                if current and current.get("status") == "published" and self._trusted(
+                    current.get("public_url")
+                ):
+                    return str(current["public_url"])
+                return ""
+            if claim.get("status") == "published":
+                url = str(claim.get("public_url") or "")
+                return url if self._trusted(url) else ""
+            token = str(claim.pop("claim_token", ""))
+            url = self._publish_with_retry(content, content_type, ".jpg", digest, workspace_id)
+            if not self._trusted(url):
+                raise ValueError("COS returned an untrusted or non-public image URL")
+            self.repository.mark_publication_succeeded(workspace_id, digest, token, url)
+            return url
+        except Exception:  # noqa: BLE001 - 规范化发布失败不得影响导出主流程
+            logger.warning(
+                "sku image normalize publish skipped digest=%s", digest[:16], exc_info=True
+            )
+            return ""
+
+    # ------------------------------------------------------------ SKU 触发式重绘
+    def _sku_redraw_targets(
+        self, draft: Mapping[str, Any], sku_state: Mapping[str, Any],
+    ) -> set[str]:
+        """该链接里「原图不能直接用、值得 AI 重绘」的变种导出键。
+
+        只重绘检测确实判不通过的图（非 1:1 / 最小边 < 800 / 检出中文 / 裁不动），判定干净
+        且尺寸合格的规格图保持原样——用户明确要求「只对不通过的 SKU 图做重生图处理」。
+        结论未判定 / 指纹失效时不重绘：此时根本不知道哪几张不合格，全量生图纯属白烧额度。
+        「来源没有 SKU 图」的链接不在这里判：由 ``_sku_redraw_link`` 改用商品主图重绘。
+        """
+        if not sku_state.get("judged"):
+            return set()
+        targets = {
+            str(key).strip()
+            for key in (
+                list(sku_state.get("needs_normalize_variant_keys") or [])
+                + list(sku_state.get("text_box_variant_keys") or [])
+                + list(sku_state.get("uncropable_variant_keys") or [])
+            )
+            if str(key).strip()
+        }
+        stored = sku_availability.load(
+            draft.get("sku_availability_raw") if isinstance(draft, Mapping) else None
+        )
+        # ``all_sku_chinese`` 时访问器会隐藏这些键（导出整条回退主图），但重绘恰恰要救它们。
+        targets.update(
+            str(key).strip()
+            for key in (stored.get("chinese_variant_keys") or [])
+            if str(key).strip()
+        )
+        return targets
+
+    def _sku_redraw_link(
+        self,
+        *,
+        draft_id: int,
+        records: Sequence[Mapping[str, Any]],
+        sku_state: Mapping[str, Any],
+        draft: Mapping[str, Any],
+        manual_keys: set[str],
+        excluded_keys: set[str] | None = None,
+        fallback_image: str = "",
+        mode: str | None = None,
+    ) -> sku_redraw_domain.RedrawLink | None:
+        """把一条链接里不合格的规格原图整理成重绘槽位（同图只留一个槽位）。
+
+        来源链接本身没有 SKU 图（``no_sku_image``）时按「用原 SKU 图重绘」的口径退一步：
+        用链接的商品主图当参考图重绘，整条链接只建一个槽位（主图），出图后复用给全部变种。
+
+        ``variant_image_mode == "ai"``：整条链接的非人工、未剔除变种全部作为重绘槽位，
+        不依赖可用性判定结论；没有 SKU 图的变种退到商品主图当参考图。
+        """
+        stored = sku_availability.load(
+            draft.get("sku_availability_raw") if isinstance(draft, Mapping) else None
+        )
+        draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        overrides_map = draft_overrides if isinstance(draft_overrides, Mapping) else {}
+        effective_mode = str(
+            mode if mode is not None
+            else (overrides_map.get("variant_image_mode") or "auto")
+        ).strip().lower()
+        redraw_all = effective_mode == "ai"
+        if redraw_all and overrides_map.get("strict_sku_source"):
+            return None
+        missing_sku_images = redraw_all or (
+            bool(stored) and (
+                str(stored.get("reason") or "") == "no_sku_image"
+                or int(stored.get("sku_image_count") or 0) <= 0
+            )
+        )
+        targets = self._sku_redraw_targets(draft, sku_state)
+        if not redraw_all and not targets and not missing_sku_images:
+            return None
+        fallback = str(fallback_image or "").strip()
+        if not redraw_all and missing_sku_images and not is_safe_external_url(fallback):
+            # 连商品主图都拿不到时没有参考图可用，只能回退商品主图。
+            return None
+        excluded = excluded_keys or set()
+        slots: list[sku_redraw_domain.RedrawSlot] = []
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            # 已被剔除的变种不会进表格，重绘它们纯属浪费生图额度。
+            if not key or key in manual_keys or key in excluded:
+                continue
+            if not redraw_all and not missing_sku_images and key not in targets:
+                continue
+            image = str(record.get("image_url") or "").strip()
+            if not image:
+                if not missing_sku_images:
+                    continue
+                image = fallback
+            if not is_safe_external_url(image):
+                if not (redraw_all and is_safe_external_url(fallback)):
+                    continue
+                image = fallback
+            slots.append(
+                sku_redraw_domain.RedrawSlot(
+                    draft_id=int(draft_id), variant_key=key, image_url=image,
+                )
+            )
+        if not slots:
+            return None
+        return sku_redraw_domain.RedrawLink(draft_id=int(draft_id), slots=tuple(slots))
+
+    @staticmethod
+    def _sku_redraw_link_fallback(draft: Mapping[str, Any]) -> str:
+        """无 SKU 图链接的重绘参考图：来源主图（与预检卡片默认展示的主图同源）。"""
+        candidates: list[str] = []
+        raw = draft.get("raw_payload") if isinstance(draft, Mapping) else None
+        if isinstance(raw, Mapping):
+            candidates.extend(raw.get("source_image_urls") or [])
+            candidates.append(raw.get("image_url"))
+        if isinstance(draft, Mapping):
+            candidates.append(draft.get("image_url"))
+        for value in candidates:
+            url = str(value or "").strip()
+            if url and is_safe_external_url(url):
+                return url
+        return ""
+
+    @staticmethod
+    def _sku_redraw_budget_key(workspace_id: str, task_id: int, draft_id: int) -> str:
+        """生图额度按任务计（同一批链接共用 20 次），无任务时按草稿计。"""
+        if int(task_id or 0) > 0:
+            return f"{workspace_id}:task:{int(task_id)}"
+        return f"{workspace_id}:draft:{int(draft_id)}"
+
+    def apply_sku_redraw_rows(
+        self,
+        rows: Sequence[dict[str, Any]],
+        draft_ids: Sequence[int],
+        drafts_by_id: Mapping[int, Mapping[str, Any]],
+        workspace_id: str,
+        *,
+        task_id: int = 0,
+    ) -> None:
+        """导出收尾：把「检测不通过」的规格图重绘成无文字的 800×800 并回填。
+
+        在既有避让裁剪之后执行：重绘成功的变种覆盖 ``variant_image_urls``，失败/未生成的
+        变种保留裁剪结果（裁剪也失败时由原有逻辑回退商品主图）。重绘结果按「一批链接」
+        统一编排成四宫格：所有不合格规格图混拼，每 4 张一组，不足 4 张留白补齐。
+        来源没有 SKU 图的链接用商品主图当参考图重绘，出图后复用给该链接全部变种。
+        """
+        service = self.sku_redraw
+        if service is None or not rows:
+            return
+        links: list[sku_redraw_domain.RedrawLink] = []
+        # 无 SKU 图链接按商品主图重绘：导出回填时同样要用主图 URL 命中结果。
+        fallbacks: dict[int, str] = {}
+        for row, draft_id in zip(rows, draft_ids):
+            draft = drafts_by_id.get(int(draft_id)) or {}
+            overrides = row.get("preview_overrides")
+            overrides = overrides if isinstance(overrides, Mapping) else {}
+            # 用户主动放弃规格原图（全部用主图）或要求严格用原图时不重绘：这两类都是显式
+            # 策略，覆盖它们等于违背操作意图，也白烧生图额度。
+            if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+                continue
+            draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+            if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
+                continue
+            mode = str(overrides.get("variant_image_mode") or "").strip().lower() or None
+            manual = {
+                str(key).strip()
+                for key in (overrides.get("variant_image_urls") or {})
+                if str(key or "").strip()
+            }
+            sku_state = self._row_sku_availability(int(draft_id), workspace_id, drafts_by_id)
+            fallback = self._sku_redraw_link_fallback(draft)
+            fallbacks[int(draft_id)] = fallback
+            link = self._sku_redraw_link(
+                draft_id=int(draft_id),
+                records=row.get("source_variant_records") or [],
+                sku_state=sku_state,
+                draft=draft,
+                manual_keys=manual,
+                excluded_keys={
+                    str(key).strip()
+                    for key in (overrides.get("excluded_variant_keys") or [])
+                    if str(key or "").strip()
+                },
+                fallback_image=fallback,
+                mode=mode,
+            )
+            if link is not None:
+                links.append(link)
+        if not links:
+            return
+        budget_key = self._sku_redraw_budget_key(workspace_id, int(task_id or 0), int(draft_ids[0] or 0))
+        urls = service.redraw(
+            links,
+            workspace_id=workspace_id,
+            budget_key=budget_key,
+            # 导出侧的硬预算：导出收尾还有表格/发布等活要干，不能把整批时间都压在生图上；
+            # 超时的组后台继续跑完并写缓存，下次导出/预检直接命中。
+            timeout_seconds=max(60.0, float(self.finalize_export_timeout_seconds) * 0.5),
+        )
+        if not urls:
+            return
+        # 同一张原图被多个变种共用：按被重绘的那个槽位把结果复用给同图的所有变种。
+        by_image: dict[tuple[int, str], str] = {}
+        for link in links:
+            for slot in link.slots:
+                url = urls.get((slot.draft_id, slot.variant_key))
+                if url:
+                    by_image[(slot.draft_id, slot.image_url)] = url
+        applied = 0
+        for row, draft_id in zip(rows, draft_ids):
+            overrides = row.get("preview_overrides")
+            if not isinstance(overrides, dict):
+                continue
+            resolved = dict(overrides.get("variant_image_urls") or {})
+            # 人工换图优先：同图变种被重绘时，不能把人工指定的 URL 顶掉。
+            manual_keys = {
+                str(key).strip()
+                for key in (overrides.get("variant_image_urls") or {})
+                if str(key or "").strip()
+            }
+            changed = False
+            for record in row.get("source_variant_records") or []:
+                if not isinstance(record, Mapping):
+                    continue
+                key = variant_export_key(record)
+                if not key or key in manual_keys:
+                    continue
+                record_image = str(record.get("image_url") or "").strip()
+                if not record_image:
+                    # 无 SKU 图的变种用链接主图重绘，按主图 URL 命中同一张成品。
+                    record_image = fallbacks.get(int(draft_id), "")
+                url = by_image.get((int(draft_id), record_image))
+                if url and resolved.get(key) != url:
+                    resolved[key] = url
+                    changed = True
+                    applied += 1
+            if changed:
+                overrides["variant_image_urls"] = resolved
+        if applied:
+            logger.info(
+                "sku redraw export applied draft=%s variants=%d groups=%d",
+                list(draft_ids), applied, len(links),
+            )
+
+    def sku_redraw_preview(
+        self, draft_id: int, variant_key: str, workspace_id: str, *, mode: str | None = None,
+    ) -> bytes | None:
+        """预检单图：命中 AI 重绘目标时返回重绘成品（缓存优先，未生成则现场生成一次）。
+
+        ``mode`` 为预检页当前选择的策略（可能尚未落库）；缺省沿用草稿里已保存的策略。
+        """
+        service = self.sku_redraw
+        if service is None:
+            return None
+        groups, budget_key = self._sku_redraw_groups_for_draft(
+            int(draft_id), workspace_id, mode=mode,
+        )
+        if not groups:
+            return None
+        # 同图多变种：非槽位变种按原图 URL 命中同一格成品（结果本来就完全相同）。
+        image_url = ""
+        draft: Mapping[str, Any] = {}
+        try:
+            draft = (
+                self.product_repository.get_draft(
+                    int(draft_id), workspace_id=workspace_id,
+                )
+                or {}
+            )
+            raw_payload = draft.get("raw_payload")
+            if isinstance(raw_payload, Mapping):
+                for record in raw_payload.get("source_variant_records") or []:
+                    if isinstance(record, Mapping) and variant_export_key(record) == str(variant_key):
+                        image_url = str(record.get("image_url") or "").strip()
+                        break
+        except Exception:  # noqa: BLE001 - 取不到原图地址时只按变种键匹配
+            image_url = ""
+        if not image_url and draft:
+            # 无 SKU 图的变种建组时以商品主图当参考图：用同一兜底地址命中同图成品。
+            image_url = self._sku_redraw_link_fallback(draft)
+        for group in groups:
+            matched = any(
+                slot.variant_key == str(variant_key) for slot in group.slots
+            ) or bool(
+                image_url and any(cell.slot is not None and cell.image_url == image_url for cell in group.cells)
+            )
+            if not matched:
+                continue
+            try:
+                return service.preview_panel(
+                    group, str(variant_key), workspace_id=workspace_id,
+                    budget_key=budget_key, image_url=image_url,
+                )
+            except Exception:  # noqa: BLE001 - 重绘失败一律回退避让裁剪
+                logger.warning("sku redraw preview failed draft=%s", draft_id, exc_info=True)
+                return None
+        return None
+
+    def cached_sku_redraw_urls(
+        self,
+        draft: Mapping[str, Any],
+        records: Sequence[Mapping[str, Any]],
+        workspace_id: str,
+    ) -> dict[str, str]:
+        """成品库/发布页：该链接已生成的重绘成品 → 公网 URL（变种导出键 → URL）。
+
+        只读本地缓存并复用公共发布回执表，不触发生图，不额外消耗积分。规则与预检/导出
+        一致：严格原图、全部用主图、人工改图与已剔除的变种都不被覆盖；同图多变种与
+        无 SKU 图链接共用同一张成品。
+        """
+        service = self.sku_redraw
+        if service is None or not records:
+            return {}
+        overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        overrides = overrides if isinstance(overrides, Mapping) else {}
+        if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+            return {}
+        if bool(overrides.get("strict_sku_source")):
+            return {}
+        manual_keys = {
+            str(key).strip()
+            for key in (overrides.get("variant_image_urls") or {})
+            if str(key or "").strip()
+        }
+        excluded_keys = {
+            str(key).strip()
+            for key in (overrides.get("excluded_variant_keys") or [])
+            if str(key or "").strip()
+        }
+        try:
+            draft_id = int(draft.get("id") or 0)
+        except (TypeError, ValueError):
+            draft_id = 0
+        if draft_id <= 0:
+            return {}
+        try:
+            panels = service.cached_panels_for_draft(draft_id)
+        except Exception:  # noqa: BLE001 - 缓存读失败按未重绘处理
+            logger.warning("sku redraw cache scan failed draft=%s", draft_id, exc_info=True)
+            return {}
+        if not panels:
+            return {}
+        panel_urls: dict[str, str] = {}
+        for variant_key, content in panels.items():
+            url = self._publish_bytes_best_effort(content, "image/jpeg", workspace_id)
+            if url:
+                panel_urls[variant_key] = url
+        if not panel_urls:
+            return {}
+        fallback = self._sku_redraw_link_fallback(draft)
+        records_by_key: dict[str, Mapping[str, Any]] = {}
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if key:
+                records_by_key[key] = record
+        by_image: dict[str, str] = {}
+        panel_fallback_url = ""
+        for variant_key, url in panel_urls.items():
+            record = records_by_key.get(variant_key)
+            record_image = str((record or {}).get("image_url") or "").strip()
+            image = record_image or fallback
+            if image:
+                by_image.setdefault(image, url)
+            if record is not None and not record_image and not panel_fallback_url:
+                panel_fallback_url = url
+        resolved: dict[str, str] = {}
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key in manual_keys or key in excluded_keys:
+                continue
+            url = panel_urls.get(key)
+            if not url:
+                record_image = str(record.get("image_url") or "").strip()
+                image = record_image or fallback
+                url = by_image.get(image, "") if image else ""
+                if not url and not record_image:
+                    url = panel_fallback_url
+            if url:
+                resolved[key] = url
+        return resolved
+
+    def redraw_task_sku_images(self, task_id: int, *, workspace_id: str) -> int:
+        """处理阶段预热：按任务全体链接生成 SKU 重绘图并落盘缓存（不发布）。
+
+        用户口径（2026-12-15）：SKU 规格图重做属于「生图环节」，任务出图完成后就该生成，
+        预检/导出只复用成品，不再等用户点确认才现场生图。这里不发布公网 URL（预检单图
+        与导出回填时再发布），也不改导出口径——命中缓存的组不会重复付费。
+        """
+        service = self.sku_redraw
+        if service is None or int(task_id or 0) <= 0:
+            return 0
+        try:
+            links = self._sku_redraw_links(int(task_id), None, workspace_id)
+        except Exception:  # noqa: BLE001 - 任务/草稿读失败时跳过预热，回退预检生成
+            logger.warning("sku redraw task links failed task=%s", task_id, exc_info=True)
+            return 0
+        if not links:
+            return 0
+        results = service.redraw(
+            links,
+            workspace_id=workspace_id,
+            budget_key=self._sku_redraw_budget_key(workspace_id, int(task_id), 0),
+            publish=False,
+        )
+        return len(results)
+
+    def _sku_redraw_groups_for_draft(
+        self, draft_id: int, workspace_id: str, *, mode: str | None = None,
+    ) -> tuple[list[sku_redraw_domain.RedrawGroup], str]:
+        """预检侧的重绘分组：与导出同一套编排（有任务时按整批链接配对）。"""
+        service = self.sku_redraw
+        if service is None:
+            return [], ""
+        task_id = 0
+        try:
+            item = self.product_repository.latest_task_item_for_draft(draft_id, workspace_id)
+            task_id = int((item or {}).get("task_id") or 0)
+        except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
+            task_id = 0
+        budget_key = self._sku_redraw_budget_key(workspace_id, task_id, draft_id)
+        override_mode = str(mode or "").strip().lower()
+        if override_mode not in {"auto", "source", "main", "ai"}:
+            override_mode = ""
+        mode = ""
+        try:
+            draft = self.product_repository.get_draft(int(draft_id), workspace_id) or {}
+            draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+            if isinstance(draft_overrides, Mapping):
+                mode = str(draft_overrides.get("variant_image_mode") or "").strip().lower()
+        except Exception:  # noqa: BLE001 - 读不到草稿时按未指定模式缓存
+            mode = ""
+        cache_key = (str(workspace_id), task_id, int(draft_id), override_mode or mode)
+        now = time.monotonic()
+        with self._sku_redraw_plan_lock:
+            cached = self._sku_redraw_plan_cache.get(cache_key)
+        if cached is not None and cached[0] > now:
+            return list(cached[1]), budget_key
+        links = self._sku_redraw_links(
+            task_id, draft_id, workspace_id, mode_override=override_mode or None,
+        )
+        groups = service.plan(links, budget_key=budget_key)
+        with self._sku_redraw_plan_lock:
+            self._sku_redraw_plan_cache[cache_key] = (now + 120.0, list(groups))
+            if len(self._sku_redraw_plan_cache) > 256:
+                self._sku_redraw_plan_cache.clear()
+        return groups, budget_key
+
+    def _sku_redraw_links(
+        self,
+        task_id: int,
+        draft_id: int | None,
+        workspace_id: str,
+        *,
+        mode_override: str | None = None,
+    ) -> list[sku_redraw_domain.RedrawLink]:
+        """按任务收集各链接的重绘槽位；任务不可用时只收集当前链接。"""
+        items: list[Mapping[str, Any]] = []
+        if task_id:
+            try:
+                task = self.product_repository.get_task(int(task_id), workspace_id)
+            except Exception:  # noqa: BLE001 - 任务读失败按单链接处理
+                task = None
+            items = [
+                item for item in (task or {}).get("items") or []
+                if item.get("product_draft_id") is not None
+            ]
+        if not items and draft_id is not None:
+            items = [{"product_draft_id": int(draft_id)}]
+        draft_ids = [int(item["product_draft_id"]) for item in items]
+        if draft_id is not None and int(draft_id) not in draft_ids:
+            draft_ids.append(int(draft_id))
+        try:
+            drafts_by_id = {
+                int(draft["id"]): draft
+                for draft in self.product_repository.get_drafts(
+                    draft_ids, workspace_id=workspace_id
+                )
+            }
+        except Exception:  # noqa: BLE001 - 草稿读失败时无法重绘，回退裁剪
+            return []
+        links: list[sku_redraw_domain.RedrawLink] = []
+        for item in items:
+            current_id = int(item.get("product_draft_id") or 0)
+            draft = drafts_by_id.get(current_id) or {}
+            result = item.get("result") if isinstance(item.get("result"), Mapping) else {}
+            records = result.get("source_variant_records")
+            if not records:
+                raw_payload = draft.get("raw_payload")
+                if isinstance(raw_payload, Mapping):
+                    records = raw_payload.get("source_variant_records")
+            if not records:
+                continue
+            overrides = draft.get("preview_overrides")
+            overrides = overrides if isinstance(overrides, Mapping) else {}
+            # 与导出侧同口径：用户主动选「全用主图」或严格只用原图时不重绘，避免白烧额度。
+            mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+            if mode_override and draft_id is not None and current_id == int(draft_id):
+                mode = mode_override
+            if mode == "main":
+                continue
+            if bool(overrides.get("strict_sku_source")):
+                continue
+            sku_state = self._row_sku_availability(current_id, workspace_id, drafts_by_id)
+            link = self._sku_redraw_link(
+                draft_id=current_id,
+                records=records,
+                sku_state=sku_state,
+                draft=draft,
+                manual_keys={
+                    str(key).strip()
+                    for key in (overrides.get("variant_image_urls") or {})
+                    if str(key or "").strip()
+                },
+                excluded_keys={
+                    str(key).strip()
+                    for key in (overrides.get("excluded_variant_keys") or [])
+                    if str(key or "").strip()
+                },
+                fallback_image=self._sku_redraw_link_fallback(draft),
+                mode=mode,
+            )
+            if link is not None:
+                links.append(link)
+        return links
+
+    def _normalize_sku_source_images(
+        self,
+        *,
+        records: Sequence[Mapping[str, Any]],
+        overrides: dict[str, Any],
+        sku_state: Mapping[str, Any],
+        draft: Mapping[str, Any],
+        workspace_id: str,
+        main_image: str = "",
+    ) -> None:
+        """导出前把规格原图重构成店小秘可用的 800×800 方图。
+
+        店小秘要求变种预览图 1:1 且 ≥ 800px，否则整单发布失败。这里在导出前对两类规格
+        原图做重构，发布到 COS 后覆写对应变种的 ``variant_image_urls``：
+
+        1. iOS 不合尺寸（非 1:1 或最小边 < 800）：白底补方 + LANCZOS 放大；
+        2. 检出中文但文字位置已知（``sku_text_boxes``）：先在不含中文的区域裁出最大正方形，
+           再同样补方放大 —— 把「检出中文 = 整条回退商品主图」救济成「保留规格原图」。
+
+        同一链接统一比例：裁剪边长只取原图短边的整分位，且整条链接取其中一个缩放系数的
+        最小值（``_SKU_CROP_SCALE_REFERENCE``），避免一条链接里有的变种看着大、有的小。
+
+        成本闸门：重构是整个导出链路里唯一按 SKU 数量线性增长的上传成本，因此每个链接
+        最多处理前 ``_SKU_NORMALIZE_LIMIT_PER_DRAFT`` 个变种；超出上限（或上限为 0）的变种
+        不再下载/重编码/上传，直接覆写成商品主图地址，保证店小秘仍能整单导入。
+
+        跳过条件（任一）：
+        - 严格模式（``strict_sku_source``）：不合格原图已在预检判不可用并回退主图；
+        - 结论未判定 / 不可用（``usable_source`` 为假）：导出会整条回退主图；
+        - 「全部使用主图」（``variant_image_mode=main``）：用户主动放弃规格原图；
+        - 无命中键 / 无发布器。
+        人工逐个 SKU 换过图的变种优先，不被覆盖。
+        """
+        draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
+        if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
+            return
+        # 「全部使用主图」会把变种预览图强制成商品主图；「AI 生成图」全部由重绘成品替代。
+        # 此时若再写入规格原图规范化结果，反而会把用户主动放弃的原图「复活」，必须跳过。
+        if str(overrides.get("variant_image_mode") or "auto").strip().lower() in {"main", "ai"}:
+            return
+        if not (bool(sku_state.get("judged")) and bool(sku_state.get("usable_source"))):
+            return
+        needs = {
+            str(key).strip()
+            for key in (sku_state.get("needs_normalize_variant_keys") or [])
+            if str(key or "").strip()
+        }
+        text_boxes = {
+            str(key).strip(): _parse_sku_text_boxes(value)
+            for key, value in (sku_state.get("sku_text_boxes") or {}).items()
+            if str(key or "").strip()
+        }
+        targets = needs | set(text_boxes)
+        if not targets or self.publisher is None:
+            return
+        limit = _SKU_NORMALIZE_LIMIT_PER_DRAFT
+        # 超出上限的变种回退主图；主图地址不可用时宁可保留原图，也不写脏值。
+        fallback_main = main_image.strip() if self._safe_public_value(main_image) else ""
+        resolved = dict(overrides.get("variant_image_urls") or {})
+        draft_id = draft.get("id") if isinstance(draft, Mapping) else ""
+        # 先只下载与算尺寸，拿到整条链接的缩放参考后再统一出图。
+        pending: list[tuple[str, bytes, float, float]] = []
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key not in targets:
+                continue
+            source = str(record.get("image_url") or "").strip()
+            if not source or not is_safe_external_url(source):
+                continue
+            if str(resolved.get(key) or "").strip():
+                continue  # 人工换图优先
+            try:
+                fetched = self.public_image_fetcher(source)
+                content = bytes(fetched.content)
+            except Exception:  # noqa: BLE001 - 单张规格图取图失败不影响其余变种
+                logger.warning("sku image refetch failed key=%s", key, exc_info=True)
+                continue
+            pending.append((key, content, 0.0, 0.0))
+
+        # 同一链接统一尺度：取各变种「裁剪后短边」的最小值作为整条链接的统一基准，所有
+        # 变种先等比缩到该尺寸再补白成方图，最后统一放大到 800×800。这样一条链接里各变种
+        # 的商品落在同一像素画布上，占比一致（900 方图会按基准缩小，600 竖图裁出 600 后
+        # 不缩），不会出现有的变种商品看着大、有的小。
+        sides = [
+            self._square_side(content, text_boxes.get(key))
+            for key, content, _w, _h in pending
+        ]
+        sides = [side for side in sides if side > 0]
+        reference = min(sides) if sides else 0
+
+        changed = False
+        attempted = 0
+        capped: list[str] = []
+        uncropable: list[str] = []
+        cropped: list[str] = []
+        for key, content, _w, _h in pending:
+            if attempted >= limit:
+                if fallback_main:
+                    resolved[key] = fallback_main
+                    changed = True
+                    capped.append(key)
+                continue
+            boxes = text_boxes.get(key)
+            # 文字框已知但裁不开（会切掉太多主体）：改回商品主图，绝不把带中文的原图送进
+            # 店小秘。这一步不下载后重编码、不上传图床，因此不占「每链接 N 张」的额度。
+            if boxes and fallback_main:
+                size = self._image_size(content)
+                if not size or find_text_free_square(size[0], size[1], boxes) is None:
+                    resolved[key] = fallback_main
+                    changed = True
+                    uncropable.append(key)
+                    continue
+            attempted += 1
+            try:
+                normalized = _normalize_sku_image_800(
+                    content,
+                    text_boxes=boxes,
+                    reference_short_side=reference,
+                )
+                if not normalized:
+                    continue
+                url = self._publish_bytes_best_effort(normalized, "image/jpeg", workspace_id)
+                if url and self._trusted(url):
+                    resolved[key] = url
+                    changed = True
+                    if boxes:
+                        cropped.append(key)
+            except Exception:  # noqa: BLE001 - 单张规格图重构失败不影响其余变种
+                logger.warning("sku image normalize skipped key=%s", key, exc_info=True)
+        if capped:
+            logger.info(
+                "sku image normalize capped draft=%s limit=%s keys=%s",
+                draft_id, limit, capped,
+            )
+        if cropped:
+            logger.info("sku image text-cropped draft=%s keys=%s", draft_id, cropped)
+        if uncropable:
+            logger.info("sku image text-uncropable draft=%s keys=%s", draft_id, uncropable)
+        if changed:
+            overrides["variant_image_urls"] = resolved
+
+    @staticmethod
+    def _image_size(content: bytes) -> tuple[int, int] | None:
+        if Image is None:
+            return None
+        try:
+            with Image.open(BytesIO(content)) as image:
+                width, height = int(image.size[0]), int(image.size[1])
+        except Exception:  # noqa: BLE001 - 解不开的图由后续规范化整体跳过
+            return None
+        return (width, height) if width > 0 and height > 0 else None
+
+    @classmethod
+    def _square_side(
+        cls, content: bytes, boxes: Sequence[tuple[int, int, int, int]] | None,
+    ) -> int:
+        """该图最终可用于出图的短边：需要裁字时取裁剪正方形边长，否则取原图短边。
+
+        「需要裁字」与 ``_normalize_sku_image_800`` 内部判定保持一致：裁不下来（会切掉
+        太多主体）时按整图处理，因此这里同样返回原图短边。
+        """
+        size = cls._image_size(content)
+        if not size:
+            return 0
+        width, height = size
+        if boxes:
+            square = find_text_free_square(width, height, boxes)
+            if square is not None:
+                return int(square[2] - square[0])
+        return int(min(width, height))
+
+    def sku_scale_reference(
+        self, draft: Mapping[str, Any], workspace_id: str,
+    ) -> int:
+        """整条链接的统一出图短边：各变种裁剪后短边的最小值（导出侧同口径）。
+
+        预检页单看一张图时也要拿到和导出相同的基准，否则预览会比成品「大一圈」。
+        取图失败的变种直接跳过，不影响其余变种；全失败时返回 0（按原图短边出图）。
+        """
+        stored = sku_availability.load(draft.get("sku_availability_raw"))
+        boxes_map = stored.get("sku_text_boxes") or {}
+        raw_payload = draft.get("raw_payload") or {}
+        if not isinstance(raw_payload, Mapping):
+            return 0
+        sides: list[int] = []
+        for record in raw_payload.get("source_variant_records") or []:
+            if not isinstance(record, Mapping):
+                continue
+            key = variant_export_key(record)
+            if not key or key not in boxes_map:
+                continue
+            source = str(record.get("image_url") or "").strip()
+            if not source or not is_safe_external_url(source):
+                continue
+            try:
+                content = bytes(self.public_image_fetcher(source).content)
+            except Exception:  # noqa: BLE001 - 单张取图失败不参与基准计算
+                continue
+            side = self._square_side(content, sku_availability.text_boxes_for(stored, key))
+            if side > 0:
+                sides.append(side)
+        return min(sides) if sides else 0
 
     def _source_main_fallback(
         self,

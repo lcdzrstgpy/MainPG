@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+logger = logging.getLogger("wh_local.db")
 
 from .pod_migrations import (
     POD_MIGRATION_CONTRACTS,
@@ -50,6 +53,16 @@ CREATE TABLE IF NOT EXISTS customer_users (
 
 CREATE INDEX IF NOT EXISTS idx_customer_users_workspace
     ON customer_users (workspace_id, role, account_status);
+
+-- 跨账号复制业务数据时的整型主键偏移：按「目标工作区 + 来源工作区」固定分配，
+-- 同一来源的同步包重复导入会落到同一批 id，避免重复行。
+CREATE TABLE IF NOT EXISTS business_sync_workspace_offsets (
+    target_workspace_id TEXT NOT NULL,
+    source_workspace_id TEXT NOT NULL,
+    id_offset INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (target_workspace_id, source_workspace_id)
+);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_users_email_unique
     ON customer_users (email)
@@ -1448,7 +1461,7 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
             text_reserve_units, text_charge_units,
             image_reserve_units, image_charge_units, updated_by
         )
-        VALUES (1, 1, 10, 100, 50, 50, 400, 350, 'system')
+        VALUES (1, 1, 10, 100, 50, 50, 250, 200, 'system')
         ON CONFLICT(rule_id) DO NOTHING
         """
     )
@@ -1466,8 +1479,8 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
                 points_per_cny = 100,
                 text_reserve_units = 50,
                 text_charge_units = 50,
-                image_reserve_units = 400,
-                image_charge_units = 350,
+                image_reserve_units = 250,
+                image_charge_units = 200,
                 updated_at = datetime('now'),
                 updated_by = 'system:product_link_bundle_v2'
             WHERE rule_id = 1
@@ -1475,6 +1488,55 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             "INSERT INTO billing_runtime_meta (meta_key, meta_value) VALUES ('product_link_bundle_pricing_v2', 'applied')"
+        )
+    # 单次改价：AI 处理单条链接从 40 积分下调到 25 积分（文本 5 + 主图 20）。
+    # 同样用 marker 保证只执行一次，不覆盖管理员此后的手动调价。
+    pricing_25_marker = conn.execute(
+        "SELECT meta_value FROM billing_runtime_meta WHERE meta_key = 'product_link_pricing_25_v1'"
+    ).fetchone()
+    if pricing_25_marker is None:
+        rule = conn.execute(
+            "SELECT rule_version FROM billing_pricing_rules WHERE rule_id = 1"
+        ).fetchone()
+        next_version = (int(rule["rule_version"]) if rule is not None else 0) + 1
+        conn.execute(
+            """
+            UPDATE billing_pricing_rules
+            SET rule_version = ?,
+                text_reserve_units = 50,
+                text_charge_units = 50,
+                image_reserve_units = 250,
+                image_charge_units = 200,
+                effective_at = datetime('now'),
+                updated_at = datetime('now'),
+                updated_by = 'system:product_link_pricing_25_v1'
+            WHERE rule_id = 1
+            """,
+            (next_version,),
+        )
+        conn.execute(
+            "DELETE FROM billing_pricing_items WHERE rule_version = ?",
+            (next_version,),
+        )
+        for feature_key, charge in (
+            ("title", 50),
+            ("description", 50),
+            ("product_dimensions", 40),
+            ("four_grid", 60),
+            ("detail_images", 50),
+        ):
+            conn.execute(
+                """
+                INSERT INTO billing_pricing_items (
+                    rule_version, feature_key, charge_points,
+                    intercept_refund_ratio, no_return_refund_ratio
+                )
+                VALUES (?, ?, ?, 0.5, 1.0)
+                """,
+                (next_version, feature_key, charge),
+            )
+        conn.execute(
+            "INSERT INTO billing_runtime_meta (meta_key, meta_value) VALUES ('product_link_pricing_25_v1', 'applied')"
         )
     # Seed the per-subitem pricing for the current rule version.  A marker
     # prevents every startup from overwriting an administrator's later revision;
@@ -1493,13 +1555,13 @@ def _migrate_billing_points_to_tenths(conn: sqlite3.Connection) -> None:
             (rule_version,),
         ).fetchone()
         if existing_items is None:
-            # 单位（tenths of a point）：8/8/7/12/10 积分 = 80/80/70/120/100 单位，合计 450 单位。
+            # 单位（tenths of a point）：5/5/4/6/5 积分 = 50/50/40/60/50 单位，合计 250 单位（25 积分/条）。
             default_items = (
-                ("title", 80, 0.5, 1.0),
-                ("description", 80, 0.5, 1.0),
-                ("product_dimensions", 70, 0.5, 1.0),
-                ("four_grid", 120, 0.5, 1.0),
-                ("detail_images", 100, 0.5, 1.0),
+                ("title", 50, 0.5, 1.0),
+                ("description", 50, 0.5, 1.0),
+                ("product_dimensions", 40, 0.5, 1.0),
+                ("four_grid", 60, 0.5, 1.0),
+                ("detail_images", 50, 0.5, 1.0),
             )
             for feature_key, charge, intercept_ratio, no_return_ratio in default_items:
                 conn.execute(
@@ -1697,6 +1759,137 @@ def connect(database_path: Path) -> sqlite3.Connection:
     return conn
 
 
+#: 每个本机账号独立的工作区前缀：workspace_id / workspace_code 都用 ``acct_<账号>``。
+PERSONAL_WORKSPACE_PREFIX = "acct_"
+#: 历史上所有账号共用的占位工作区；迁移时统一归给最早注册的账号。
+SHARED_WORKSPACE_CODES = frozenset({"", "default", "local", "local-demo"})
+
+_WORKSPACE_ISOLATION_MIGRATION_ID = "core:customer_workspace_isolation_v1"
+# 账号隔离迁移只改了数据库 workspace_id，没有搬磁盘目录，导致素材路径与工作区错配
+# （预览图/媒体/设计画布返回 404）。这个迁移把文件搬到正确工作区目录并回填路径。
+_WORKSPACE_ASSET_RELOCATION_ID = "core:workspace_asset_relocation_v1"
+
+
+def personal_workspace_id(account_id: str) -> str:
+    """账号对应的独立工作区 id，保证同一台电脑上不同账号互不可见。"""
+    return f"{PERSONAL_WORKSPACE_PREFIX}{str(account_id).strip()}"
+
+
+def is_shared_workspace_code(code: str | None) -> bool:
+    """占位/未配置的工作区编码：这类账号需要分配独立工作区。"""
+    return str(code or "").strip().lower() in SHARED_WORKSPACE_CODES
+
+
+def _migrate_workspace_isolation(conn: sqlite3.Connection) -> None:
+    """把「所有账号共用一个 default 工作区」迁移成每个账号独立工作区。
+
+    - 为每个已存在的账号建立 ``acct_<账号>`` 工作区并回填账号表；
+    - 历史业务数据（default / local / local-demo）整体归给最早注册的账号；
+    - 已有迁移标记时直接跳过，可安全地在每次启动时调用。
+    """
+    applied = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+        (_WORKSPACE_ISOLATION_MIGRATION_ID,),
+    ).fetchone()
+    if applied is not None:
+        return
+
+    accounts: dict[str, dict[str, str]] = {}
+    for row in conn.execute("SELECT user_id, username, created_at FROM customer_users"):
+        accounts[str(row["user_id"])] = {
+            "username": str(row["username"] or ""),
+            "created_at": str(row["created_at"] or ""),
+        }
+    for row in conn.execute("SELECT account_id, username, created_at FROM auth_accounts"):
+        accounts.setdefault(
+            str(row["account_id"]),
+            {
+                "username": str(row["username"] or ""),
+                "created_at": str(row["created_at"] or ""),
+            },
+        )
+    if not accounts:
+        # 还没有任何账号：先不写标记，等第一个账号出现后的下次启动再迁移历史数据。
+        return
+
+    owner_id = min(accounts, key=lambda item: (accounts[item]["created_at"], item))
+    owner_workspace = personal_workspace_id(owner_id)
+
+    # 先建工作区行（user_roles 有 workspace 外键），再回填各账号的 workspace_id。
+    for account_id, info in accounts.items():
+        workspace_id = personal_workspace_id(account_id)
+        name = f"{info['username'] or account_id} 的个人工作区"
+        conn.execute(
+            """
+            INSERT INTO workspaces (workspace_id, workspace_code, workspace_name, status)
+            VALUES (?, ?, ?, 'active')
+            ON CONFLICT(workspace_code) DO UPDATE SET
+                workspace_name = excluded.workspace_name,
+                updated_at = datetime('now')
+            """,
+            (workspace_id, workspace_id, name),
+        )
+    for account_id in accounts:
+        workspace_id = personal_workspace_id(account_id)
+        conn.execute(
+            "UPDATE customer_users SET workspace_id = ?, updated_at = datetime('now') WHERE user_id = ?",
+            (workspace_id, account_id),
+        )
+        conn.execute(
+            "UPDATE auth_accounts SET workspace_id = ?, updated_at = datetime('now') WHERE account_id = ?",
+            (workspace_id, account_id),
+        )
+        conn.execute(
+            "UPDATE user_roles SET workspace_id = ? WHERE account_id = ?",
+            (workspace_id, account_id),
+        )
+        conn.execute(
+            "UPDATE billing_wallets SET workspace_id = ? WHERE account_id = ?",
+            (workspace_id, account_id),
+        )
+        conn.execute(
+            "UPDATE user_permission_overrides SET workspace_id = ? WHERE user_id = ?",
+            (workspace_id, account_id),
+        )
+
+    # 历史业务数据整体归给最早注册的账号；账号/工作区相关表已在上面单独处理。
+    excluded = {
+        "workspaces",
+        "customer_users",
+        "auth_accounts",
+        "user_roles",
+        "billing_wallets",
+        "user_permission_overrides",
+        "product_dimension_templates",
+    }
+    placeholders = tuple(sorted(code for code in SHARED_WORKSPACE_CODES if code))
+    legacy_params = [owner_workspace, *placeholders]
+    # 部分表之间存在 workspace 组合外键（如候选→批次），逐表更新时父表可能还没轮到，
+    # 因此这段批量归属暂时关闭外键校验；父子行最终都会迁到同一个工作区。
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            table = str(row["name"])
+            if table in excluded:
+                continue
+            columns = {str(col["name"]) for col in conn.execute(f'PRAGMA table_info("{table}")')}
+            if "workspace_id" not in columns:
+                continue
+            conn.execute(
+                f'UPDATE "{table}" SET workspace_id = ? WHERE workspace_id IN ({", ".join("?" for _ in placeholders)})',
+                legacy_params,
+            )
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (migration_id, module) VALUES (?, ?)",
+        (_WORKSPACE_ISOLATION_MIGRATION_ID, "core"),
+    )
+
+
 def init_db(database_path: Path) -> None:
     conn = connect(database_path)
     try:
@@ -1825,9 +2018,49 @@ def init_db(database_path: Path) -> None:
                 "INSERT OR IGNORE INTO schema_migrations (migration_id, module) VALUES (?, ?)",
                 (migration_id, module),
             )
+        # 必须在各模块建表迁移之后执行：要遍历所有带 workspace_id 的业务表。
+        _migrate_workspace_isolation(conn)
+        # 账号隔离只改了 workspace_id、没搬磁盘目录，这里把素材文件搬到正确工作区
+        # 目录并回填路径（幂等：搬完写入标记，失败不写、下次启动重试）。
+        _migrate_workspace_asset_relocation(conn, database_path)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate_workspace_asset_relocation(
+    conn: sqlite3.Connection, database_path: Path
+) -> None:
+    """修复账号隔离迁移遗留的素材路径错配（只跑一次，幂等）。
+
+    迁移在 ``init_db`` 内、建表之后执行；素材根默认取库文件所在目录。
+    迁移过程会先备份数据库。任何异常都不抛出，避免阻断启动。
+    """
+    applied = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+        (_WORKSPACE_ASSET_RELOCATION_ID,),
+    ).fetchone()
+    if applied is not None:
+        return
+    try:
+        # 先提交前面的建表/迁移，避免在打开的事务里做数据库备份或搬移文件。
+        conn.commit()
+        from .workspace_asset_repair import relocate_workspace_assets  # noqa: PLC0415
+
+        stats = relocate_workspace_assets(
+            conn, Path(database_path), data_dir=Path(database_path).parent
+        )
+        if stats.failed > 0:
+            # 有失败就留待下次启动重试（不写标记），但已成功的部分已提交。
+            logger.warning("workspace asset relocation had failures: %s", stats.summary())
+            return
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, module) VALUES (?, ?)",
+            (_WORKSPACE_ASSET_RELOCATION_ID, "core"),
+        )
+        logger.info("workspace asset relocation done: %s", stats.summary())
+    except Exception:  # noqa: BLE001 - 迁移失败不应阻断启动
+        logger.exception("workspace asset relocation failed; will retry next startup")
 
 
 def _pod_migration_effect_is_present(conn: sqlite3.Connection, migration_name: str) -> bool:

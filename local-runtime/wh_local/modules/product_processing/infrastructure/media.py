@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import requests
 
 from ..domain.policy import is_safe_external_url, resolve_safe_external_url
+from ....shared.cdn_image_url import is_cdn_thumbnail_query, normalize_image_url
 from ....media_enhance import EnhanceMetrics, EnhanceOptions, enhance_panel
 from ...ai_service.temporary_cos import (
     TemporaryCosStore,
@@ -106,6 +107,11 @@ WUYIN_NANO_BANANA_1K_ONLY = ("nanobanana2lite",)
 # 而我们卖的是商品图，绝不能带第三方水印。域名用于识别链路。
 ARK_IMAGE_HOST_SUFFIX = "ark.cn-beijing.volces.com"
 ARK_IMAGE_SIZE_DEFAULT = "2K"
+# GPT 中转（gptcoming）：OpenAI 兼容 /images/generations，参考图以 data URI 直传。
+# size 走字面像素串（该平台 4K 档实测 2880x2880 可出图，属于超分渠道），不能套方舟的
+# 1K/2K/4K 档位换算；也不接受 watermark/output_format 这类方舟专有字段。
+GPTOCOMING_IMAGE_HOST_SUFFIX = "api.gptcoming.cn"
+GPTOCOMING_IMAGE_SIZE_DEFAULT = "2880x2880"
 WUYIN_IMAGE_DETAIL_PATH = "/api/async/detail"
 # image_gpt_2.5 只提供 1K 档，尺寸字段是像素串 aspectRatio（没有 size）。
 WUYIN_IMAGE_ASPECT_RATIO_2_5 = {
@@ -172,6 +178,16 @@ GRID_IMAGE_SINGLE_LINK_MAX_SUBMITS = 2
 _PROVIDER_CURSOR_LOCK = threading.Lock()
 _PROVIDER_CURSORS: dict[str, int] = {}
 
+# 进程级「总生图请求」并发硬上限（2026-12-05 用户明确要求：每个商品内部仍 4 张并发，
+# 但全服务同时进行中的生图请求不超过 8）。
+# 背景：每个 ProductProcessingService 实例各自持有一个 image_workers（默认 4）信号量，
+# 而 app/service/router/marketing 等处会构造多个实例，多商品并行时实际并发会叠加成
+# 10+，把 gptcoming 中转打到 429 并拉长单张耗时。这里用模块级共享信号量把「所有实例、
+# 所有链路」的在途请求统一封顶到 8；各实例自身的 image_workers 仍保留（每任务 4 张），
+# 二者同时生效 → 既保证单商品 4 张并发不被压死，又保证全局不超过 8。
+GLOBAL_IMAGE_REQUEST_LIMIT = 8
+_GLOBAL_IMAGE_SEMAPHORE = threading.BoundedSemaphore(GLOBAL_IMAGE_REQUEST_LIMIT)
+
 
 def _resolve_reference_limit(config: dict[str, Any], stage: str) -> int:
     """解析某 stage 的参考图上限：配置缺失时 grid_image 取 1、其余取 2。
@@ -181,6 +197,10 @@ def _resolve_reference_limit(config: dict[str, Any], stage: str) -> int:
     """
     limits = config.get("limits") or {}
     default_limit = 1 if stage == "grid_image" else 2
+    # SKU 规格图重绘要把一条链接里最多 4 张原图同时作为参考图送入生图（逐格锚定），
+    # 默认给满 4；仍受 reference_max_cap 硬上限约束。
+    if stage == "sku_grid":
+        default_limit = 4
     cap = max(1, int(limits.get("reference_max_cap") or 4))
     return max(1, min(int(limits.get(f"{stage}_reference_max_count") or default_limit), cap))
 
@@ -455,7 +475,7 @@ class ProductImageProcessor:
         providers = self._providers(config)
         if not providers:
             raise MediaConfigurationError("image provider is not configured")
-        with self._image_semaphore:
+        with _GLOBAL_IMAGE_SEMAPHORE, self._image_semaphore:
             return self._generate_with_limits(
                 stage,
                 prompt,
@@ -694,7 +714,7 @@ class ProductImageProcessor:
         if not providers:
             raise MediaConfigurationError("image provider is not configured")
         prior = (prior_content, "generated_previous.png", prior_content_type or "image/png")
-        with self._image_semaphore:
+        with _GLOBAL_IMAGE_SEMAPHORE, self._image_semaphore:
             return self._generate_with_limits(
                 stage,
                 prompt,
@@ -1313,7 +1333,11 @@ class ProductImageProcessor:
                 if single:
                     models = [single]
             reference_model = str(section.get("reference_model") or "").strip()
-            image_size = _normalized_image_size(section.get("image_size"))
+            # gptcoming 走字面像素尺寸（4K=2880x2880），不能被方舟档位的白名单收敛成 2K。
+            if parsed.netloc.lower() == GPTOCOMING_IMAGE_HOST_SUFFIX:
+                image_size = _gptcoming_image_size(section.get("image_size"))
+            else:
+                image_size = _normalized_image_size(section.get("image_size"))
             for model in models:
                 providers.append(
                     {
@@ -1515,6 +1539,14 @@ class ProductImageProcessor:
                 image_size=image_size,
                 model=model,
             )
+        if _is_gptcoming_image_provider(provider):
+            return self._request_gptcoming_image(
+                provider,
+                prompt,
+                references,
+                timeout_seconds=timeout_seconds,
+                image_size=image_size,
+            )
         files: Any
         if len(references) == 1:
             content, filename, content_type = references[0][:3]
@@ -1641,6 +1673,82 @@ class ProductImageProcessor:
         item = ((response_payload.get("data") or [{}])[0] if isinstance(response_payload, dict) else {})
         if not isinstance(item, dict):
             raise MediaProcessingError("provider response is incompatible")
+        url = str(item.get("url") or "").strip()
+        if not url or not is_safe_external_url(url):
+            raise MediaProcessingError(
+                "provider response does not contain a safe image result: "
+                + _provider_message(response_payload),
+                status_class=_submit_rejection_class(response_payload),
+            )
+        return _download_provider_result_image(url)
+
+    def _request_gptcoming_image(
+        self,
+        provider: dict[str, str],
+        prompt: str,
+        references: list[tuple[bytes, str, str] | tuple[bytes, str, str, str]],
+        *,
+        timeout_seconds: float,
+        image_size: str | None = None,
+    ) -> tuple[bytes, str]:
+        """GPT 中转（gptcoming）同步生图：OpenAI 兼容 ``/images/generations``。
+
+        与方舟链路的差异：参考图同样用 Base64 data URI 直传（``image`` 字段支持 URL
+        或 data URI），但 **size 传字面像素串**（如 ``2880x2880``），且不带方舟专有的
+        ``watermark`` / ``output_format`` 字段。单次请求固定 ``n=1``；roles-multi
+        由上层并发 4 次，每次一份 role 提示词，避免一次塞多段 role 被画成四宫格拼图。
+        """
+        images: list[str] = []
+        for reference in references:
+            content, _filename, content_type = reference[:3]
+            images.append(
+                "data:"
+                + (str(content_type) or "image/png")
+                + ";base64,"
+                + base64.b64encode(content).decode("ascii")
+            )
+        payload: dict[str, Any] = {
+            "model": str(provider.get("reference_model") or provider.get("model") or "").strip(),
+            "prompt": prompt,
+            "size": _gptcoming_image_size(image_size or provider.get("image_size")),
+            "n": 1,
+        }
+        if images:
+            payload["image"] = images
+        _LOGGER.info(
+            "Gptcoming image request | model=%s | size=%s | refs=%d",
+            payload["model"],
+            payload["size"],
+            len(images),
+        )
+        global_ai_request_limiter().acquire()
+        response = _SESSION.post(
+            f"{str(provider['base_url']).rstrip('/')}/images/generations",
+            headers={
+                "Authorization": f"Bearer {provider['api_key']}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=max(1.0, min(float(timeout_seconds), IMAGE_EDIT_REQUEST_TIMEOUT_SECONDS)),
+            stream=True,
+        )
+        try:
+            if not response.ok:
+                raise MediaProcessingError(
+                    f"provider returned HTTP {response.status_code}",
+                    status_code=response.status_code,
+                )
+            response_payload = _bounded_response_json(response)
+        finally:
+            response.close()
+        item = ((response_payload.get("data") or [{}])[0] if isinstance(response_payload, dict) else {})
+        if not isinstance(item, dict):
+            raise MediaProcessingError("provider response is incompatible")
+        if item.get("b64_json"):
+            try:
+                return base64.b64decode(str(item["b64_json"])), "image/png"
+            except Exception as exc:
+                raise MediaProcessingError("provider returned invalid image data") from exc
         url = str(item.get("url") or "").strip()
         if not url or not is_safe_external_url(url):
             raise MediaProcessingError(
@@ -2219,6 +2327,26 @@ def _is_wuyin_image_provider(provider: dict[str, str]) -> bool:
     return urlsplit(str(provider.get("base_url") or "")).netloc.lower() == "api.wuyinkeji.com"
 
 
+def _is_gptcoming_image_provider(provider: dict[str, str]) -> bool:
+    """是否 GPT 中转（gptcoming）生图链路。"""
+    host = urlsplit(str(provider.get("base_url") or "")).netloc.lower()
+    return host == GPTOCOMING_IMAGE_HOST_SUFFIX
+
+
+def _gptcoming_image_size(value: str | None) -> str:
+    """gptcoming 只接受字面像素尺寸；非像素串（含空值/档位）回落到默认 4K 档。
+
+    该平台 4K 为超分渠道，实测 ``2880x2880`` 可稳定出图（约 ¥0.015/张）。
+    """
+    raw = str(value or "").strip().lower()
+    if re.fullmatch(r"\d{3,5}x\d{3,5}", raw):
+        return raw
+    default = str(os.environ.get("WH_PP_IMAGE_SIZE", "")).strip().lower()
+    if re.fullmatch(r"\d{3,5}x\d{3,5}", default):
+        return default
+    return GPTOCOMING_IMAGE_SIZE_DEFAULT
+
+
 def _plausible_public_http_url(value: str) -> bool:
     """Structural http(s) URL check that never touches DNS.
 
@@ -2243,30 +2371,33 @@ def _plausible_public_http_url(value: str) -> bool:
     return True
 
 
+def _is_cdn_thumbnail_query(query: str) -> bool:
+    """查询串是否为纯 CDN 缩略管道（可安全丢弃、取回原图）。
+
+    Temu/1688 等采集链接常带两类缩略管道：
+    - ``imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E``（实测只返回 50x50 AVIF）
+    - ``imageView2/2/w/180/q/70/format/avif``
+
+    这类管道不参与鉴权与业务语义，去掉即返回原图/默认规格；带额外参数（如签名
+    ``x-oss-*``/``Expires``）的 URL 一律不动，避免拼坏签名。
+
+    具体规则见 ``wh_local/shared/cdn_image_url.py``，这里只做转调，保证采集入库、
+    前端兜底与预览下载三处口径一致。
+    """
+    return is_cdn_thumbnail_query(query)
+
+
 def _normalize_reference_url(value: str) -> str:
-    """把带 kwcdn imageView2 缩略参数的参考图 URL 提升为高清版本。
+    """把带 CDN 缩略参数的参考图 URL 提升为原图规格。
 
     Temu 采集保存的图片 URL 常形如
-    ``https://img.kwcdn.com/product/open/xxx.jpeg?imageView2/2/w/180/q/70/format/avif``，
-    实际只返回 180px 的 AVIF 缩略图，上游生图服务（image_gpt）无法据此生成
-    2K 商品图而直接失败。这里丢弃缩略管道并替换为 1200px JPEG 规格
-    （kwcdn 原图通常为 1500x2000+ 的 JPEG）。仅处理纯 imageView2 查询串，
-    带其他参数的 URL 保持原样以免破坏鉴权等语义。
+    ``https://img.kwcdn.com/product/fancy/xxx.jpg?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E``，
+    实测只返回 50px 的 AVIF 缩略图；用它做参考图时模型只能按缩略图重绘，成品必然发糊。
+    这里丢弃缩略管道取回原图（同源原图实测为 800x800 JPEG）；纯 ``imageView2`` 管道
+    仍显式提升为 1200px JPEG（kwcdn 原图通常为 1500x2000+）。带其他参数的 URL 保持
+    原样以免破坏鉴权等语义。
     """
-    text = str(value or "").strip()
-    if not text:
-        return text
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return text
-    hostname = str(parts.hostname or "").lower()
-    query = parts.query or ""
-    if not hostname.endswith("kwcdn.com") or "imageView2" not in query or "&" in query:
-        return text
-    if not query.startswith("imageView2/"):
-        return text
-    return parts._replace(query="imageView2/2/w/1200/q/90").geturl()
+    return normalize_image_url(value)
 
 
 def _normalize_model_key(value: str) -> str:

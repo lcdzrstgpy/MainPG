@@ -16,6 +16,7 @@ from ..product_processing.domain.workbooks import (
     DECLARED_PRICE_MIN_CNY,
     DECLARED_PRICE_MULTIPLIER,
     _parse_money,
+    variant_export_key,
 )
 
 AI_FINISHED_STATUSES = {"completed", "partial_failure", "cancelled"}
@@ -477,6 +478,8 @@ def _scan_ai_task(
             drafts_by_id.get(int(item.get("product_draft_id") or 0)),
             task_id,
             require_images=False,
+            service=service,
+            workspace_id=actor.workspace_id,
         )
         if entry is not None:
             entries.append(entry)
@@ -631,6 +634,8 @@ def _collect_ai_entries(
                 item,
                 drafts_by_id.get(int(item.get("product_draft_id") or 0)),
                 task_id,
+                service=service,
+                workspace_id=actor.workspace_id,
             )
             if entry is not None:
                 entries.append(entry)
@@ -644,6 +649,8 @@ def _build_ai_entry(
     task_id: int,
     *,
     require_images: bool = True,
+    service: Any = None,
+    workspace_id: str = "",
 ) -> dict[str, Any] | None:
     """把一条任务项转成草稿库条目。
 
@@ -677,6 +684,21 @@ def _build_ai_entry(
         suggested=core.get("suggested_price"),
         cost=draft_row.get("cost"),
     )
+    redraw_urls: dict[str, str] = {}
+    if service is not None and draft_row:
+        preview_images = getattr(service, "preview_images", None)
+        resolver = getattr(preview_images, "cached_sku_redraw_urls", None)
+        if callable(resolver):
+            raw = draft_row.get("raw_payload")
+            records = raw.get("source_variant_records") if isinstance(raw, dict) else None
+            try:
+                redraw_urls = resolver(
+                    draft_row,
+                    records or [],
+                    str(workspace_id or draft_row.get("workspace_id") or "local"),
+                ) or {}
+            except Exception:  # noqa: BLE001 - 取不到重绘图时回退原图，不拖垮成品库
+                redraw_urls = {}
     return {
         "source": "ai",
         "id": f"ai:{task_id}:{item.get('item_id')}",
@@ -708,7 +730,7 @@ def _build_ai_entry(
             for attr in (item.get("source_attributes") or [])
             if isinstance(attr, dict) and (attr.get("name") or attr.get("value"))
         ],
-        **_draft_extra_fields(draft_row or None),
+        **_draft_extra_fields(draft_row or None, redraw_urls=redraw_urls),
     }
 
 
@@ -973,11 +995,16 @@ def _spec_pairs(sku: dict[str, Any], listing: dict[str, Any]) -> list[tuple[str,
     return pairs[:2]
 
 
-def _draft_extra_fields(draft: dict[str, Any] | None) -> dict[str, Any]:
+def _draft_extra_fields(
+    draft: dict[str, Any] | None,
+    *,
+    redraw_urls: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """从草稿补充导入模板需要、但预览里没有的字段。
 
     变种属性在 raw_payload.source_variant_records[0].attributes（形如 {"颜色": "黑色"}），
     导出时就是靠它填「变种属性名称一/值一、名称二/值二」。
+    变种图优先人工覆盖 / AI 重绘成品，最后才回退原始规格图。
     """
     if not draft:
         # 结构保持一致：下游（前端 draft-library → 发布页）按固定字段读，
@@ -986,6 +1013,11 @@ def _draft_extra_fields(draft: dict[str, Any] | None) -> dict[str, Any]:
     raw = draft.get("raw_payload") or {}
     if not isinstance(raw, dict):
         raw = {}
+    overrides = draft.get("preview_overrides")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    manual_urls = overrides.get("variant_image_urls")
+    manual_urls = manual_urls if isinstance(manual_urls, dict) else {}
+    redraw = redraw_urls if isinstance(redraw_urls, dict) else {}
     variants = raw.get("source_variant_records") or []
     # 一条草稿往往对应多个 SKU（一个颜色一条），价格/库存/图都按条不同。
     # 以前这里只取「第一条记录的第一个值」，11 个颜色只剩 1 个 —— 用户进发布页
@@ -1017,6 +1049,12 @@ def _draft_extra_fields(draft: dict[str, Any] | None) -> dict[str, Any]:
                 # 每个变体的成本可能不同（13.20 / 16.90），申报价按同一套规则各自推算
                 price, _estimated = _declared_price_cny(cost=cost)
             quantity = _trusted_stock(record.get("quantity"))
+            export_key = variant_export_key(record)
+            image = _text(manual_urls.get(export_key)) if export_key else ""
+            if not image and export_key:
+                image = _text(redraw.get(export_key))
+            if not image:
+                image = _text(record.get("image_url"))
             variant_rows.append(
                 {
                     "sku": _text(record.get("sku_id")),
@@ -1024,7 +1062,7 @@ def _draft_extra_fields(draft: dict[str, Any] | None) -> dict[str, Any]:
                     "size": pairs[1][1] if len(pairs) > 1 else "",
                     "price": price,
                     "stock": quantity if isinstance(quantity, int) else None,
-                    "image": _text(record.get("image_url")),
+                    "image": image,
                 }
             )
     names = name_order[:2]

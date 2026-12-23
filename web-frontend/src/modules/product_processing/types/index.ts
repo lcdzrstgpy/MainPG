@@ -29,6 +29,8 @@ export type Draft = {
   sku_availability_raw?: string;
   /** 手动精小品标注：空串=自动识别，precision=强制精小品，standard=强制普通。 */
   precision_annotation?: string;
+  /** 采集到的准确重量标签（如 350g / 1.2kg）；无准确重量时为 null，不显示标签。 */
+  weight_label?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -209,8 +211,12 @@ export interface ProductProcessingOptions {
   sceneStyle?: 'smart' | 'minimal' | 'lifestyle' | 'ornate';
   /** 主图背景：scene 主图也用场景背景（默认）/ white 主图保持纯白。 */
   mainBackground?: 'scene' | 'white';
+  /** 主图用白底商品图：默认关闭（主图用拼接场景图）；开启后轮播首图换成白底图。 */
+  whiteMain?: boolean;
   /** 麻将专业模式：AI 只出空白牌，牌面字/花纹由本地图案库抠取后回贴（不重画图案）。 */
   mahjongMode?: boolean;
+  /** 设计师模式：底图生成后本地派生电商设计图（S1 大字报 / S2 画框卡 / S5 卖点条），追加进轮播。 */
+  designerMode?: boolean;
   /** 麻将出图方式：ai=AI 生图（默认）；3d=本地 3D 渲染（牌面按标准牌程序生成，尺寸/字纹绝对一致）。 */
   mahjongRender?: 'ai' | '3d';
   /** 手选的系统背景底板 id（bg_*）；空=按品类自动选背景片段。 */
@@ -312,6 +318,15 @@ export type PreviewImageManifest = {
   semantic_asset_ids: Record<string, string>;
 };
 
+/** 可重做的 AI 底图槽位：Hero 首图 / 设计主图 / 设计场景图。 */
+export type PreviewImageRegenKind = "cover" | "design_main" | "design_scene";
+
+/** 预检图片重做能力：media_asset_id 与 assets[].media_asset_id 对应。 */
+export type PreviewImageRegen = {
+  media_asset_id: string;
+  kind: PreviewImageRegenKind;
+};
+
 export type MediaAssetOrigin =
   | "remote_source"
   | "ai_generated"
@@ -394,6 +409,8 @@ export type DraftSkuAvailabilityItem = {
   all_sku_chinese?: boolean;
   /** 规格原图不是 1:1 的 SKU 变种导出键（店小秘「变种预览图」列强制方图）。 */
   not_square_variant_keys?: string[];
+  /** 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。 */
+  needs_normalize_variant_keys?: string[];
   /** 参与检测图片的内容指纹：导出侧据此判断结论是否仍然对应当前图集。 */
   fingerprint?: string;
   /** 判定范围被兜底放宽（现存变种缺少可用标识），结论不参与 auto 策略。 */
@@ -415,6 +432,17 @@ export type StoredSkuAvailability = {
   chinese?: string[];
   failed?: number;
   reason?: string;
+  /** 有规格原图可用（含「文字位置已知、导出时避让裁剪」的情况）。 */
+  usable_source?: boolean;
+  /** 检出中文的变种导出键（原逻辑：剔除整变种）。 */
+  chinese_variant_keys?: string[];
+  /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
+  text_box_variant_keys?: string[];
+  /** 文字框已知但裁不出可用正方形（中文铺满）的变种导出键：导出与预检都改用商品主图。 */
+  uncropable_variant_keys?: string[];
+  not_square_variant_keys?: string[];
+  needs_normalize_variant_keys?: string[];
+  all_sku_chinese?: boolean;
   fingerprint?: string;
   scope_relaxed?: boolean;
   judged_at?: string;
@@ -481,8 +509,9 @@ export type PreviewOverrides = {
   core_fields?: PreviewCoreFields;
   shipping_package_records?: Record<string, ShippingPackageRecordOverride>;
   /** SKU 规格图导出策略：source=每个 SKU 用规格原图（缺失回退商品主图）；main=全部用商品主图替代；
-   * auto=按草稿池「SKU 规格图可用性判断」结论自动选择（判定干净且未失效→规格原图，否则→主图）。 */
-  variant_image_mode?: "source" | "main" | "auto";
+   * auto=按草稿池「SKU 规格图可用性判断」结论自动选择（判定干净且未失效→规格原图，否则→主图）；
+   * ai=全部 SKU 用 AI 重绘成品替代（未生成 / 失败回退商品主图）。 */
+  variant_image_mode?: "source" | "main" | "auto" | "ai";
   /** 被整行剔除的 SKU 变种键：导出时该变种不产生任何表格行。 */
   excluded_variant_keys?: string[];
   /** 逐个 SKU 指定的规格图：键=变种键，值=预览资产 ID 或 http(s) 图片地址。 */
@@ -535,6 +564,8 @@ export type PreviewItem = {
   overrides: PreviewOverrides;
   assets: PreviewImageAsset[];
   image_manifest: PreviewImageManifest;
+  /** 可重做的 AI 底图槽位（只有这些图能二次生图；细节图/尺寸卡不在其中）。 */
+  image_regen?: PreviewImageRegen[];
   /** 采集的 SKU 包装件重尺，未匹配行仅供预检核对，不参与导出。 */
   shipping_package_records?: ShippingPackageRecord[];
   /** 第 4 格尺寸图状态：已确认/预估/缺失/失败，以及是否复用了加工后的原图。 */
@@ -565,6 +596,14 @@ export type PreviewItem = {
     reason: string;
     /** 规格原图非 1:1 的 SKU 变种导出键；非空即说明这批链接为何不能直接用规格原图。 */
     not_square_variant_keys?: string[];
+    /** 导出前需物理规范化到 800×800（非 1:1 或最小边 < 800）的 SKU 变种导出键。 */
+    needs_normalize_variant_keys?: string[];
+    /** 带中文文字框、导出时可裁掉文字的变种导出键（预检页据此直接显示裁剪成品）。 */
+    text_box_variant_keys?: string[];
+    /** 文字框已知但裁不出可用正方形（中文铺满）的变种导出键：导出与预检都改用商品主图。 */
+    uncropable_variant_keys?: string[];
+    /** 判定所依据的素材指纹：变化后结论失效，同时用于预览图 URL 的缓存刷新。 */
+    fingerprint?: string;
   } | null;
   /** 变种网格缺口。店小秘按「属性值一 × 属性值二」的笛卡尔积识别规格商品，
    * 导出行组合数不足会以「SKU quantity and specification product do not match」整单拒收；
@@ -618,6 +657,8 @@ export type PreviewMediaPayload = Pick<
   PreviewItem,
   | 'assets'
   | 'image_manifest'
+  | 'image_regen'
+  | 'preview_revision'
   | 'main_image'
   | 'carousel_images'
   | 'detail_images'

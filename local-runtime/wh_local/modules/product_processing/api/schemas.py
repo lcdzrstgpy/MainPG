@@ -109,8 +109,13 @@ class DraftSkuAvailabilityRequest(BaseModel):
     force: bool = False
     # 只判尺寸、跳过中文 OCR：1:1 判定读的是库里已存的宽高元数据（零成本），
     # 中文检测要逐张跑 OCR（实测约 277ms/张，4 并发下 1400 张要 ~98 秒）。
-    # 勾选后跳过 OCR，按「尺寸口径可用」落库（仍会拦住非 1:1，保住店小秘整单拒收这条硬合规）。
+    # 勾选后跳过 OCR，按「尺寸口径可用」落库（严格模式下仍会拦住非 1:1 / 偏小，
+    # 保住店小秘整单拒收这条硬合规）。
     skip_text_check: bool = False
+    # 严格使用原 SKU 原图：默认 False（宽松）。宽松模式下非 1:1 / 最小边 < 800 的规格原图
+    # 不判死，导出时物理规范化到 800×800 后仍用原图；严格模式下仅「本身 1:1、≥800 且无中文」
+    # 才用原图，否则回退商品主图。
+    strict_sku_source: bool = False
 
     @field_validator("draft_ids")
     @classmethod
@@ -138,10 +143,14 @@ class DraftProcessRequest(BaseModel):
     # source=该链接每个 SKU 用规格原图；main=统一用商品主图（中文水印/无规格图/规格图过多）；
     # auto=规格图还没同步完、此刻无法定论，显式回落默认策略，待素材同步完成后由后端自动补判。
     # 处理时写入草稿预检覆盖，导出最终版表格按此分流；用户仍可在预检页修改。
-    variant_image_classification: dict[int, Literal["source", "main", "auto"]] = {}
+    variant_image_classification: dict[int, Literal["source", "main", "auto", "ai"]] = {}
     # 「优化链接 SKU」勾选结果：{draft_id: [variant_key, ...]}，命中的来源变种导出时整行剔除。
     # 处理时并入草稿预检覆盖的 excluded_variant_keys（与用户手工排除取并集）。
     variant_image_exclusions: dict[int, list[str]] = {}
+    # 「严格使用原 SKU 原图」开关：False（默认，宽松）时非 1:1 / 最小边 < 800 的规格原图
+    # 导出时物理规范化到 800×800 后仍用原图；True 时仅本身合格的原图才用，否则回退主图。
+    # 处理时写入草稿预检覆盖，导出最终版表格按此分流。
+    strict_sku_source: bool = False
     # 旧版布尔开关（向后兼容）
     title_optimize: bool = True
     description: bool = True
@@ -179,6 +188,11 @@ class DraftProcessRequest(BaseModel):
     scene_style: str = "ornate"
     # 主图背景：scene=主图也用场景背景（默认，客户反馈纯白单调）；white=主图保持纯白。
     main_background: str = "scene"
+    # 主图是否用白底商品图：默认 False（主图用拼接场景图），True 时轮播首图换成白底图。
+    white_main: bool = False
+    # 设计师模式：底图生成后，本地把这 4 张底图下游派生成电商设计图（S1 大字报 / S2 画框卡 /
+    # S5 卖点条，1:1、全英文），追加进轮播图。默认关闭；开启时额外消耗 1 次 LLM 文案。
+    designer_mode: bool = False
     # 麻将专业模式：AI 只出空白牌，牌面字/花纹由本地图案库扣取后回贴（不重画图案）。
     mahjong_mode: bool = False
     # 麻将出图方式：ai=AI 生图（默认）；3d=本地 Blender 建模渲染（字纹真实、尺寸一致，但没有台面实景）。
@@ -351,9 +365,10 @@ class PreviewDesiredState(BaseModel):
     # main=全部 SKU 统一用商品主图替代；auto=按草稿池「SKU 规格图可用性判断」结论自动
     # 选择——判定干净且结论未失效时用规格原图，其余（不可用/未判定）走商品主图。
     # 默认 auto：保证未人工干预时不会把带中文的来源规格图直接导出；判定干净的 SKU
-    # 仍逐个用规格原图。source / main 为用户显式选择，优先级永远高于 auto。
+    # 仍逐个用规格原图。source / main / ai 为用户显式选择，优先级永远高于 auto。
+    # ai：全部 SKU 规格图用 AI 重新生成（导出写回重绘成品，失败/未生成回退主图）。
     # 仅影响导出时预览图/颜色图列取值。
-    variant_image_mode: Literal["source", "main", "auto"] = "auto"
+    variant_image_mode: Literal["source", "main", "auto", "ai"] = "auto"
     # 被操作员整行剔除的 SKU 规格：导出时该变种不产生任何表格行。
     excluded_variant_keys: list[str] = Field(default_factory=list)
     # 逐个 SKU 指定规格图：key=SKU 变种键，值=预览资产 ID 或 http(s) 图片地址。
@@ -393,6 +408,23 @@ class PreviewExcludeRequest(BaseModel):
 
     draft_ids: list[int] = Field(default_factory=list)
     excluded: bool = True
+
+
+class PreviewImageRegenItem(BaseModel):
+    """单张重做请求：asset_id 为预检图片的资产 id，prompt 为该张的修改提示词。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(min_length=1, max_length=64)
+    prompt: str = Field(default="", max_length=600)
+
+
+class PreviewImageRegenRequest(BaseModel):
+    """批量重做：一次提交多张（每张可带自己的提示词）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PreviewImageRegenItem] = Field(default_factory=list)
 
 
 class MiaoshouExportRequest(BaseModel):

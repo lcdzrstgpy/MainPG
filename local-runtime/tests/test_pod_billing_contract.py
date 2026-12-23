@@ -171,7 +171,7 @@ def _configure_pod_pricing(client: TestClient, headers: dict[str, str]) -> int:
         "/api/admin/billing/pricing/items",
         headers=headers,
     ).json()["pricing"]
-    assert product_pricing["max_charge_per_link"] == 45
+    assert product_pricing["max_charge_per_link"] == 25
     assert "pod.title" not in product_pricing["items"]
     return pricing["rule_version"]
 
