@@ -1708,6 +1708,104 @@ def parse_callout_refine_response(text: str) -> tuple[float, float] | None:
     return None
 
 
+_CALLOUT_REFINE_BATCH_SYSTEM = (
+    "You refine the locations of several product parts inside their own close-up crops."
+)
+
+_CALLOUT_REFINE_BATCH_USER = """The message contains {count} close-up crop images, each preceded by its image number and part label.
+For EACH image, locate its named part and return the centre point inside THAT image's own crop,
+with coordinates 0-1000 from the top-left of that crop.
+Return ONLY JSON: {{"items": [{{"index": 1, "x": <0-1000>, "y": <0-1000>}}, ...]}}
+Include exactly one item for every image, where index is the 1-based image number.
+If a part is not visible in its image, return {{"index": n, "x": -1, "y": -1}} for that image.
+Never borrow or copy coordinates from another image."""
+
+
+def build_callout_refine_batch_messages(
+    crops: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """一次请求精修多个部位的局部裁片，减少多次往返调用。
+
+    每个裁片后紧跟它的编号与部位名（与细节选图消息同一约定），并在末尾
+    再列一遍编号清单，降低多图场景下模型把裁片与部位对应错位的概率。
+    """
+    items = list(crops or [])
+    content: list[dict[str, Any]] = []
+    for index, (crop_data_url, label) in enumerate(items, start=1):
+        content.append({"type": "image_url", "image_url": {"url": crop_data_url}})
+        content.append({
+            "type": "text",
+            "text": f"Image {index} — part: {str(label or 'the part')[:60]}",
+        })
+    labels = "; ".join(
+        f"{index} = {str(label or 'the part')[:60]}"
+        for index, (_url, label) in enumerate(items, start=1)
+    )
+    content.append({
+        "type": "text",
+        "text": _CALLOUT_REFINE_BATCH_USER.format(count=len(items))
+        + (f"\nImage order: {labels}." if labels else ""),
+    })
+    return [
+        {"role": "system", "content": _CALLOUT_REFINE_BATCH_SYSTEM},
+        {"role": "user", "content": content},
+    ]
+
+
+def parse_callout_refine_batch_response(
+    text: str, count: int
+) -> dict[int, tuple[float, float]]:
+    """解析批量精修响应；返回 {0-based 序号: (x, y)}，未看见/非法项直接跳过。"""
+    total = max(0, int(count))
+    if total <= 0:
+        return {}
+    raw = str(text or "")
+    repaired = _repair_callout_json(raw)
+    values = [*_iter_json_values(raw), *_iter_json_values(repaired)]
+    result: dict[int, tuple[float, float]] = {}
+    for data in values:
+        entries: list[Any] | None = None
+        if isinstance(data, dict):
+            for key in ("items", "parts", "results", "points"):
+                if isinstance(data.get(key), list):
+                    entries = data[key]
+                    break
+            if entries is None and any(key in data for key in ("index", "image", "i")):
+                entries = [data]
+        elif isinstance(data, list) and any(isinstance(entry, dict) for entry in data):
+            entries = data
+        if not entries:
+            continue
+        indexed: list[tuple[Any, int]] = []
+        for position, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            raw_index = entry.get("index", entry.get("image", entry.get("i", position + 1)))
+            try:
+                number = int(raw_index)
+            except (TypeError, ValueError):
+                number = position + 1
+            indexed.append((entry, number))
+        # 个别模型会返回 0 起始下标；只要出现 0 就按 0 起始解释，避免整体错位。
+        zero_based = any(number == 0 for _entry, number in indexed)
+        for position, (entry, number) in enumerate(indexed):
+            slot = number if zero_based else number - 1
+            if not (0 <= slot < total):
+                continue
+            if slot in result:
+                continue
+            pair = _callout_xy(entry)
+            if pair is None:
+                continue
+            x, y = pair
+            if 0 <= x <= 1 and 0 <= y <= 1 and (0 < x < 1 or 0 < y < 1):
+                x, y = x * 1000.0, y * 1000.0
+            if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+                continue
+            result[slot] = (x, y)
+    return result
+
+
 # ── 参考图选择：从原始轮播里挑最干净的 1–2 张给生图模型 ─────────────────
 #
 # 1688 轮播里大量是带中文大字/拼贴/参数表的营销图；直接拿前两张当参考，

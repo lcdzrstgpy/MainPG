@@ -4459,16 +4459,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> list[dict]:
         """第二段定位：裁出锚点附近区域放大，让视觉模型在局部返回精确坐标。
 
-        并发最多 6 路，单点失败/模型说看不见时保留第一段坐标；任何异常都不影响
-        已拿到的部件列表。
+        多个部位先合并成一次批量精修请求；解析失败/局部失效时回退到原来的逐张
+        精修，保证召回与坐标精度不下降。任何异常都不影响已拿到的部件列表。
         """
         if not hero_bytes or not parts:
             return parts
-        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
         from .domain.detail_specs import _crop_around, crop_reference_bytes  # noqa: PLC0415
         from .domain.marketing_gen import (  # noqa: PLC0415
+            build_callout_refine_batch_messages,
             build_callout_refine_messages,
+            parse_callout_refine_batch_response,
             parse_callout_refine_response,
         )
         from .doubao_ark import DoubaoArkClient  # noqa: PLC0415
@@ -4478,12 +4479,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         target_count = max(1, int(limit))
         side = max(0.2, min(0.5, float(side)))
 
-        def _refine(item: dict) -> dict:
+        def _crop_data(item: dict) -> tuple[float, float, str] | None:
             try:
                 x = float(item.get("x"))
                 y = float(item.get("y"))
             except (TypeError, ValueError):
-                return item
+                return None
             cx = max(0.0, min(1.0, x / 1000.0))
             cy = max(0.0, min(1.0, y / 1000.0))
             x0 = max(0.0, min(1.0 - side, cx - side / 2))
@@ -4492,21 +4493,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 hero_bytes, (x0, y0, x0 + side, y0 + side), pad_ratio=0.0
             )
             if not crop:
-                return item
-            label = str(item.get("label") or "").strip() or "the part"
-            try:
-                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
-                    build_callout_refine_messages(
-                        self._marketing_vision_data_url(crop), label
-                    ),
-                    timeout=VISION_TIMEOUT_SECONDS,
-                )
-            except Exception:  # noqa: BLE001 - 精修失败保留粗定位
-                return item
-            refined = parse_callout_refine_response(text)
-            if refined is None:
-                return item
-            rx, ry = refined
+                return None
+            data_url = self._marketing_vision_data_url(crop)
+            if not data_url:
+                return None
+            return x0, y0, data_url
+
+        def _apply_refined(item: dict, x0: float, y0: float, rx: float, ry: float) -> dict:
             precise_x = round((x0 + (rx / 1000.0) * side) * 1000, 1)
             precise_y = round((y0 + (ry / 1000.0) * side) * 1000, 1)
             return {
@@ -4519,20 +4512,108 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "precise": True,
             }
 
-        output: list[dict] = []
+        def _is_changed(before: dict, after: dict) -> bool:
+            return (
+                abs(float(after.get("x", 0)) - float(before.get("x", 0))) > 0.1
+                or abs(float(after.get("y", 0)) - float(before.get("y", 0))) > 0.1
+            )
+
+        def _refine(item: dict) -> dict:
+            prepared = _crop_data(item)
+            if prepared is None:
+                return item
+            x0, y0, data_url = prepared
+            label = str(item.get("label") or "").strip() or "the part"
+            try:
+                text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
+                    build_callout_refine_messages(data_url, label),
+                    timeout=VISION_TIMEOUT_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 - 精修失败保留粗定位
+                return item
+            refined = parse_callout_refine_response(text)
+            if refined is None:
+                return item
+            return _apply_refined(item, x0, y0, refined[0], refined[1])
+
         attempts = 0
         changed = 0
-        for before in targets:
+        batch_success: dict[int, dict] = {}
+        if len(targets) >= 2:
+            batch_items: list[tuple[int, dict, float, float, str]] = []
+            for index, item in enumerate(targets):
+                if len(batch_items) >= target_count:
+                    break
+                prepared = _crop_data(item)
+                if prepared is None:
+                    continue
+                x0, y0, data_url = prepared
+                label = str(item.get("label") or "").strip() or "the part"
+                batch_items.append((index, item, x0, y0, data_url))
+            if len(batch_items) >= 2:
+                try:
+                    text = DoubaoArkClient(
+                        usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID
+                    ).complete(
+                        build_callout_refine_batch_messages([
+                            (data_url, str(item.get("label") or "").strip() or "the part")
+                            for _index, item, _x0, _y0, data_url in batch_items
+                        ]),
+                        timeout=VISION_TIMEOUT_SECONDS,
+                    )
+                    refined_batch = parse_callout_refine_batch_response(text, len(batch_items))
+                except Exception as exc:  # noqa: BLE001 - 批量失败回退逐张精修
+                    refined_batch = {}
+                    if ai_notes is not None:
+                        ai_notes.append(
+                            f"marketing:callout:refine-batch:fallback:{type(exc).__name__}"
+                        )
+                else:
+                    if refined_batch:
+                        if ai_notes is not None:
+                            ai_notes.append(
+                                f"marketing:callout:refine-batch:parsed:"
+                                f"{len(refined_batch)}/{len(batch_items)}"
+                            )
+                    elif ai_notes is not None:
+                        ai_notes.append("marketing:callout:refine-batch:fallback:empty")
+                if refined_batch:
+                    attempts += len(batch_items)
+                    accepted_points: list[tuple[float, float]] = []
+                    collision = False
+                    for batch_index, (item_index, item, x0, y0, _data_url) in enumerate(batch_items):
+                        pair = refined_batch.get(batch_index)
+                        if pair is None:
+                            continue
+                        after = _apply_refined(item, x0, y0, pair[0], pair[1])
+                        point = (float(after["x"]) / 1000.0, float(after["y"]) / 1000.0)
+                        if any(
+                            ((point[0] - px) ** 2 + (point[1] - py) ** 2) ** 0.5 < 0.03
+                            for px, py in accepted_points
+                        ):
+                            # 两个不同部位被批量模型定位到几乎同一点：标记点会重叠，
+                            # 该部位放弃批量结果，交给后面的逐张精修重新定位。
+                            collision = True
+                            continue
+                        accepted_points.append(point)
+                        batch_success[item_index] = after
+                        if _is_changed(item, after):
+                            changed += 1
+                    if collision and ai_notes is not None:
+                        ai_notes.append("marketing:callout:refine-batch:duplicate-guard")
+
+        output: list[dict] = []
+        for index, before in enumerate(targets):
             if len(output) >= target_count:
                 break
+            if index in batch_success:
+                output.append(batch_success[index])
+                continue
             attempts += 1
             after = _refine(before)
             if not after.get("precise"):
                 continue
-            if (
-                abs(float(after.get("x", 0)) - float(before.get("x", 0))) > 0.1
-                or abs(float(after.get("y", 0)) - float(before.get("y", 0))) > 0.1
-            ):
+            if _is_changed(before, after):
                 changed += 1
             output.append(after)
         if ai_notes is not None:
