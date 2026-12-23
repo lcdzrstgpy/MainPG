@@ -1873,11 +1873,46 @@ def _migrate_workspace_isolation(conn: sqlite3.Connection) -> None:
             table = str(row["name"])
             if table in excluded:
                 continue
-            columns = {str(col["name"]) for col in conn.execute(f'PRAGMA table_info("{table}")')}
+            column_rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+            columns = {str(col["name"]) for col in column_rows}
             if "workspace_id" not in columns:
                 continue
+            pk_columns = [
+                str(col["name"])
+                for col in sorted(column_rows, key=lambda col: int(col["pk"] or 0))
+                if int(col["pk"] or 0) > 0
+            ]
+            placeholders_sql = ", ".join("?" for _ in placeholders)
+            if pk_columns == ["workspace_id"]:
+                # workspace_id 单列主键的设置表：占位工作区可能同时存在多行历史记录，
+                # 全部改成 owner_workspace 会撞 UNIQUE 约束；合并保留一行即可。
+                target_exists = conn.execute(
+                    f'SELECT 1 FROM "{table}" WHERE workspace_id = ?',
+                    (owner_workspace,),
+                ).fetchone()
+                if target_exists is not None:
+                    conn.execute(
+                        f'DELETE FROM "{table}" WHERE workspace_id IN ({placeholders_sql})',
+                        placeholders,
+                    )
+                else:
+                    keep = conn.execute(
+                        f'SELECT rowid AS rid FROM "{table}" WHERE workspace_id IN ({placeholders_sql}) '
+                        "ORDER BY rowid LIMIT 1",
+                        placeholders,
+                    ).fetchone()
+                    if keep is not None:
+                        conn.execute(
+                            f'DELETE FROM "{table}" WHERE workspace_id IN ({placeholders_sql}) AND rowid <> ?',
+                            (*placeholders, keep["rid"]),
+                        )
+                        conn.execute(
+                            f'UPDATE "{table}" SET workspace_id = ? WHERE rowid = ?',
+                            (owner_workspace, keep["rid"]),
+                        )
+                continue
             conn.execute(
-                f'UPDATE "{table}" SET workspace_id = ? WHERE workspace_id IN ({", ".join("?" for _ in placeholders)})',
+                f'UPDATE "{table}" SET workspace_id = ? WHERE workspace_id IN ({placeholders_sql})',
                 legacy_params,
             )
         conn.commit()
