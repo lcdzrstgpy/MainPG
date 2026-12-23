@@ -773,7 +773,7 @@ export function PrecheckSkuManager({
                   )}
                   {mode === 'ai' && (
                     <p className="sku-mode-hint">
-                      AI 生成图模式：导出时全部 SKU 规格图用 AI 重绘成品替代（以原 SKU 图为参考，缺图时用商品主图），每条链接最多重绘 4 张（同图复用、四宫格 2 积分/组）；未生成或生成失败时回退商品主图。人工换图与已删除的 SKU 不受影响。
+                      AI 生成图模式：导出时全部 SKU 规格图用 AI 重绘成品替代（以原 SKU 图为参考，缺图时用商品主图），按 4 张一组四宫格重绘、同图复用、2 积分/组，不再限制每链接张数；未生成或生成失败时回退商品主图。人工换图与已删除的 SKU 不受影响。
                     </p>
                   )}
                   {mode === 'auto' && !row.availability?.usable_source && (
@@ -801,7 +801,7 @@ export function PrecheckSkuManager({
                     && row.availability?.usable_source
                     && (row.availability?.needs_normalize_variant_keys?.length ?? 0) > 0 && (
                     <p className="sku-mode-hint">
-                      {`本商品有 ${row.availability?.needs_normalize_variant_keys?.length} 个变种的规格原图不是 1:1 方图：导出时会 AI 重绘成 800×800 方图（不足 4 张拼 4 宫格、空白格留白），每个链接最多重绘 4 张（同图复用），其余变种回退裁剪或商品主图。`}
+                      {`本商品有 ${row.availability?.needs_normalize_variant_keys?.length} 个变种的规格原图不是 1:1 方图：导出时会 AI 重绘成 800×800 方图（4 张一组拼 4 宫格、空白格留白，不设每链接张数上限，按组计费）。`}
                     </p>
                   )}
                   <div className="precheck-sku-grid">
@@ -821,8 +821,8 @@ export function PrecheckSkuManager({
                         && row.redraw.keys.has(entry.key);
                       /**
                        * 检测不通过的规格图在任务出图阶段就已按批次生成（无文字 800×800 方图），
-                       * 这里直接显示导出成品；未命中缓存时会自动补生成一次。超出每链接 4 张
-                       * 上限、重绘失败或校验不通过的变种回退避让裁剪 / 商品主图，预览照实显示。
+                       * 这里直接显示导出成品；未命中缓存时会自动补生成一次。重绘失败、校验
+                       * 不通过、或超出整任务组数闸门的变种回退避让裁剪 / 商品主图，预览照实显示。
                        */
                       const willRedraw = redrawTarget;
                       const effective = willRedraw

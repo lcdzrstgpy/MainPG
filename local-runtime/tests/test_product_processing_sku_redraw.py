@@ -136,6 +136,25 @@ def test_summarize_reports_sku_images_groups_and_credits() -> None:
     assert sku_redraw.CREDITS_PER_GROUP == 2
 
 
+def test_single_link_more_than_four_skus_all_redrawn_in_groups_of_four() -> None:
+    """2026-12-23 用户口径：单条链接超过 4 张也要全部重绘，按 4 个一组无限分组。
+
+    9 个不合格 SKU → 3 组（4+4+1），全部进入分组、不再截断回退裁剪。
+    """
+    slots = [_slot(1, f"K{index}", f"https://cdn/s{index}.jpg") for index in range(1, 10)]
+
+    summary = sku_redraw.summarize([_link(1, slots)])
+    groups = sku_redraw.build_groups([_link(1, slots)], max_groups=20)
+
+    assert summary["sku_images"] == 9
+    assert summary["groups"] == 3
+    assert summary["credits"] == 3 * sku_redraw.CREDITS_PER_GROUP
+    assert len(groups) == 3
+    # 所有 9 张都进了分组（不是只保留前 4 张）。
+    covered = {cell.image_url for group in groups for cell in group.filled_cells}
+    assert covered == {slot.image_url for slot in slots}
+
+
 def test_grid_prompt_requires_blank_cells_for_unfilled_slots() -> None:
     """留白格必须写进提示词，否则模型会自行补满四格。"""
     prompt = sku_redraw.build_grid_prompt(2)

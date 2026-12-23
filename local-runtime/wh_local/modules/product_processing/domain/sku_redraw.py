@@ -6,13 +6,15 @@
 
 1. **只重绘检测不通过的规格图**（含中文 / 非 1:1 / 最小边 < 800）；判定干净且尺寸合格的
    原图保持不动，不花生图额度；
-2. 一条链接最多重绘 :data:`MAX_REDRAW_PER_LINK` 张，同一张原图被多个变种共用只算 1 张
-   （出图后按原图复用，不再重复付费）；
+2. 同一张原图被多个变种共用只算 1 张（出图后按原图复用，不再重复付费）；单条链接不再
+   限制张数——有多少需要重绘的 SKU 图就拆成多少个 4 宫格组（2026-12-23 用户口径：
+   超过 4 张的部分也要重绘，而不是回退裁剪）；
 3. **一律按 4 宫格出图**：单张、或整合（对 4 求余）后不足 4 张，都用 4 宫格；
    不足的格子留白（纯白空白格，不画任何商品），出图后只取有商品的格子，空白格丢弃；
 4. 处理前按「每重做 4 张 SKU 图 = 1 组」提示用户额外计费
-   :data:`CREDITS_PER_GROUP` 积分（不足 4 张也按 1 组算）；
-5. 生图失败 / 有商品的格子校验不通过（检出文字、格子重复）→ 该组回退原裁剪链路。
+   :data:`CREDITS_PER_GROUP` 积分（不足 4 张也按 1 组算），组数随重绘张数无限增长；
+5. 生图失败 / 有商品的格子校验不通过（检出文字、格子重复）→ 该组回退原裁剪链路；
+6. 整任务仍有 ``max_groups`` 成本闸门（见 ``sku_redraw_service``），超出部分才回退裁剪。
 
 本模块只负责「谁和谁拼一组、每组下什么提示词、缓存键怎么算」，真正的取图、生图、
 拆格、发布由 ``sku_redraw_service.SkuRedrawService`` 完成，便于纯函数单测。
@@ -26,9 +28,10 @@ from typing import Iterable, Sequence
 # 提示词版本：改提示词/拆格规则必须升版本，否则旧图会一直命中磁盘缓存。
 PROMPT_VERSION = "sku-redraw-grid-20261214"
 
-# 一条链接最多重绘几张（用户口径：同一批次一条链接不足 4 条按 4 宫格拼，超过 4 条的部分
-# 回退原裁剪链路，避免一条链接吃掉整批生图额度）。
-MAX_REDRAW_PER_LINK = 4
+# 一条链接的重绘张数不再设硬上限（2026-12-23 用户口径：超过 4 张的部分也要重绘，
+# 按 4 个一组无限分组，组数×2 积分）；整任务级的成本闸门见 sku_redraw_service 的
+# DEFAULT_MAX_GROUPS_PER_TASK。保留该常量仅用于旧调用方的兼容展示。
+MAX_REDRAW_PER_LINK = 0
 
 # 四宫格格子数。
 GRID_CELL_COUNT = 4
@@ -86,10 +89,11 @@ class RedrawGroup:
 
 
 def dedupe_slots(slots: Iterable[RedrawSlot]) -> tuple[RedrawSlot, ...]:
-    """按原图 URL 去重并截断到每链接上限，保持规格顺序稳定。
+    """按原图 URL 去重，保持规格顺序稳定（不截断张数）。
 
     同一张规格图被多个变种共用（尺码不同但图一样）时只保留第一个变种作为槽位；出图后
-    由调用方按 URL 把结果复用给全部同图变种。
+    由调用方按 URL 把结果复用给全部同图变种。单链接不设张数上限，整任务成本闸门由
+    ``sku_redraw_service`` 的 ``max_groups_per_task`` 控制。
     """
     seen: set[str] = set()
     result: list[RedrawSlot] = []
@@ -105,8 +109,6 @@ def dedupe_slots(slots: Iterable[RedrawSlot]) -> tuple[RedrawSlot, ...]:
                 image_url=url,
             )
         )
-        if len(result) >= MAX_REDRAW_PER_LINK:
-            break
     return tuple(result)
 
 

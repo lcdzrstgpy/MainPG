@@ -669,7 +669,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
 
   /**
    * 处理前提醒的 SKU 重绘规模：检测结论里判不通过的变种才重绘，同一张原图只算 1 张、
-   * 每链接最多 4 张；无规格图的链接用商品主图重绘算 1 张；用户选了「全用主图」或
+   * 不设每链接张数上限；无规格图的链接用商品主图重绘算 1 张；用户选了「全用主图」或
    * 等待同步（结论未定）的链接不重绘。每 4 张一组，额外计费 2 积分/组。
    */
   const skuRedrawPlan = useMemo(() => {

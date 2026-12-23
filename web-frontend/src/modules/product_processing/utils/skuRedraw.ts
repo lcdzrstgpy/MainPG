@@ -2,8 +2,11 @@
 import type { PreviewItem, StoredSkuAvailability } from '../types';
 import { variantKey, variantLabel } from './skuFilter';
 
-/** 单条链接最多 AI 重绘张数（同图复用只算 1 张）。 */
-export const MAX_REDRAW_VARIANTS_PER_LINK = 4;
+/**
+ * 单条链接的 AI 重绘张数不再设硬上限（2026-12-23 用户口径：超过 4 张的部分也要重绘，
+ * 按 4 个一组无限分组）。保留常量仅为兼容旧引用，实际已不再限制。
+ */
+export const MAX_REDRAW_VARIANTS_PER_LINK = Number.POSITIVE_INFINITY;
 
 /** 每 4 张重绘 SKU 图拼一组四宫格；单张或不足 4 张也按 1 组算。 */
 export const REDRAW_GROUP_SIZE = 4;
@@ -14,7 +17,7 @@ export const REDRAW_CREDITS_PER_GROUP = 2;
 export type RedrawPlan = {
   /** 需要重绘的变种导出键（同图多变种都算，导出后按原图复用同一成品）。 */
   keys: Set<string>;
-  /** 实际要生成的 SKU 图张数（同图只算 1 张，每链接最多 4 张）。 */
+  /** 实际要生成的 SKU 图张数（同图只算 1 张，不设上限）。 */
   images: number;
 };
 
@@ -37,7 +40,7 @@ export function isRedrawTarget(key: string, availability: StoredSkuAvailability 
 
 /**
  * 单条链接的重绘计划：跳过已换图 / 已删除 / 当前策略为「全部用主图」的变种，
- * 同一张原图只算 1 张，超过每链接上限的部分回退裁剪。
+ * 同一张原图只算 1 张（不设张数上限，超过 4 张的部分也按 4 个一组继续分组重绘）。
  *
  * 来源链接本身没有 SKU 图时（所有变种都没有原图），按「用原 SKU 图重绘」退一步用商品
  * 主图（``fallbackImage``）当参考图：整条链接只算 1 张，出图后复用给全部变种。
@@ -67,7 +70,6 @@ export function planRedraw(
       || (redrawAll ? fallback : (useFallback ? fallback : ''))
       || entry.key;
     if (!images.has(image)) {
-      if (images.size >= MAX_REDRAW_VARIANTS_PER_LINK) continue;
       images.add(image);
     }
     keys.add(entry.key);
