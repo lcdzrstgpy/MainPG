@@ -8747,7 +8747,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             data = (bytes_cache or {}).get(value) or self._marketing_reference_bytes(value)
             if data and data not in sources:
                 sources.append(data)
-            if len(sources) >= 12:
+            # 卖点规划一次最多送 10 张图（1 张锁定主图 + 最多 9 张参考图），
+            # 控制多图规划调用 token；裁片确认和最终细节 QC 仍逐项把关。
+            if len(sources) >= 10:
                 break
         judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         planning_messages = build_selling_detail_plan_messages(
