@@ -825,7 +825,12 @@ export function PrecheckSkuManager({
                       const effective = willRedraw
                         ? {
                           ...resolved,
-                          display: variantExportPreviewUrl(row.draftId, entry.key, row.availability?.fingerprint),
+                          display: variantExportPreviewUrl(
+                            row.draftId,
+                            entry.key,
+                            row.availability?.fingerprint,
+                            row.mode,
+                          ),
                         }
                         : { ...resolved, display: resolved.url };
                       /** 该 SKU 的规格原图不是 1:1，是本次判定不可用的原因（仅 auto 策略下相关）。 */

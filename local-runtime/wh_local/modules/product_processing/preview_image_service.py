@@ -75,9 +75,23 @@ from .infrastructure.preview_image_repository import (
     frozen_export_row_is_valid,
 )
 from .infrastructure.repository import ProductProcessingRepository
+from .infrastructure.media import _normalize_reference_url
 from .media_asset_service import MediaAssetService
 
 logger = logging.getLogger(__name__)
+
+
+def _normalized_image_fetcher(
+    fetcher: Callable[[str], FetchedPublicImage],
+) -> Callable[[str], FetchedPublicImage]:
+    """下载前把 CDN 缩略管道 URL 归一化为原图，避免 50px 缩略图被放大成糊图。"""
+
+    def _fetch(url: str) -> FetchedPublicImage:
+        raw = str(url or "").strip()
+        target = _normalize_reference_url(raw) or raw
+        return fetcher(target)
+
+    return _fetch
 
 # 发布到 COS 的自动重连策略：区分瞬时网络错误（连接/DNS/超时/节点切换）与业务错误。
 # 瞬时错误自动重连重试次数更多；业务错误（如空 URL）快速失败，减少无谓等待。
@@ -308,7 +322,7 @@ class PreviewImageService:
             from wh_local.data_collection.public_image_fetch import fetch_public_image
 
             public_image_fetcher = fetch_public_image
-        self.public_image_fetcher = public_image_fetcher
+        self.public_image_fetcher = _normalized_image_fetcher(public_image_fetcher)
         self.max_publish_workers = int(max_publish_workers)
         # 兜底看门狗：finalize 一旦被卡住（发布循环后收尾挂起、或被吞掉的异常），
         # 心跳仍会无限续约导致任务永远停在 publishing、前端无限轮询 100%。
@@ -3447,19 +3461,30 @@ class PreviewImageService:
             )
 
     def sku_redraw_preview(
-        self, draft_id: int, variant_key: str, workspace_id: str,
+        self, draft_id: int, variant_key: str, workspace_id: str, *, mode: str | None = None,
     ) -> bytes | None:
-        """预检单图：命中 AI 重绘目标时返回重绘成品（缓存优先，未生成则现场生成一次）。"""
+        """预检单图：命中 AI 重绘目标时返回重绘成品（缓存优先，未生成则现场生成一次）。
+
+        ``mode`` 为预检页当前选择的策略（可能尚未落库）；缺省沿用草稿里已保存的策略。
+        """
         service = self.sku_redraw
         if service is None:
             return None
-        groups, budget_key = self._sku_redraw_groups_for_draft(int(draft_id), workspace_id)
+        groups, budget_key = self._sku_redraw_groups_for_draft(
+            int(draft_id), workspace_id, mode=mode,
+        )
         if not groups:
             return None
         # 同图多变种：非槽位变种按原图 URL 命中同一格成品（结果本来就完全相同）。
         image_url = ""
+        draft: Mapping[str, Any] = {}
         try:
-            draft = self.product_repository.get_draft(int(draft_id), workspace_id) or {}
+            draft = (
+                self.product_repository.get_draft(
+                    int(draft_id), workspace_id=workspace_id,
+                )
+                or {}
+            )
             raw_payload = draft.get("raw_payload")
             if isinstance(raw_payload, Mapping):
                 for record in raw_payload.get("source_variant_records") or []:
@@ -3468,15 +3493,9 @@ class PreviewImageService:
                         break
         except Exception:  # noqa: BLE001 - 取不到原图地址时只按变种键匹配
             image_url = ""
-        if not image_url:
-            # 无 SKU 图的变种没有原图 URL：退到本链接的参考图（商品主图）命中同一格成品。
-            for group in groups:
-                for cell in group.cells:
-                    if cell.slot is not None and int(cell.slot.draft_id) == int(draft_id):
-                        image_url = cell.image_url
-                        break
-                if image_url:
-                    break
+        if not image_url and draft:
+            # 无 SKU 图的变种建组时以商品主图当参考图：用同一兜底地址命中同图成品。
+            image_url = self._sku_redraw_link_fallback(draft)
         for group in groups:
             matched = any(
                 slot.variant_key == str(variant_key) for slot in group.slots
@@ -3608,7 +3627,7 @@ class PreviewImageService:
         return len(results)
 
     def _sku_redraw_groups_for_draft(
-        self, draft_id: int, workspace_id: str,
+        self, draft_id: int, workspace_id: str, *, mode: str | None = None,
     ) -> tuple[list[sku_redraw_domain.RedrawGroup], str]:
         """预检侧的重绘分组：与导出同一套编排（有任务时按整批链接配对）。"""
         service = self.sku_redraw
@@ -3621,6 +3640,9 @@ class PreviewImageService:
         except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
             task_id = 0
         budget_key = self._sku_redraw_budget_key(workspace_id, task_id, draft_id)
+        override_mode = str(mode or "").strip().lower()
+        if override_mode not in {"auto", "source", "main", "ai"}:
+            override_mode = ""
         mode = ""
         try:
             draft = self.product_repository.get_draft(int(draft_id), workspace_id) or {}
@@ -3629,13 +3651,15 @@ class PreviewImageService:
                 mode = str(draft_overrides.get("variant_image_mode") or "").strip().lower()
         except Exception:  # noqa: BLE001 - 读不到草稿时按未指定模式缓存
             mode = ""
-        cache_key = (str(workspace_id), task_id, int(draft_id), mode)
+        cache_key = (str(workspace_id), task_id, int(draft_id), override_mode or mode)
         now = time.monotonic()
         with self._sku_redraw_plan_lock:
             cached = self._sku_redraw_plan_cache.get(cache_key)
         if cached is not None and cached[0] > now:
             return list(cached[1]), budget_key
-        links = self._sku_redraw_links(task_id, draft_id, workspace_id)
+        links = self._sku_redraw_links(
+            task_id, draft_id, workspace_id, mode_override=override_mode or None,
+        )
         groups = service.plan(links, budget_key=budget_key)
         with self._sku_redraw_plan_lock:
             self._sku_redraw_plan_cache[cache_key] = (now + 120.0, list(groups))
@@ -3644,7 +3668,12 @@ class PreviewImageService:
         return groups, budget_key
 
     def _sku_redraw_links(
-        self, task_id: int, draft_id: int | None, workspace_id: str,
+        self,
+        task_id: int,
+        draft_id: int | None,
+        workspace_id: str,
+        *,
+        mode_override: str | None = None,
     ) -> list[sku_redraw_domain.RedrawLink]:
         """按任务收集各链接的重绘槽位；任务不可用时只收集当前链接。"""
         items: list[Mapping[str, Any]] = []
@@ -3687,6 +3716,8 @@ class PreviewImageService:
             overrides = overrides if isinstance(overrides, Mapping) else {}
             # 与导出侧同口径：用户主动选「全用主图」或严格只用原图时不重绘，避免白烧额度。
             mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
+            if mode_override and draft_id is not None and current_id == int(draft_id):
+                mode = mode_override
             if mode == "main":
                 continue
             if bool(overrides.get("strict_sku_source")):

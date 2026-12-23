@@ -679,17 +679,20 @@ def create_product_processing_router(
         variant_key: str,
         workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
         workspace: str | None = Query(default=None, alias="workspace_id"),
+        mode: str | None = Query(default=None),
     ) -> Response:
         """返回该 SKU 按导出规则处理后的图（避让中文裁剪 + 整条链接统一缩放）。
 
         预检页用它直接核对成品效果，不必先导出表格。``<img>`` 无法带自定义请求头，
-        因此除 Header 外也接受同名查询参数。
+        因此除 Header 外也接受同名查询参数；``mode`` 为预检页当前选择的策略
+        （可能尚未保存），传给后端保证缩略图与页面选择一致。
         """
         content, media_type = _call(
             service.sku_export_image_preview,
             draft_id,
             variant_key,
             workspace_id=_workspace(workspace or workspace_id),
+            mode=mode,
         )
         return Response(
             content=content,

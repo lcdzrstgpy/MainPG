@@ -435,14 +435,22 @@ export function checkDraftSkuAvailability(
  * 预检页直接用它当缩略图，不必先导出表格才能判断效果；首次请求会触发生图并落盘缓存，
  * 导出时复用同一份缓存；`revision` 只用于缓存击穿（判定指纹变化后重新取图）。
  */
-export function variantExportPreviewUrl(draftId: number, variantKey: string, revision?: string): string {
+export function variantExportPreviewUrl(
+  draftId: number,
+  variantKey: string,
+  revision?: string,
+  mode?: string,
+): string {
   const ctx = productProcessingApiContext();
   const base = ctx.baseUrl.replace(/\/$/, "");
   // <img> 不会带 X-Workspace-ID 头，工作区改由查询参数传，否则会落到 "local" 空间查不到链接。
   const params = new URLSearchParams({ workspace_id: ctx.workspaceId });
-  // 缓存键带上处理算法版本：改成 AI 重绘后旧图仍在浏览器缓存里（后端给了 10 分钟
-  // max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级这个版本号。
-  const version = `sku4${revision ? `-${revision.slice(0, 12)}` : ""}`;
+  // 预检页当前选择的策略可能只是本地编辑、尚未保存，必须显式带给后端，
+  // 否则后端仍按库里的 auto 处理（never_judged 时直接回退规格原图，不会触发重绘）。
+  if (mode) params.set("mode", mode);
+  // 缓存键带上处理算法版本与当前策略：改成 AI 重绘/切模式后旧图仍在浏览器缓存里
+  // （后端给了 10 分钟 max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级版本号。
+  const version = `sku5${mode ? `-${mode}` : ""}${revision ? `-${revision.slice(0, 12)}` : ""}`;
   params.set("v", version);
   return `${base}/api/product-processing/drafts/${draftId}/variants/${encodeURIComponent(variantKey)}/export-preview?${params.toString()}`;
 }

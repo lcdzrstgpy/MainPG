@@ -15965,6 +15965,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
     def sku_export_image_preview(
         self, draft_id: int, variant_key: str, *, workspace_id: str = "local",
+        mode: str | None = None,
     ) -> tuple[bytes, str]:
         """按导出时的同一套规则生成「该 SKU 实际会写进表格的图」，供预检页直接核对。
 
@@ -15973,11 +15974,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
 
         取值顺序与导出侧一致：人工换图 > 规格原图（含避让裁剪）。统一缩放基准按该链接
         全部可裁剪变种重新计算，与导出时相同，因此预览图就是最终图。
+
+        ``mode`` 为预检页当前选择的规格图策略（可能只是本地编辑、尚未落库），缺省沿用
+        草稿里已保存的策略；这样切到「AI 生成图」后缩略图立刻按重绘口径出图。
         """
         draft = self.get_draft(draft_id, workspace_id)
         overrides = draft.get("preview_overrides") or {}
         if not isinstance(overrides, Mapping):
             overrides = {}
+        explicit_mode = str(mode or "").strip().lower()
+        if explicit_mode not in {"auto", "source", "main", "ai"}:
+            explicit_mode = ""
         manual = str((overrides.get("variant_image_urls") or {}).get(variant_key) or "").strip()
         if manual and is_safe_external_url(manual):
             fetched = self.preview_images.public_image_fetcher(manual)
@@ -15986,16 +15993,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 「检测不通过」的规格图走 AI 重绘：命中缓存直接返回，未生成则现场生成一次并落盘
         # （导出复用同一份缓存）；重绘失败/校验不通过时回退下面的避让裁剪。
         try:
-            redrawn = self.preview_images.sku_redraw_preview(draft_id, variant_key, workspace_id)
+            redrawn = self.preview_images.sku_redraw_preview(
+                draft_id, variant_key, workspace_id, mode=explicit_mode or None,
+            )
         except Exception:  # noqa: BLE001 - 重绘只是增益，任何异常都回退裁剪
             redrawn = None
         if redrawn:
             return redrawn, "image/jpeg"
 
-        mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
-        if mode == "ai":
+        mode = explicit_mode or str(overrides.get("variant_image_mode") or "auto").strip().lower()
+        if mode in {"ai", "main"}:
             # ai 模式：导出时全部 SKU 用 AI 重绘成品替代，未生成 / 生成失败回退商品主图，
             # 绝不回退规格原图或避让裁剪结果。这里的预览与导出保持一致。
+            # main 模式：整条链接全部用商品主图替代。
             main = str(overrides.get("main_image") or "").strip()
             if not main:
                 main = self.preview_images._source_main_fallback(

@@ -655,6 +655,141 @@ def test_cached_sku_redraw_urls_honours_ai_mode() -> None:
     }
 
 
+def test_reference_url_drops_cdn_thumbnail_pipeline() -> None:
+    """采集 SKU 图带 imageMogr2 缩略管道（实测 50x50 AVIF）时必须取回原图再送生图。"""
+    from wh_local.modules.product_processing.infrastructure.media import _normalize_reference_url
+
+    thumb = (
+        "https://img.kwcdn.com/product/fancy/d0442a62.jpg"
+        "?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E"
+    )
+    assert (
+        _normalize_reference_url(thumb)
+        == "https://img.kwcdn.com/product/fancy/d0442a62.jpg"
+    )
+    # 纯 imageView2 管道仍提升为 1200px JPEG。
+    assert (
+        _normalize_reference_url("https://img.kwcdn.com/a.jpeg?imageView2/2/w/180/q/70/format/avif")
+        == "https://img.kwcdn.com/a.jpeg?imageView2/2/w/1200/q/90"
+    )
+    # 已无查询串、或带签名等额外参数的原样返回。
+    plain = "https://img.kwcdn.com/product/fancy/d0442a62.jpg"
+    assert _normalize_reference_url(plain) == plain
+    signed = f"{plain}?imageMogr2/thumbnail/50x&sign=abc"
+    assert _normalize_reference_url(signed) == signed
+
+
+def test_redraw_sends_original_reference_urls(tmp_path) -> None:
+    """重绘把参考图提升成原图 URL 后再生图，避免缩略图把成品拖糊。"""
+    media = _FakeMedia()
+    service, _published = _service(tmp_path, media)
+    link = _link(
+        1,
+        [
+            _slot(
+                1,
+                "A",
+                "https://img.kwcdn.com/product/fancy/a.jpg"
+                "?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E",
+            ),
+        ],
+    )
+    captured: list[list[str]] = []
+
+    def _generate(**kwargs):
+        captured.append(list(kwargs.get("reference_values") or []))
+        return SimpleNamespace(content=_grid_bytes(("red", "green", "blue", "yellow")))
+
+    media.generate = _generate  # type: ignore[method-assign]
+
+    result = service.redraw([link], workspace_id="local", budget_key="t1")
+
+    assert len(result) == 1
+    assert captured == [["https://img.kwcdn.com/product/fancy/a.jpg"]]
+
+
+def _center_rgb(content: bytes) -> tuple[int, int, int]:
+    with Image.open(io.BytesIO(content)) as opened:
+        return opened.convert("RGB").getpixel((400, 400))
+
+
+def _is_color(actual: tuple[int, int, int], expected: tuple[int, int, int], tol: int = 16) -> bool:
+    return all(abs(a - b) <= tol for a, b in zip(actual, expected))
+
+
+def test_preview_panel_prefers_variant_key_over_image_url(tmp_path) -> None:
+    """同组里先按变种键精确命中；image_url 兜底不能抢走排序靠前的格子的面板。"""
+    service, _published = _service(tmp_path, _FakeMedia())
+    group = sku_redraw.build_groups([_grid_link()], max_groups=20)[0]
+
+    panel_b = service.preview_panel(
+        group, "B", workspace_id="local", budget_key="t1", image_url="https://cdn/a.jpg",
+    )
+    panel_a = service.preview_panel(
+        group, "A", workspace_id="local", budget_key="t1", image_url="https://cdn/a.jpg",
+    )
+
+    assert panel_b is not None and panel_a is not None
+    assert _is_color(_center_rgb(panel_a), (255, 0, 0))
+    assert _is_color(_center_rgb(panel_b), (0, 128, 0))
+
+
+def test_preview_panel_shared_image_variant_matches_by_url(tmp_path) -> None:
+    """同图多变种被去重后，非槽位变种按原图 URL 复用同一格成品。"""
+    service, _published = _service(tmp_path, _FakeMedia())
+    group = sku_redraw.build_groups([_grid_link()], max_groups=20)[0]
+
+    shared = service.preview_panel(
+        group, "A2", workspace_id="local", budget_key="t1", image_url="https://cdn/a.jpg",
+    )
+    panel_a = service.preview_panel(
+        group, "A", workspace_id="local", budget_key="t1", image_url="https://cdn/a.jpg",
+    )
+
+    assert shared is not None and shared == panel_a
+    assert _is_color(_center_rgb(shared), (255, 0, 0))
+
+
+def test_sku_redraw_preview_resolves_variant_url_with_keyword_get_draft(tmp_path) -> None:
+    """回归：get_draft 的 workspace_id 是仅关键字参数；传错会静默退到第一位变种面板。"""
+    from wh_local.modules.product_processing.preview_image_service import PreviewImageService
+
+    service, _published = _service(tmp_path, _FakeMedia())
+    group = sku_redraw.build_groups([_grid_link()], max_groups=20)[0]
+
+    class _Repo:
+        calls = 0
+
+        def get_draft(self, draft_id: int, *, workspace_id: str = "local") -> dict:
+            _Repo.calls += 1
+            return {
+                "raw_payload": {
+                    "source_variant_records": [
+                        {"sku_id": key, "image_url": f"https://cdn/{key.lower()}.jpg"}
+                        for key in ("A", "B", "C", "D")
+                    ]
+                    + [{"sku_id": "A2", "image_url": "https://cdn/a.jpg"}],
+                },
+            }
+
+    stub = object.__new__(PreviewImageService)
+    stub.sku_redraw = service
+    stub.product_repository = _Repo()  # type: ignore[assignment]
+    stub._sku_redraw_groups_for_draft = (  # type: ignore[method-assign]
+        lambda draft_id, workspace_id, *, mode=None: ([group], "t1")
+    )
+
+    panel_b = PreviewImageService.sku_redraw_preview(stub, 1, "B", "local", mode="ai")
+    panel_shared = PreviewImageService.sku_redraw_preview(stub, 1, "A2", "local", mode="ai")
+    panel_d = PreviewImageService.sku_redraw_preview(stub, 1, "D", "local", mode="ai")
+
+    assert _Repo.calls == 3
+    assert panel_b is not None and panel_d is not None and panel_shared is not None
+    assert _is_color(_center_rgb(panel_shared), (255, 0, 0))
+    assert _is_color(_center_rgb(panel_b), (0, 128, 0))
+    assert _is_color(_center_rgb(panel_d), (255, 255, 0))
+
+
 def test_workbooks_ai_mode_falls_back_to_main_and_prefers_override() -> None:
     """ai 模式：店小秘规格图/妙手 sku_image 用重绘 URL，缺省回退商品主图，不导出规格原图。"""
     from wh_local.modules.product_processing.domain.workbooks import (

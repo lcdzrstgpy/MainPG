@@ -181,15 +181,18 @@ class SkuRedrawService:
         ``image_url`` 用于「同一张原图被多个变种共用」的情况：共用图的第 2、3 个变种不是
         槽位，但成品完全相同，按原图 URL 命中同一格即可，不必再生成。
         """
+        # 先按变种键精确命中槽位；同组里其他格可能恰好与传入 image_url 相同，
+        # 若把两个条件放在同一轮循环里会被排序靠前的格子劫持，返回错面板。
         target = None
         for cell in group.cells:
-            if cell.slot is None:
-                continue
-            if str(cell.slot.variant_key) == str(variant_key) or (
-                image_url and cell.image_url == image_url
-            ):
+            if cell.slot is not None and str(cell.slot.variant_key) == str(variant_key):
                 target = cell.slot
                 break
+        if target is None and image_url:
+            for cell in group.cells:
+                if cell.slot is not None and cell.image_url == image_url:
+                    target = cell.slot
+                    break
         if target is None:
             return None
         outcome = self._ensure_group(group, workspace_id=workspace_id, budget_key=budget_key)
@@ -328,10 +331,16 @@ class SkuRedrawService:
             raise RuntimeError("image provider is not configured")
         # 只把有商品的格子当参考图送入生图；留白格靠提示词要求纯白，不占参考位。
         filled = group.filled_cells
+        # 采集保存的 SKU 图常带 CDN 缩略参数（如 imageMogr2 thumbnail/50x9999，实测 50x50），
+        # 直接当参考图会让重绘成品发糊；先提升为原图规格再送生图。
+        from .infrastructure.media import _normalize_reference_url  # noqa: PLC0415
+
         generated = media.generate(
             stage="sku_grid",
             prompt=sku_redraw.build_grid_prompt(len(filled)),
-            reference_values=[cell.image_url for cell in filled],
+            reference_values=[
+                _normalize_reference_url(cell.image_url) or cell.image_url for cell in filled
+            ],
             image_size=REDRAW_IMAGE_SIZE,
         )
         panels = self._split_grid(generated)
