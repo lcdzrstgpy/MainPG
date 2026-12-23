@@ -24,6 +24,60 @@ from wh_local.modules.product_processing.service import (
 )
 
 
+def test_single_product_partial_marketing_task_preview_is_exportable(tmp_path: Path) -> None:
+    service = ProductProcessingService(
+        ProductProcessingRepository(create_database("sqlite:///:memory:")),
+        ProductProcessingAssets(tmp_path / "assets"),
+    )
+    draft = service.consume_daily_selection_handoffs([_v2_handoff()])["drafts"][0]
+    task = service.repository.create_task(
+        title="partial marketing",
+        preflight_only=False,
+        settings={"marketing_images": True},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="ws",
+    )
+    item = task["items"][0]
+    service.repository.finish_task(
+        task["id"],
+        [{
+            "item_id": item["id"],
+            "status": "attention_required",
+            "title": "Partial Product",
+            "result": {
+                "status": "attention_required",
+                "optimized_title": "Partial Product",
+                "processing_scope": ["marketing_images"],
+                "partial_result": True,
+                "media_integrity": {
+                    "ok": False,
+                    "marketing": {
+                        "requested": ["feature_cards", "infographic_hero"],
+                        "completed": ["feature_cards"],
+                        "auto_detail": True,
+                        "auto_person": True,
+                    },
+                    "blockers": ["精选版式未齐：infographic_hero"],
+                },
+            },
+        }],
+        output_file="",
+        error_report_file="",
+        video_manifest_file="",
+        workspace_id="ws",
+    )
+
+    preview = service.task_preview(task["id"], workspace_id="ws")
+    assert preview["task"]["status"] == "partial_failure"
+    assert preview["task"]["success_count"] == 1
+    assert preview["task"]["failed_count"] == 0
+    assert preview["item_summary"]["exportable_count"] == 1
+    assert preview["item_summary"]["failed_count"] == 0
+    assert preview["items"][0]["exportable"] is True
+    assert preview["items"][0]["processing_failed"] is False
+
+
 def test_preview_export_readiness_blocks_incomplete_manifest() -> None:
     result = {
         "optimized_title": "Test Product",
@@ -89,6 +143,52 @@ def test_preview_export_readiness_blocks_failed_link_even_with_complete_manifest
     )
     assert readiness["exportable"] is False
     assert any("上游厂家" in item for item in readiness["export_blockers"])
+
+
+def test_marketing_partial_layouts_are_exportable_but_all_failed_or_auto_gap_blocked() -> None:
+    base = {
+        "optimized_title": "Winter hat",
+        "processing_scope": ["marketing_images"],
+        "status": "attention_required",
+        "partial_result": True,
+        "media_integrity": {
+            "ok": False,
+            "marketing": {
+                "requested": ["feature_cards", "infographic_hero"],
+                "completed": ["feature_cards"],
+                "auto_detail": True,
+                "auto_person": True,
+            },
+            "blockers": ["精选版式未齐：infographic_hero"],
+        },
+    }
+    assert PreviewImageService.lazy_export_readiness(base)["exportable"] is True
+    assets = [{"id": "a1", "publication_status": "ready", "bucket": "processed"}]
+    full = PreviewImageService._preview_export_readiness(
+        base,
+        PreviewImageManifest(main_asset_id="a1", carousel_asset_ids=("a1",)),
+        assets,
+    )
+    assert full["exportable"] is True
+    assert full["export_blockers"] == []
+
+    all_failed = {
+        **base,
+        "media_integrity": {
+            **base["media_integrity"],
+            "marketing": {**base["media_integrity"]["marketing"], "completed": []},
+        },
+    }
+    assert PreviewImageService.lazy_export_readiness(all_failed)["exportable"] is False
+
+    auto_gap = {
+        **base,
+        "media_integrity": {
+            **base["media_integrity"],
+            "marketing": {**base["media_integrity"]["marketing"], "auto_detail": False},
+        },
+    }
+    assert PreviewImageService.lazy_export_readiness(auto_gap)["exportable"] is False
 
 
 def test_marketing_preview_keeps_actual_blocker_instead_of_supplier_blame() -> None:

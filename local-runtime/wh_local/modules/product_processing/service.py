@@ -127,7 +127,7 @@ from .domain.reference_layouts import (
     parse_layout_response,
     plan_from_blueprints,
 )
-from .domain.preview_images import task_item_result_version
+from .domain.preview_images import marketing_partial_exportable, task_item_result_version
 from .domain import sku_availability as sku_availability_domain
 from .domain.mahjong_panel import (
     MAHJONG_BLANK_FACE_RULE,
@@ -3672,6 +3672,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     f"精选版式已全部产出，仅{'、'.join(auto_gaps)}未生成。"
                     "按结算规则只有版式失败才参与退款，本次按完整版式结算；"
                     "可重新处理补图或直接使用现有图片。"
+                ),
+                "retryable": True,
+            }
+        if (
+            requested
+            and completed
+            and missing
+            and completion.get("auto_detail") is not False
+            and completion.get("auto_person") is not False
+        ):
+            return {
+                "failure_class": "technical_retryable",
+                "error_type": "marketing_images_incomplete",
+                "operator_hint": (
+                    "部分精选版式未生成（" + "、".join(missing) + "），已保留成功版式并按失败版式退款；"
+                    "可在预检中核对并导出已成功版式，或重新处理补齐缺失版式。"
                 ),
                 "retryable": True,
             }
@@ -13869,11 +13885,19 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 or ""
             ).strip()
             media_ok = row.get("media_ok")
+            marketing_partial = (
+                str(row.get("status") or "") == "attention_required"
+                and media_ok is False
+                and int(row.get("marketing_requested_count") or 0)
+                > int(row.get("marketing_completed_count") or 0) > 0
+                and row.get("marketing_auto_detail") not in (0, False)
+                and row.get("marketing_auto_person") not in (0, False)
+            )
             processing_failed = (
                 str(row.get("result_status") or "") in {"failed", "attention_required"}
                 or bool(row.get("partial_result"))
                 or media_ok is False
-            )
+            ) and not marketing_partial
             if processing_failed:
                 failed += 1
             if (
@@ -16057,6 +16081,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ),
             # 链接级失败统一标记：失败/待确认、部分产出或媒体完整性未通过都算失败链接。
             # 前端据此纳入「只看失败链接」并默认不导出；后端导出会再次 fail-closed。
+            # 精选部分版式成功（有成功版式且详情/人物图齐全）不按整单失败拦截，可导出成功版式。
             "processing_failed": (
                 str(item.get("status") or "") in {"failed", "attention_required"}
                 or bool(result.get("partial_result"))
@@ -16064,7 +16089,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     isinstance(result.get("media_integrity"), Mapping)
                     and result["media_integrity"].get("ok") is False
                 )
-            ),
+            ) and not marketing_partial_exportable(result),
             "failure_hint": str(
                 result.get("operator_hint") or item.get("reason") or ""
             ).strip(),

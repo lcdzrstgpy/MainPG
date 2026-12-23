@@ -499,6 +499,53 @@ def test_executor_failure_restores_unfinished_draft_for_retry(tmp_path: Path) ->
     assert service.get_draft(draft["id"])["status"] == "draft"
 
 
+def test_single_product_partial_marketing_layouts_finish_as_partial_failure(tmp_path: Path) -> None:
+    """单商品部分版式失败：任务应标部分失败、计成功并可进入预检，而不是整单失败。"""
+    service = _service(tmp_path)
+    draft = _draft(service, "partial marketing")
+    task = service.repository.create_task(
+        title="partial marketing",
+        preflight_only=False,
+        settings={"marketing_images": True},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="local",
+    )
+    item = task["items"][0]
+    assert service.repository.claim_task_execution(task["id"], "local") is True
+    finished = service.repository.finish_task(
+        task["id"],
+        [{
+            "item_id": item["id"],
+            "status": "attention_required",
+            "title": "Partial Product",
+            "result": {
+                "status": "attention_required",
+                "optimized_title": "Partial Product",
+                "partial_result": True,
+                "media_integrity": {
+                    "ok": False,
+                    "marketing": {
+                        "requested": ["feature_cards", "infographic_hero"],
+                        "completed": ["feature_cards"],
+                        "auto_detail": True,
+                        "auto_person": True,
+                    },
+                    "blockers": ["精选版式未齐：infographic_hero"],
+                },
+            },
+        }],
+        output_file="",
+        error_report_file="",
+        video_manifest_file="",
+        workspace_id="local",
+    )
+
+    assert finished["status"] == "partial_failure"
+    assert finished["success_count"] == 1
+    assert finished["failed_count"] == 0
+
+
 def test_executor_failure_after_all_items_succeed_keeps_task_completed(tmp_path: Path) -> None:
     """批次收尾异常（如自动导出）不能把已经全部成功的任务判成「部分失败」。"""
     service = _service(tmp_path)

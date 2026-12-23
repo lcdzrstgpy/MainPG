@@ -12,6 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from ..domain.preview_images import (
     MANIFEST_KEY,
     PreviewImageManifest,
+    marketing_partial_exportable,
     snapshot_hash as calculate_snapshot_hash,
     task_item_result_version,
 )
@@ -1169,9 +1170,11 @@ class PreviewImageRepository:
             def _item_exportable(row: Any) -> bool:
                 # 失败/待确认、部分产出或媒体完整性未通过的链接一律不可 finalize，
                 # 与预检页 exportable 判定和后端导出兜底保持同一口径。
+                result = _loads(row.result_json, {}) or {}
+                if marketing_partial_exportable(result):
+                    return bool(str(result.get("optimized_title") or "").strip())
                 if str(getattr(row, "status", "") or "") in {"failed", "attention_required"}:
                     return False
-                result = _loads(row.result_json, {}) or {}
                 if result.get("partial_result"):
                     return False
                 media_integrity = result.get("media_integrity")

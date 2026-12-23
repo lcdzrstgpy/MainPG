@@ -38,6 +38,7 @@ from .domain.preview_images import (
     MANIFEST_KEY,
     SLOT_INDEX,
     PreviewImageManifest,
+    marketing_partial_exportable,
     snapshot_hash,
     task_item_result_version,
 )
@@ -1084,7 +1085,7 @@ class PreviewImageService:
                 isinstance(media_integrity, Mapping)
                 and media_integrity.get("ok") is False
             )
-        )
+        ) and not marketing_partial_exportable(result)
         blockers: list[str] = []
         if not title:
             blockers.append("标题未生成")
@@ -1147,7 +1148,7 @@ class PreviewImageService:
                 isinstance(media_integrity, Mapping)
                 and media_integrity.get("ok") is False
             )
-        )
+        ) and not marketing_partial_exportable(result)
         # 同上：四格回退来源图是我们自己的生图失败，不能归因成上游识别不到。
         grid_status = str(
             ((result.get("provider_status_classes") or {}).get("four_grid") or "")
@@ -2562,6 +2563,7 @@ class PreviewImageService:
             item = by_draft.get(draft_id) or {}
             result = dict(item.get("result") or {})
             # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
+            # 精选部分版式成功（有成功版式且详情/人物图齐全）按可导出处理。
             status = str(item.get("status") or result.get("status") or "")
             media_integrity = result.get("media_integrity")
             if (
@@ -2571,7 +2573,7 @@ class PreviewImageService:
                     isinstance(media_integrity, Mapping)
                     and media_integrity.get("ok") is False
                 )
-            ):
+            ) and not marketing_partial_exportable(result):
                 title = str(result.get("optimized_title") or "").strip()
                 # 同样按失败归因选话术：生图回退来源图不该说成上游识别不到。
                 grid_status = str(

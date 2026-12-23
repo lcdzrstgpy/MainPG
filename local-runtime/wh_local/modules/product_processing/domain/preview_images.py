@@ -38,6 +38,39 @@ def _id_values(value: Any) -> Iterable[Any]:
     return ()
 
 
+def marketing_partial_exportable(result: Mapping[str, Any] | None) -> bool:
+    """精选部分版式成功：保留并允许导出已成功版式，不按整单失败拦截。
+
+    仅当确有版式成功、确有版式缺失，且普通详情图/人物使用图都已生成时成立；
+    失败版式按结算规则退款，缺失版式不再阻塞成功版式的预检导出。
+    """
+    if not isinstance(result, Mapping):
+        return False
+    integrity = result.get("media_integrity")
+    if not isinstance(integrity, Mapping) or integrity.get("ok") is not False:
+        return False
+    marketing = integrity.get("marketing")
+    if not isinstance(marketing, Mapping):
+        return False
+    requested = [
+        str(value).strip()
+        for value in (marketing.get("requested") or [])
+        if str(value or "").strip()
+    ]
+    completed = [
+        str(value).strip()
+        for value in (marketing.get("completed") or [])
+        if str(value or "").strip()
+    ]
+    if not requested or not completed:
+        return False
+    if all(key in completed for key in requested):
+        return False
+    if marketing.get("auto_detail") is False or marketing.get("auto_person") is False:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class PreviewImageManifest:
     """The version-two precheck image manifest.
