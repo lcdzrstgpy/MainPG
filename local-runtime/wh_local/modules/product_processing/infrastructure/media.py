@@ -2569,7 +2569,7 @@ def _wuyin_stall_threshold_seconds(
             limits.get("image_stall_threshold_seconds"), WUYIN_IMAGE_STALL_THRESHOLD_SECONDS
         )
     raw_size = str(image_size or "").strip().lower()
-    if raw_size in {"2048x2048", "4096x4096", "2048x1024", "1024x2048"}:
+    if raw_size in {"2048x2048", "4096x4096", "2048x1024", "1024x2048", "2048x1536"}:
         return _positive_float(
             limits.get("image_stall_threshold_2k_seconds"), WUYIN_IMAGE_STALL_THRESHOLD_2K_SECONDS
         )
@@ -2747,7 +2747,7 @@ def _retry_class(error: BaseException) -> str:
 def _normalized_image_size(value: Any) -> str:
     """Return a provider-safe square image size; product grids default to 2K for readable split panels."""
     normalized = str(value or "").strip().lower()
-    if normalized in {"1024x1024", "2048x2048", "4096x4096", "2048x1024", "1024x2048"}:
+    if normalized in {"1024x1024", "2048x2048", "4096x4096", "2048x1024", "1024x2048", "2048x1536"}:
         return normalized
     return "2048x2048"
 

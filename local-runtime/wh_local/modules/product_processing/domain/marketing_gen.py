@@ -275,11 +275,12 @@ _COMPOSITIONS: dict[str, str] = {
 
 _INFOGRAPHIC_HERO_COMPOSITIONS = {
     "scene": (
-        "Square lifestyle product photo of the exact product in the reference images on a natural "
-        "everyday tabletop in soft natural window light. Keep the whole product large and complete, "
-        "with realistic materials and a grounded contact shadow. The scene transitions smoothly "
-        "toward the left into a quiet pale background for local copy, without a photo frame, "
-        "hard border, inset photo or collage. No added text."
+        "One continuous 4:3 landscape product photograph on a natural tabletop in soft window light. "
+        "Place the exact product from the references entirely in the right half, centered near 74% "
+        "of the image width, with every part visible and breathing room at the edges. Keep the product "
+        "sharp, true to shape and materials, with a grounded contact shadow. Reserve the left 43% for "
+        "local text: extend the very same wall and tabletop across it in soft focus, with quiet, pale, "
+        "low-detail surfaces. No props on the left, added text, photo frame, seam, inset or collage."
     ),
     "studio": _COMPOSITIONS["infographic_hero"],
     "stack": (

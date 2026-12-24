@@ -3910,6 +3910,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         pro_state: dict[str, Any] | None = None,
         tier: str = "highest",
         single_attempt: bool = False,
+        image_size: str = "2048x2048",
     ) -> Any:
         """营销图照片层：按画质档位选模型。
 
@@ -3947,7 +3948,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     stage="marketing_studio_fusion" if single_attempt else "marketing_photo",
                     prompt=prompt,
                     reference_values=refs,
-                    image_size="2048x2048",
+                    image_size=image_size,
                     model_override=model,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -3962,7 +3963,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     stage="marketing_photo",
                     prompt=prompt,
                     reference_values=refs,
-                    image_size="2048x2048",
+                    image_size=image_size,
                     model_override=backup,
                 )
             if ai_notes is not None:
@@ -6419,6 +6420,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             retry_allowed: bool = True,
             usage_action: str = "",
             rejected_out: list[bytes] | None = None,
+            image_size: str = "2048x2048",
         ):
             """hero 候选生成 + 参考图排序 + 终检；打分时带上结构留白要求。
 
@@ -6539,6 +6541,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                             ai_notes,
                             render_state,
                             tier=tier_value,
+                            image_size=image_size,
                         )
                         return _remember(photo)
 
@@ -6624,6 +6627,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 ai_notes,
                                 render_state,
                                 tier=tier,
+                                image_size=image_size,
                             )
                         except Exception:  # noqa: BLE001 - 配额用完保留现有候选
                             retry = None
@@ -6776,6 +6780,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         )
             return white_ai_hero or set_hero
 
+        # 卖点焦点的上下版和左右场景版都用横图；独立影棚版仍用方图。
+        hero_image_size = "2048x2048"
+        if not is_set_mode and "infographic_hero" in selected:
+            from .domain.marketing_gen import infographic_hero_layout  # noqa: PLC0415
+
+            hero_layout = infographic_hero_layout(int(category_seed), style_template, category_id)
+            if hero_layout in {"scene", "stack"}:
+                hero_image_size = "2048x1536" if hero_layout == "scene" else "2048x1024"
+                if ai_notes is not None:
+                    ai_notes.append(f"marketing:infographic_hero:hero-image-size:{hero_image_size}")
         # 版式 hero 预渲染（并行最多 6 路）：hero 是单商品最贵的一次生图，串行时
         # 4 个版式要排队 4 次。这里先并行把 hero 出完，循环里直接复用；
         # 细节块、编号坐标、排版与 QC 仍按原顺序串行执行，避免竞态与顺序错乱。
@@ -6842,6 +6856,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     budget_key="hero:" + template,
                     usage_action=usage_action,
                     rejected_out=rejected_candidates,
+                    image_size=hero_image_size if template == "infographic_hero" else "2048x2048",
                 )
                 content = render_hero_block(
                     plan,
@@ -7126,6 +7141,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     budget_key="hero:" + template,
                     usage_action=usage_action,
                     rejected_out=rejected_candidates,
+                    image_size=hero_image_size if template == "infographic_hero" else "2048x2048",
                 )
 
                 if not is_set_mode:
@@ -7357,6 +7373,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 retry_allowed=False,
                                 usage_action=_usage_action,
                                 rejected_out=repair_rejected_candidates,
+                                image_size=hero_image_size if _template == "infographic_hero" else "2048x2048",
                             )
                             repair_refs = _template_refs
                             repair_instructions = _instruction_text
@@ -7676,6 +7693,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 detail_specs_for=_detail_specs_for,
                 background_overlay=background_overlay,
                 visual_design=visual_design,
+                hero_image_size=hero_image_size,
             )
 
         # ── 白底主图（第 4 格 / 尺寸画布底图）────────────────────────────
@@ -7974,6 +7992,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ),
             gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
             people_ok=people_ok, retry_allowed=False, usage_action=usage_action,
+            image_size=(
+                context.get("hero_image_size", "2048x2048")
+                if template == "infographic_hero" else "2048x2048"
+            ),
         )
         def render_hero(corrective_prompt: str = "") -> bytes:
             def render_candidate(prompt: str, refs: list[str], count: int = 1) -> bytes:
@@ -8004,6 +8026,13 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 return ""
             if not studio_hero and not recovered_hero:
                 hero = _marketing_lift_hero(hero)
+        # 补量返回的方图不能替换横版成图。
+        if template == "infographic_hero" and not self._marketing_hero_aspect_ok(
+            hero, context.get("hero_image_size", ""),
+        ):
+            if notes is not None:
+                notes.append("marketing:infographic_hero:topup:aspect-rejected")
+            return ""
         previous = context["winners"].get(template)
         if previous and hero and pick_best(
             [previous[0], hero],
@@ -8079,6 +8108,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ),
                 tier=context["tier"], people_ok=people_ok,
                 budget_key="qc-repair", retry_allowed=False, usage_action=usage_action,
+                image_size=(
+                    context.get("hero_image_size", "2048x2048")
+                    if template == "infographic_hero" else "2048x2048"
+                ),
             )
             correction = _qc_correction_prompt(issues)
             repaired_hero = render_hero_block(
@@ -10543,6 +10576,22 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         area_score = max(0.0, 1.0 - abs(area - 0.35) / 0.5)
         resolution = min(1.0, max(width, height) / 1200.0)
         return white * 0.45 + edge_ok * 0.25 + area_score * 0.2 + resolution * 0.1
+
+    @staticmethod
+    def _marketing_hero_aspect_ok(content: bytes, expected_size: str = "") -> bool:
+        """横版主图按目标版式检查比例。"""
+        min_ratio = {"2048x1024": 1.5, "2048x1536": 1.25}.get(expected_size)
+        if not content or min_ratio is None:
+            return True
+        try:
+            from io import BytesIO  # noqa: PLC0415
+
+            from PIL import Image  # noqa: PLC0415
+
+            with Image.open(BytesIO(content)) as opened:
+                return opened.width >= opened.height * min_ratio
+        except Exception:  # noqa: BLE001
+            return True
 
     def _marketing_hero_margins_ok(self, content: bytes, template: str = "") -> bool:
         """候选图构图预检：普通营销图允许贴边，白底主图仍保留留白要求。

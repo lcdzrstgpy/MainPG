@@ -94,6 +94,113 @@ def test_standard_tier_uses_flash_directly() -> None:
     assert any(note.endswith(MARKETING_IMAGE_MODEL_FALLBACK) for note in notes)
 
 
+def _jpeg(width: int, height: int) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    image = Image.new("RGB", (width, height), (200, 190, 180))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def test_marketing_hero_aspect_ok_rejects_square_only_for_landscape() -> None:
+    check = ProductProcessingService._marketing_hero_aspect_ok
+    assert check(_jpeg(2048, 1024), "2048x1024") is True
+    assert check(_jpeg(1774, 887), "2048x1024") is True
+    assert check(_jpeg(1275, 1233), "2048x1024") is False
+    # 方图版式（scene/studio）或其它尺寸不拦
+    assert check(_jpeg(1275, 1233), "2048x2048") is True
+    assert check(_jpeg(1275, 1233), "") is True
+    assert check(b"", "2048x1024") is True
+
+
+def test_candidate_attempt_landscape_size_and_square_rejection(monkeypatch) -> None:
+    from dataclasses import replace
+    from io import BytesIO
+
+    from PIL import Image
+
+    from wh_local.modules.product_processing.domain import marketing_pipeline
+    from wh_local.modules.product_processing.domain.marketing_pipeline import plan_for
+    from wh_local.modules.product_processing.domain.premium_prompts import fallback_copy
+
+    service = _service()
+    captured: list[dict] = []
+
+    def fake_make_render(_hint, **kwargs):
+        captured.append(kwargs)
+        return lambda *_a, **_k: pytest.fail("studio hero 分支不应触发生图")
+
+    notes: list[str] = []
+    recipe = {
+        "plan": replace(plan_for("infographic_hero"), candidates=1),
+        "copy": fallback_copy("infographic_hero"),
+        "refs": [],
+        "skeleton": "S1",
+        "pose": "",
+        "structure_hint": "",
+        "usage_action": "",
+        "judge_refs": [],
+    }
+    context = {
+        "enabled": True,
+        "candidates": {"infographic_hero": recipe},
+        "detail_images": [(b"d1", "Blade"), (b"d2", "Handle"), (b"d3", "Pivot")],
+        "ai_notes": notes,
+        "judge_refs": [],
+        "tier": "highest",
+        "make_render": fake_make_render,
+        "image_budget": None,
+        "category_id": "hand_tools",
+        "category_seed": 2,
+        "subject": "Scissors",
+        "instructions": "",
+        "style_template": "auto",
+        "hero_image_size": "2048x1024",
+        "task_id": 1,
+        "draft_id": 1,
+        "workspace_id": "local",
+        "refs": [],
+        "winners": {},
+        "visual_design": None,
+    }
+
+    # 1) 补量返回方图：必须弃用，不能覆盖已有横版成图
+    square = _jpeg(1275, 1233)
+    assert service._marketing_candidate_attempt(context, "infographic_hero", studio_hero=square) == ""
+    assert captured[0]["image_size"] == "2048x1024"
+    assert "marketing:infographic_hero:topup:aspect-rejected" in notes
+
+    # 2) 补量返回 2:1 横图：接受并写入 winners
+    wide = _jpeg(1774, 887)
+    monkeypatch.setattr(marketing_pipeline, "compose", lambda **_kwargs: b"composed-wide")
+    monkeypatch.setattr(
+        service, "_persist_media_for_preview", lambda *_args, **_kwargs: ["preview://wide"]
+    )
+    url = service._marketing_candidate_attempt(context, "infographic_hero", studio_hero=wide)
+    assert url == "preview://wide"
+    assert context["winners"]["infographic_hero"][0] == wide
+    assert captured[1]["image_size"] == "2048x1024"
+
+
+def test_marketing_render_forwards_landscape_image_size() -> None:
+    service = _service()
+    seen_sizes: list[str] = []
+
+    class FakeProcessor:
+        def generate(self, **kwargs):
+            seen_sizes.append(str(kwargs.get("image_size") or ""))
+            return SimpleNamespace(content=b"image", model=kwargs.get("model_override"))
+
+    service._marketing_render(
+        FakeProcessor(), "prompt", ["ref"], [], {"enabled": True},
+        tier="standard", image_size="2048x1024",
+    )
+    assert seen_sizes == ["2048x1024"]
+
+
 def test_pro_circuit_opens_after_first_unavailable_error() -> None:
     from wh_local.modules.product_processing.provider_config import (
         MARKETING_IMAGE_MODEL_FALLBACK,

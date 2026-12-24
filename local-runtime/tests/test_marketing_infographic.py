@@ -183,8 +183,8 @@ def test_infographic_hero_preserves_full_light_product_image(monkeypatch, contai
     assert "object-fit:contain" in hero_style
     if contain:
         assert "mask-image:none" in hero_style
-        assert "mask-image:linear-gradient" not in html
-        assert "mask-composite:intersect" not in html
+        assert "mask-image:linear-gradient" not in hero_style
+        assert "mask-composite:intersect" not in hero_style
     else:
         assert "mask-image:linear-gradient" in hero_style
         assert "mask-composite:intersect" in hero_style
@@ -472,6 +472,43 @@ def test_infographic_accent_colors_follow_product_palette(monkeypatch, seed) -> 
     assert documents[0] != documents[1]
     for index, html in enumerate(documents):
         assert all(color not in html for color in palettes[1 - index].values())
+
+
+def test_infographic_hero_stack_layout_fills_pane_with_wide_hero() -> None:
+    """stack 布局约 2:1：横 hero 铺满 hero-pane；方 hero 维持 contain 居中。"""
+    wide = Image.new("RGB", (1600, 800), (200, 190, 180))
+    buffer = BytesIO()
+    wide.save(buffer, format="JPEG")
+    html = build_infographic_html(
+        "infographic_hero", hero=buffer.getvalue(), copy=_copy(),
+        variant_seed=2, details=_details(3),
+    )
+    assert 'class="stage layout-stack has-wide-hero"' in html
+    assert ".layout-stack .hero-backdrop{inset:0 0 auto;width:100%;height:64%;" in html
+    assert "mask-image:linear-gradient(180deg,transparent,#000 9%,#000 97%,transparent)" in html
+    assert ".layout-stack.has-wide-hero .hero-pane img{width:100%;height:100%;object-fit:cover;" in html
+    repair = build_infographic_html(
+        "infographic_hero", hero=buffer.getvalue(), copy=_copy(),
+        variant_seed=2, details=_details(3), contain=True,
+    )
+    assert ".layout-stack.has-wide-hero .hero-pane img{width:100%;height:100%;object-fit:contain;" in repair
+    square = build_infographic_html(
+        "infographic_hero", hero=_photo(), copy=_copy(),
+        variant_seed=2, details=_details(3),
+    )
+    assert 'class="stage layout-stack"' in square
+    assert 'class="stage layout-stack has-wide-hero"' not in square
+
+
+def test_scene_wide_photo_spans_the_copy_and_product_without_a_duplicate_backdrop() -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (1600, 1200), "white").save(buffer, format="JPEG")
+    html = build_infographic_html("infographic_hero", hero=buffer.getvalue(), copy=_copy(), variant_seed=0)
+    assert 'class="stage layout-scene has-wide-hero"' in html
+    assert ".layout-scene.has-wide-hero .hero-backdrop{display:none}" in html
+    assert ".layout-scene.has-wide-hero .hero-pane{left:4%;right:4%;top:5%;height:68%}" in html
+    assert ".layout-scene.has-wide-hero .hero-pane img{width:100%;height:100%;object-fit:cover;" in html
+    assert ".layout-scene.has-wide-hero .copy-wash{z-index:3;" in html
 
 
 @pytest.mark.parametrize("count", [0, 1])

@@ -500,11 +500,23 @@ def _hero_document(
     accent_light = palette["accent_light"]
     style = resolve_style_template(style_template, category_id)
     layout = infographic_hero_layout(variant_seed, style_template, category_id)
+    # 横图可按版式铺开；上游仍返回方图时保留原布局，不强裁商品。
+    wide_hero = False
+    if layout in {"scene", "stack"}:
+        try:
+            from io import BytesIO  # noqa: PLC0415
+
+            from PIL import Image  # noqa: PLC0415
+
+            with Image.open(BytesIO(hero)) as opened:
+                wide_hero = opened.width >= opened.height * (1.25 if layout == "scene" else 1.5)
+        except Exception:  # noqa: BLE001
+            wide_hero = False
     # 单品始终保留完整原图；contain 修复模式同时关闭边缘淡出。
     hero_mask = (
         "mask-image:none"
         if contain
-        else "mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent),"
+        else f"mask-image:linear-gradient(90deg,transparent,#000 {8 if layout == 'scene' else 4}%,#000 96%,transparent),"
         "linear-gradient(180deg,transparent,#000 4%,#000 96%,transparent);mask-composite:intersect"
     )
     page = palette["page"]
@@ -573,7 +585,27 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .hero-pane img{{max-width:100%;max-height:100%;width:auto;height:auto;display:block;object-fit:contain;
   {hero_mask}}}
 .left-copy{{position:absolute;left:4%;top:6%;width:39%;height:64%;z-index:3;display:flex;flex-direction:column}}
-.layout-studio .hero-backdrop,.layout-stack .hero-backdrop{{display:none}}
+.layout-scene .hero-backdrop{{inset:0 0 auto;width:100%;height:73%;object-position:right center;
+  filter:blur({size * .022:.1f}px);opacity:.58;
+  mask-image:linear-gradient(180deg,#000 0%,#000 78%,transparent 100%)}}
+.layout-scene .copy-wash{{inset:0 0 auto;height:73%;background:
+  linear-gradient(90deg,{page} 0%,{page} 23%,color-mix(in srgb,{page} 88%,transparent) 37%,
+    color-mix(in srgb,{page} 36%,transparent) 49%,transparent 62%)}}
+.layout-scene.has-wide-hero .hero-backdrop{{display:none}}
+.layout-scene.has-wide-hero .hero-pane{{left:4%;right:4%;top:5%;height:68%}}
+.layout-scene.has-wide-hero .hero-pane img{{width:100%;height:100%;object-fit:{'contain' if contain else 'cover'};
+  object-position:right center;
+  {'mask-image:none' if contain else 'mask-image:linear-gradient(90deg,transparent 15%,rgba(0,0,0,.25) 25%,rgba(0,0,0,.72) 33%,#000 39%),linear-gradient(180deg,transparent,#000 4%,#000 91%,transparent);mask-composite:intersect'}}}
+.layout-scene.has-wide-hero .copy-wash{{z-index:3;inset:5% 4% auto;height:68%;background:none;
+  backdrop-filter:blur({size * .008:.1f}px);
+  mask-image:linear-gradient(90deg,transparent 14%,#000 23%,rgba(0,0,0,.45) 31%,transparent 37%)}}
+.layout-scene.has-wide-hero .left-copy{{z-index:4}}
+.layout-studio .hero-backdrop{{display:none}}
+.layout-stack .hero-backdrop{{inset:0 0 auto;width:100%;height:64%;object-position:center 52%;
+  filter:blur({size * .025:.1f}px);opacity:.38;
+  mask-image:linear-gradient(180deg,transparent 2%,#000 36%,#000 82%,transparent 100%)}}
+.layout-stack .copy-wash{{inset:0 0 auto;height:30%;background:
+  linear-gradient(180deg,{page} 0%,{page} 18%,transparent 100%)}}
 .layout-studio .hero-pane{{left:43%;right:2%;top:2%;height:70%;align-items:flex-end}}
 .layout-stack .title-copy{{position:absolute;left:4%;right:4%;top:3%;height:11%;z-index:3}}
 .layout-stack .title-copy h1{{font-size:{size * .029}px;max-width:74%;line-height:1.02}}
@@ -581,6 +613,8 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .layout-stack .title-copy .sub{{margin-top:{size * .005}px;max-width:74%}}
 .layout-stack .title-copy .mod{{position:absolute;right:0;top:0;max-width:24%;flex-wrap:wrap;justify-content:flex-end}}
 .layout-stack .hero-pane{{left:4%;right:4%;top:14%;height:47%}}
+.layout-stack.has-wide-hero .hero-pane img{{width:100%;height:100%;object-fit:{'contain' if contain else 'cover'};
+  { 'mask-image:none' if contain else 'mask-image:linear-gradient(180deg,transparent,#000 9%,#000 97%,transparent)' }}}
 .layout-stack .left-copy{{left:4%;top:62%;width:92%;height:10%}}
 .layout-stack .bottom-highlights{{top:74%}}
 .layout-stack .ribbon{{margin-top:0;width:100%;height:{size * .027}px}}
@@ -630,7 +664,7 @@ h1 span{{color:var(--acc)}}
 .case-cap{{padding:{size * .004}px {size * .007}px;background:{case_caption_fill};color:{ink}}}
 .case-cap b,.case-cap span{{display:block;font-family:{body_font};font-size:{size * .012}px;line-height:1.08;
   font-weight:700;text-transform:uppercase;overflow-wrap:anywhere}}
-</style></head><body><div class="stage layout-{layout}">
+</style></head><body><div class="stage layout-{layout}{' has-wide-hero' if wide_hero else ''}">
 <img class="hero-backdrop" src="{photo_url}" alt=""><div class="copy-wash"></div>
 {copy_html if layout == 'stack' else ''}
 <div class="hero-pane"><img src="{photo_url}" alt=""></div>
