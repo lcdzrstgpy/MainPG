@@ -200,6 +200,27 @@ test("处理中、暂停和取消态不会因 partial 图片越过成功项规�
   assert.equal(button(taskPage(runningRetry).tree, "查看已有结果").props.disabled, true);
 });
 
+test("精选部分版式失败在任务详情显示部分失败，不显示任务失败或原始状态码", () => {
+  const partialResult = {
+    media_integrity: { ok: false, marketing: { requested: ["a", "b", "c", "headline_hero"], completed: ["a", "b", "c"], auto_detail: true, auto_person: true } },
+  };
+  // 新任务：后端收尾已是 partial_failure
+  const fixed = taskPage(batch("partial_failure", partialResult));
+  assert.ok(text(fixed.tree).includes("部分失败"));
+  assert.ok(!text(fixed.tree).includes("任务失败"));
+  assert.ok(!text(fixed.tree).includes("partial_failure"));
+  // 旧任务：修复前被落成 failed，但条目有部分版式产出，详情页同样按部分失败展示
+  const legacy = taskPage(batch("failed", partialResult));
+  assert.ok(text(legacy.tree).includes("部分失败"));
+  assert.ok(!text(legacy.tree).includes("任务失败"));
+  // 全部版式失败仍显示任务失败
+  const allFailed = taskPage(batch("failed", {
+    media_integrity: { ok: false, marketing: { requested: ["a", "b"], completed: [] } },
+  }));
+  assert.ok(text(allFailed.tree).includes("任务失败"));
+  assert.ok(!text(allFailed.tree).includes("部分失败"));
+});
+
 test("结果行如实显示待确认、技术/配置/素材类型以及 3/4 缺失模板", () => {
   for (const [failureClass, label] of [["technical_retryable", "技术问题，可重试"], ["configuration_blocked", "配置阻断"], ["material_blocked", "素材不足"]]) {
     const { tree } = taskPage(batch("completed", {

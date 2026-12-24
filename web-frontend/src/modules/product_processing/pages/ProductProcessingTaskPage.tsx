@@ -97,6 +97,31 @@ function failureStatusLabel(status: string): string {
   return status === 'attention_required' ? '待补齐/待确认' : '失败';
 }
 
+/**
+ * 历史任务兼容：修复前「单商品部分版式成功」会被落成 failed，
+ * 但条目结果里已有部分版式（completed 非空且少于 requested）。
+ * 这类任务详情页应按「部分失败」展示，不能叫「任务失败」。
+ */
+function hasPartialMarketingYield(items: TaskOutputsResponse['items']): boolean {
+  return items.some(({ status, result }) => {
+    if (status !== 'attention_required') return false;
+    const marketing = (result as { media_integrity?: { marketing?: { requested?: unknown; completed?: unknown } } } | undefined)
+      ?.media_integrity?.marketing;
+    const requested = Array.isArray(marketing?.requested) ? marketing.requested : [];
+    const completed = Array.isArray(marketing?.completed) ? marketing.completed : [];
+    return completed.length > 0 && completed.length < requested.length;
+  });
+}
+
+function displayTaskStatus(batch: TaskOutputsResponse | null): string {
+  if (!batch) return '';
+  const status = batch.task.status;
+  if (status === 'failed' && batch.success_count <= 0 && hasPartialMarketingYield(batch.items)) {
+    return 'partial_failure';
+  }
+  return status;
+}
+
 // AI 配置/额度类失败（401 key 无效、403 权限、402/429 额度或限流、key 未配置等），
 // 用户需要去「系统配置」检查 AI key 或账户余额，而不是修改商品数据。
 const AI_CONFIG_ERROR_RE =
@@ -160,6 +185,7 @@ function taskStatusLabel(status: string): string {
     cancelled: '已取消',
     completed: '已完成',
     completed_with_review: '完成，仍有待确认项',
+    partial_failure: '部分失败',
     failed: '任务失败',
   })[status] || status;
 }
@@ -514,6 +540,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     : false;
   const taskPaused = batch?.task.status === 'paused';
   const taskCancelled = batch?.task.status === 'cancelled';
+  const taskStatus = displayTaskStatus(batch);
   const taskActive = batchProcessing || taskPaused;
   // 冷启动阶段（刚点开始处理，第一条还没跑完）最容易让人以为「没反应」：
   // 每个任务首次进入处理中时自动展开处理详情，之后完全交给用户手动开合。
@@ -1817,7 +1844,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
           <section className="verify-section">
             <div className="verify-section-head">
               <h2>处理结果</h2>
-              <span className="verify-sub">{batch ? (taskActive ? (taskPaused ? '已暂停' : '处理中') : taskStatusLabel(batch.task.status)) : '暂无任务'}</span>
+              <span className="verify-sub">{batch ? (taskActive ? (taskPaused ? '已暂停' : '处理中') : taskStatusLabel(taskStatus)) : '暂无任务'}</span>
               {batch && (
                 <button
                   type="button"
@@ -1840,7 +1867,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                         ? '已暂停'
                         : batchProcessing
                           ? (autoRepullRunning ? (autoRepull?.message || '重试波动链接中…') : '正在处理…')
-                          : taskStatusLabel(batch.task.status)}</strong>
+                          : taskStatusLabel(taskStatus)}</strong>
                       <span>
                         {autoRepullRunning && autoRepull
                           ? <>本轮自动重试 <b>{roundDone}</b> / {autoRepull.total} 条</>
