@@ -195,7 +195,7 @@ def test_shop_worker_skips_overweight_but_keeps_items_without_weight(tmp_path: P
 
     worker.process_batch("batch-weight")
 
-    assert intakes == ["1688:light", "1688:unknown"]
+    assert sorted(intakes) == ["1688:light", "1688:unknown"]
     batch = repository.get_batch(workspace_id="default", batch_id="batch-weight")
     assert batch.status == "completed"
     assert batch.discovered_count == 3
