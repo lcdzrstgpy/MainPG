@@ -72,7 +72,7 @@ from .doubao_vision import (
     append_subject_analysis,
     subject_analysis_from_dict,
 )
-from .doubao_ark import DoubaoArkClient, MARKETING_VISION_MODEL_ID
+from .doubao_ark import AUX_VISION_MODEL_ID, DoubaoArkClient, MARKETING_VISION_MODEL_ID
 from .doubao_text import (
     MODEL_ID as DOUBAO_TEXT_MODEL_ID,
     PROMPT_VERSION as DOUBAO_TEXT_PROMPT_VERSION,
@@ -5786,10 +5786,24 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ]
         if not data_urls:
             return "", ""
-        text = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID).complete(
-            build_category_messages(title, data_urls), timeout=VISION_TIMEOUT_SECONDS
-        )
-        return parse_category_response(text)
+        messages = build_category_messages(title, data_urls)
+        last_error: Exception | None = None
+        # 辅助模型优先；调用失败或解析不出品类时回退豆包主模型，保证结论不退化。
+        for model_id in (AUX_VISION_MODEL_ID, MARKETING_VISION_MODEL_ID):
+            try:
+                text = DoubaoArkClient(usage_kind="vision", model_id=model_id).complete(
+                    messages, timeout=VISION_TIMEOUT_SECONDS
+                )
+            except Exception as exc:  # noqa: BLE001 - 记录后尝试下一个模型
+                last_error = exc
+                continue
+            last_error = None
+            category_id, confidence = parse_category_response(text)
+            if category_id:
+                return category_id, confidence
+        if last_error is not None:
+            raise last_error
+        return "", ""
 
     def _generate_marketing_images(
         self,
@@ -11444,11 +11458,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_vision import VISION_TIMEOUT_SECONDS  # noqa: PLC0415
 
         try:
-            client = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
+            aux_client = DoubaoArkClient(usage_kind="vision", model_id=AUX_VISION_MODEL_ID)
         except Exception as exc:  # noqa: BLE001 - 缺密钥时给可读提示，而不是 500
             raise ProductProcessingValidationError(
                 f"视觉服务未就绪：{str(exc)[:120]}"
             ) from exc
+
+        def _analyze_blueprint(
+            data_url: str, title: str, kind: str, index: int
+        ) -> tuple[LayoutBlueprint | None, str]:
+            """辅助模型优先；调用失败或结构解析不出时回退豆包主模型。"""
+            last_error = "parse-failed"
+            for model_id, prepared in (
+                (AUX_VISION_MODEL_ID, aux_client),
+                (MARKETING_VISION_MODEL_ID, None),
+            ):
+                try:
+                    model_client = prepared or DoubaoArkClient(
+                        usage_kind="vision", model_id=model_id
+                    )
+                    text = model_client.complete(
+                        build_layout_messages(
+                            data_url, title=title, kind=kind, index=index + 1
+                        ),
+                        timeout=VISION_TIMEOUT_SECONDS,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单图分析失败不阻断整批
+                    last_error = f"vision-failed:{str(exc)[:80]}"
+                    continue
+                blueprint = parse_layout_response(text)
+                if blueprint is not None:
+                    return blueprint, ""
+                last_error = "parse-failed"
+            return None, last_error
 
         def _one(item: tuple[int, tuple[str, str]]) -> dict[str, Any]:
             index, (url, kind) = item
@@ -11469,19 +11511,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if not data_url:
                 entry["error"] = "download-failed"
                 return entry
-            try:
-                text = client.complete(
-                    build_layout_messages(
-                        data_url, title=title, kind=kind, index=index + 1
-                    ),
-                    timeout=VISION_TIMEOUT_SECONDS,
-                )
-            except Exception as exc:  # noqa: BLE001 - 单图分析失败不阻断整批
-                entry["error"] = f"vision-failed:{str(exc)[:80]}"
-                return entry
-            blueprint = parse_layout_response(text)
+            blueprint, error = _analyze_blueprint(data_url, title, kind, index)
             if blueprint is None:
-                entry["error"] = "parse-failed"
+                entry["error"] = error or "parse-failed"
                 return entry
             entry["blueprint"] = blueprint.to_dict()
             entry["reuse_reason"] = self._layout_reuse_reason(blueprint)

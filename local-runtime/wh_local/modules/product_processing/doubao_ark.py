@@ -18,6 +18,9 @@ TEXT_MODEL_ID = "doubao-seed-2-2-turbo-261215"
 # 精选处理（marketing）视觉理解专用模型：部位定位、参考图筛选、卖点规划、
 # 候选/成图/自动详情质检统一使用；不改变普通模式主体识别。
 MARKETING_VISION_MODEL_ID = "doubao-seed-2-2-turbo-261215"
+# 精选辅助视觉：仅用于品类识别、版图分析这类单图低风险、失败可回退的调用；
+# 质检、材质选区、参考图挑选、套件计数等硬门仍走 MARKETING_VISION_MODEL_ID。
+AUX_VISION_MODEL_ID = "deepseek-v4-1-flash-261214"
 # 服务端单次上游文本调用上限是 240s（多 SKU 翻译分批时经常远超 60s）。客户端若沿用
 # 60s 会在服务端仍在处理时放弃，随后的重试立即命中网关
 # 409「identical gateway request is already in progress」，重试预算被白白耗尽。

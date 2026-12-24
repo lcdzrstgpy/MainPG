@@ -1148,3 +1148,185 @@ def test_concurrent_sidecar_updates_keep_every_record(
     assert sum(1 for v in data.values() if v.get("settled")) == 6
     assert sum(1 for v in data.values() if v.get("settle_status") == "failed") == 6
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_aux_vision_routes_low_risk_calls_to_deepseek(monkeypatch: pytest.MonkeyPatch) -> None:
+    """品类识别与版图分析走辅助模型 DeepSeek；成图终检仍是豆包。"""
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.doubao_ark import (
+        AUX_VISION_MODEL_ID,
+        MARKETING_VISION_MODEL_ID,
+    )
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    assert AUX_VISION_MODEL_ID == "deepseek-v4-1-flash-261214"
+    assert MARKETING_VISION_MODEL_ID == "doubao-seed-2-2-turbo-261215"
+
+    # 1) 品类识别 → AUX
+    category_calls: list[Any] = []
+
+    class FakeCategoryClient:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            category_calls.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            return '{"category_id":"apparel_accessories","confidence":"high","reason":"hat"}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeCategoryClient)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    picked = service._marketing_vision_category(title="hat", reference_urls=["https://x/a.jpg"])
+    assert picked == ("apparel_accessories", "high")
+    assert category_calls == [AUX_VISION_MODEL_ID]
+
+    # 2) 版图分析 → AUX
+    layout_calls: list[Any] = []
+    layout_json = jsonlib.dumps({
+        "image_type": "lifestyle", "layout": "hero_band_bottom", "photo_zone": "full",
+        "text_zones": ["bottom"], "item_count": 1, "card_shape": "rounded",
+        "background": "window", "accent_color": "#9b8268", "quality_score": 0.9,
+        "reusable": True, "covers_product": True, "brand_elements": [], "notes": "ok",
+    })
+
+    class FakeLayoutClient:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            layout_calls.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            return layout_json
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeLayoutClient)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    service._layout_reuse_reason = lambda blueprint: "test"
+    service._write_reference_layout_cache = lambda *args, **kwargs: None
+    result = service._run_marketing_layout_analysis(
+        1, title="hat", pairs=[("https://x/a.jpg", "gallery")],
+        workspace_id="local", source_hash="h",
+    )
+    assert layout_calls == [AUX_VISION_MODEL_ID]
+    assert result["analyzed"] == 1
+
+    # 3) 成图终检 → 仍走豆包主模型
+    qc_calls: list[Any] = []
+
+    class FakeQcClient:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            qc_calls.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            return '{"pass": true, "issues": []}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeQcClient)
+    service = object.__new__(ProductProcessingService)
+    service._marketing_vision_data_url = lambda content: "data:image/jpeg;base64,AAAA"
+    passed, issues = service._marketing_qc_composed(
+        b"img", ["data:image/jpeg;base64,AAAA"], "infographic_hero", "S1",
+    )
+    assert passed is True and issues == []
+    assert qc_calls == [MARKETING_VISION_MODEL_ID]
+
+
+def test_aux_vision_falls_back_to_doubao_on_error_or_bad_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """辅助模型报错或返回不可解析内容时，自动回退豆包主模型，行为不退化。"""
+    from wh_local.modules.product_processing import doubao_ark
+    from wh_local.modules.product_processing.doubao_ark import (
+        AUX_VISION_MODEL_ID,
+        MARKETING_VISION_MODEL_ID,
+    )
+    from wh_local.modules.product_processing.service import ProductProcessingService
+
+    layout_json = jsonlib.dumps({
+        "image_type": "lifestyle", "layout": "hero_band_bottom", "photo_zone": "full",
+        "text_zones": ["bottom"], "item_count": 1, "card_shape": "rounded",
+        "background": "window", "accent_color": "#9b8268", "quality_score": 0.9,
+        "reusable": True, "covers_product": True, "brand_elements": [], "notes": "ok",
+    })
+
+    # 1) 品类识别：辅助模型抛异常 → 豆包接手成功
+    calls: list[Any] = []
+
+    class FakeCategoryFallback:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            self.model_id = model_id
+            calls.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            if self.model_id == AUX_VISION_MODEL_ID:
+                raise RuntimeError("aux down")
+            return '{"category_id":"hand_tools","confidence":"high","reason":"pliers"}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeCategoryFallback)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    assert service._marketing_vision_category(title="pliers", reference_urls=["https://x/a.jpg"]) == (
+        "hand_tools", "high",
+    )
+    assert calls == [AUX_VISION_MODEL_ID, MARKETING_VISION_MODEL_ID]
+
+    # 2) 品类识别：辅助模型返回非 JSON → 豆包接手成功
+    calls2: list[Any] = []
+
+    class FakeCategoryBadJson:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            self.model_id = model_id
+            calls2.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            if self.model_id == AUX_VISION_MODEL_ID:
+                return "not json at all"
+            return '{"category_id":"general","confidence":"low","reason":"unknown"}'
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeCategoryBadJson)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    assert service._marketing_vision_category(title="thing", reference_urls=["https://x/a.jpg"]) == (
+        "general", "low",
+    )
+    assert calls2 == [AUX_VISION_MODEL_ID, MARKETING_VISION_MODEL_ID]
+
+    # 3) 版图分析：辅助模型异常 → 豆包接手；两者都失败也不抛异常，只记错误
+    layout_calls: list[Any] = []
+
+    class FakeLayoutFallback:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            self.model_id = model_id
+            layout_calls.append(model_id)
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            if self.model_id == AUX_VISION_MODEL_ID:
+                raise RuntimeError("aux down")
+            return layout_json
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeLayoutFallback)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    service._layout_reuse_reason = lambda blueprint: "test"
+    service._write_reference_layout_cache = lambda *args, **kwargs: None
+    result = service._run_marketing_layout_analysis(
+        1, title="hat", pairs=[("https://x/a.jpg", "gallery")],
+        workspace_id="local", source_hash="h",
+    )
+    assert result["analyzed"] == 1 and result["failed"] == 0
+    assert layout_calls == [AUX_VISION_MODEL_ID, MARKETING_VISION_MODEL_ID]
+
+    class FakeLayoutDead:
+        def __init__(self, usage_kind: str = "text", *, model_id: str | None = None) -> None:
+            self.model_id = model_id
+
+        def complete(self, messages: Any, *, timeout: float | None = None) -> str:
+            if self.model_id == AUX_VISION_MODEL_ID:
+                raise RuntimeError("aux down")
+            return "garbage"
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", FakeLayoutDead)
+    service = object.__new__(ProductProcessingService)
+    service._image_to_data_url = lambda value: "data:image/jpeg;base64,AAAA"
+    service._layout_reuse_reason = lambda blueprint: "test"
+    service._write_reference_layout_cache = lambda *args, **kwargs: None
+    dead = service._run_marketing_layout_analysis(
+        1, title="hat", pairs=[("https://x/a.jpg", "gallery")],
+        workspace_id="local", source_hash="h",
+    )
+    assert dead["analyzed"] == 0 and dead["failed"] == 1
+    assert dead["images"][0]["error"] == "parse-failed"
