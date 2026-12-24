@@ -157,47 +157,25 @@ def parse_image_chain(plan: Mapping[str, Any] | None) -> list[dict[str, str]]:
 
 
 def image_chain_supplied(plan: Mapping[str, Any] | None) -> bool:
-    """服务端策略里是否带出了可用的出图链路（方舟 ark / GPT 中转 gptcoming）。
+    """服务端策略里是否带出了可用的出图链路（含 base_url + api_key + model）。
 
-    无印链路已被停用，即使服务端下发也不会被采用；此时仍需客户端拿到 ark 短期密钥
-    才能出图。方舟或 gptcoming 任一链路被采纳时返回 True，表示生图不依赖批次下发
-    的 ark 短期密钥（链路自带 api_key）。
+    2026-12-05：不再只认方舟。精选处理改用服务端下发的专属中转 key
+    （provider=gptcoming），链路地址不是方舟域名，旧的「只留 ark」过滤会把它
+    整条丢掉，导致下发形同虚设。
     """
-    return bool(_ark_chain_entries(parse_image_chain(plan)))
-
-
-def _ark_chain_entries(chain: list[dict[str, str]]) -> list[dict[str, str]]:
-    """只保留受支持的出图链路条目：方舟（ark）与 GPT 中转（gptcoming）。
-
-    识图/文本固定走豆包（ark）；生图可由服务器在 ``image_plan`` 里下发生成链路，
-    支持 ark（豆包 Seedream）与 gptcoming（GPT 中转，OpenAI 兼容 /images/generations）。
-    无印（wuyin）链路已停用，仍被过滤掉。
-    """
-    supported_hosts = (ARK_IMAGE_HOST, GPTOCOMING_IMAGE_HOST)
-    return [
-        entry
-        for entry in chain
-        if any(
-            host in str(entry.get("base_url") or "").lower()
-            for host in supported_hosts
-        )
-    ]
+    return bool(parse_image_chain(plan))
 
 
 def _image_chain_from_plan() -> list[dict[str, str]]:
-    """当前任务上下文的出图链路（服务端下发，仅接受方舟/gptcoming）。
+    """当前任务上下文的出图链路（服务端下发，任意合规上游）。
 
     契约（服务端批次冻结响应 ``freeze.image_plan``）::
 
         {"mode": "primary|relay|auto",
          "providers": [{"role", "base_url", "api_key", "model", "reference_model"}, ...]}
 
-    历史上「链路开关与切换权完全在服务器」，客户端会照单执行；出图收敛到
-    豆包 Seedream（ark）或 GPT 中转（gptcoming）两条受支持链路，服务端即使仍下发
-    无印（wuyin）也会被 ``_ark_chain_entries`` 过滤掉，随后由 ``_chain_for_model``
-    回落到方舟直连（用批次下发的 ark 短期密钥）。
-
-    未下发（旧服务端）、字段不全或只有无印链路时返回空列表。
+    链路开关与切换权在服务器：服务端下发什么就用什么（含精选专属中转 key）。
+    未下发（旧服务端）或字段不全时返回空列表，由调用方回落到内置链路。
     """
     return parse_image_chain(granted_image_plan())
 
