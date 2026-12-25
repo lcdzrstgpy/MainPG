@@ -494,6 +494,7 @@ def create_temu_publish_router(
                 actor=actor,
                 limit=limit,
                 item_offset=item_offset,
+                include_counts=False,
             )
             with _LIBRARY_CACHE_LOCK:
                 _LIBRARY_CACHE[key] = (now, cached)

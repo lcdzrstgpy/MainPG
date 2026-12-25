@@ -899,7 +899,7 @@ export function TemuDraftLibraryPage({
       setAttrPrefills(readDraftAttrPrefills(storageScope()));
       void syncFailedLedger();
     };
-    sync();
+    setTimeout(sync, 0);
     window.addEventListener("focus", sync);
     document.addEventListener("visibilitychange", sync);
     return () => {

@@ -25192,7 +25192,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "fully cover the face with a mask, sunglasses, a scarf or the hat brim; no full body.\n"
             "- The visible skin tone, neck and hair must clearly look Black or White American, "
             "never Asian; do not copy the model, face, hair or skin tone from the reference photos.\n"
-            "- Use the reference photos only for the product; the product stays 100% identical."
+            "- Use the reference photos only for the product; the product stays 100% identical.\n"
+            "- Keep the product at realistic physical scale relative to the person's body, hands and arms; preserve true length, thickness and grip size.\n"
+            "- Never enlarge, shrink, or make the product giant, toy-like, or disproportionate to the person."
         )
         if ai_notes is not None:
             ai_notes.append(f"detail_images:person-usage:ethnicity:{ethnicity}")

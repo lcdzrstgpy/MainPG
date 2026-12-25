@@ -73,6 +73,7 @@ def collect_all_draft_entries(
     batch_limit: int = 6,
     item_limit: int = 20,
     item_offset: int = 0,
+    include_counts: bool = True,
 ) -> dict[str, Any]:
     warnings: list[str] = []
     ai_entries: list[dict[str, Any]] = []
@@ -111,10 +112,14 @@ def collect_all_draft_entries(
     entries = sorted(selected, key=lambda item: str(item.get("updated_at") or ""), reverse=True)
     # tab 数字要「真全量」：元数据扫描数出来的，不跟切片/偏移/配额漂；
     # 扫描不可用时退回切片计数（口径旧一点，但不能数成 0）
-    counts = collect_draft_counts(
-        product_processing=product_processing,
-        actor=actor,
-        pod_count=sum(1 for item in pod_entries if item.get("source") == "pod"),
+    counts = (
+        collect_draft_counts(
+            product_processing=product_processing,
+            actor=actor,
+            pod_count=sum(1 for item in pod_entries if item.get("source") == "pod"),
+        )
+        if include_counts
+        else None
     ) or {
         "ai": sum(1 for item in entries if item["source"] == "ai"),
         "pod": sum(1 for item in entries if item["source"] == "pod"),
