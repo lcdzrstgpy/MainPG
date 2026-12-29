@@ -19,10 +19,12 @@ export function ProductDataImportBlock({
   block = BLOCK_COLLECT,
   title,
   limit = 12,
+  isActive = true,
 }: {
   block?: typeof BLOCK_COLLECT | typeof BLOCK_POD;
   title?: string;
   limit?: number;
+  isActive?: boolean;
 }) {
   const [items, setItems] = useState<ProductDataAsset[]>([]);
   const [total, setTotal] = useState(0);
@@ -41,8 +43,9 @@ export function ProductDataImportBlock({
   }, [block, limit]);
 
   useEffect(() => {
+    if (!isActive) return;
     void load();
-  }, [load]);
+  }, [isActive, load]);
 
   const runImport = async (file: File) => {
     setBusy("import");
@@ -114,7 +117,7 @@ export function ProductDataImportBlock({
         <div className="pdm-ie-strip">
           {items.map((item) => (
             <figure key={item.id} className="pdm-ie-tile" title={`${item.filename} · ${item.owner}`}>
-              <AssetThumbnail assetId={item.id} alt={item.filename} />
+              <AssetThumbnail assetId={item.id} alt={item.filename} enabled={isActive} />
               <figcaption>{item.filename}</figcaption>
             </figure>
           ))}

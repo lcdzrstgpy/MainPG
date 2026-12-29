@@ -342,7 +342,7 @@ def test_draft_library_aggregates_ai_and_pod_entries() -> None:
         limit=10,
     )
 
-    assert result["counts"] == {"ai": 1, "pod": 1, "total": 2}
+    assert result["counts"] == {"ai": 1, "pod": 1, "direct": 0, "total": 2}
     ai = next(item for item in result["entries"] if item["source"] == "ai")
     assert ai["title"] == "AI processed title"
     assert ai["sku"] == "SKU-AI-1"
@@ -390,7 +390,7 @@ def test_draft_library_empty_ai_library_is_not_an_error() -> None:
     assert payload["entries"] == []
     assert payload["warnings"] == [], f"空库不该有警告：{payload['warnings']}"
     assert payload["has_more"] is False
-    assert payload["counts"] == {"ai": 0, "pod": 0, "total": 0}
+    assert payload["counts"] == {"ai": 0, "pod": 0, "direct": 0, "total": 0}
 
 
 def test_upload_url_validation_rejects_non_https_and_private_hosts() -> None:
@@ -4023,7 +4023,7 @@ def test_search_finds_item_far_inside_a_big_task() -> None:
         product_processing=pp, pod_service=None, actor=actor, query="蓝色桌布"
     )
     assert [entry["title"] for entry in scan["ai"]] == ["蓝色桌布"]
-    assert scan["counts"] == {"ai": 1, "pod": 0, "total": 1}
+    assert scan["counts"] == {"ai": 1, "pod": 0, "direct": 0, "total": 1}
 
     page = materialize_draft_search(
         scan, product_processing=pp, actor=actor, page=1, page_size=30
@@ -4221,6 +4221,239 @@ def test_task_search_matches_title_sku_category_in_sql(tmp_path: Path) -> None:
     assert all(item["media_loaded"] is False for item in preview["items"])
     assert all(item["exportable"] is True for item in preview["items"])
     assert all(item["main_image"] == "" for item in preview["items"])
+
+
+def test_direct_link_drafts_go_straight_to_library(tmp_path: Path) -> None:
+    """草稿池「直接上架」：标记 direct_link 后不跑 AI，直接出现在成品库并单独计数。"""
+    from wh_local.modules.temu_publish.library import (
+        collect_all_draft_entries,
+        materialize_draft_search,
+        scan_draft_library,
+    )
+    from wh_local.session import Actor
+
+    service = _real_pp_service(tmp_path)
+    actor = Actor(id="u1", username="u1", role="admin", workspace_id="default")
+    samples = [
+        {
+            "title": "不锈钢置物架",
+            "category_path": ["家居", "置物架"],
+            "source_url": "https://detail.1688.com/offer/1.html",
+            "main_image_url": "https://img.example.com/a-main.jpg",
+            "source_detail_image_urls": ["https://img.example.com/a-d1.jpg"],
+            "price_cny": 20,
+            "skc": "SKC-1",
+            "source_attributes": {"材质": "不锈钢"},
+            "source_variant_records": [
+                {"attributes": {"颜色": "银色"}, "image_url": "https://img.example.com/a-s.jpg", "quantity": 5}
+            ],
+        },
+        {"title": "没有图的草稿", "skc": "SKC-2"},
+    ]
+    drafts = [
+        service.create_draft(dict(item, source_type="manual", product_name=item["title"]),
+                             workspace_id="default")[0]
+        for item in samples
+    ]
+    ids = [int(draft["id"]) for draft in drafts]
+
+    result = service.mark_drafts_direct_link(ids, workspace_id="default")
+    assert result["marked"] == ids
+    # 幂等 + 不存在的不报错
+    assert service.mark_drafts_direct_link(ids[:1], workspace_id="default")["marked"] == ids[:1]
+    assert service.mark_drafts_direct_link([999999], workspace_id="default")["missing"] == [999999]
+
+    payload = collect_all_draft_entries(product_processing=service, pod_service=None, actor=actor)
+    direct = [item for item in payload["entries"] if item["source"] == "direct"]
+    # 没图的草稿发不出去，不该进成品库
+    assert [item["id"] for item in direct] == [f"direct:{ids[0]}"]
+    assert payload["counts"]["direct"] == 1
+    entry = direct[0]
+    assert entry["title"] == "不锈钢置物架"
+    assert entry["category_name"] == "家居 > 置物架"
+    assert entry["source_url"] == "https://detail.1688.com/offer/1.html"
+    assert entry["source_attributes"] == [{"name": "材质", "value": "不锈钢"}]
+    assert entry["spec_name_1"] == "颜色" and entry["spec_values_1"] == ["银色"]
+    assert entry["draft_id"] == ids[0]
+    assert entry["main_image"] and entry["images"]
+
+    scan = scan_draft_library(product_processing=service, pod_service=None, actor=actor, query="")
+    page = materialize_draft_search(scan, product_processing=service, actor=actor, source="direct")
+    assert [item["id"] for item in page["entries"]] == [f"direct:{ids[0]}"]
+    # 发布台账里记的是裸 draft_id，直链 id 带前缀，两边都要排除掉
+    page = materialize_draft_search(
+        scan,
+        product_processing=service,
+        actor=actor,
+        source="direct",
+        exclude_ids={str(ids[0]), f"direct:{ids[0]}"},
+    )
+    assert page["entries"] == []
+
+
+def test_direct_entry_uses_full_source_gallery_detail_variants_and_measurements() -> None:
+    """直链上架要带上原链接的相册图/详情图/变种/重量尺寸，不能只剩第一张主图。"""
+    from wh_local.modules.temu_publish.library import _build_direct_entry
+
+    entry = _build_direct_entry(
+        {
+            "id": 11,
+            "title": "宠物棉签",
+            "raw_payload": {
+                "collection_channel": "direct_link",
+                "source_url": "https://detail.1688.com/offer/739838555827.html",
+                "image_url": "https://img.example.com/main.jpg",
+                "source_image_urls": [
+                    "https://img.example.com/main.jpg",
+                    "https://img.example.com/side.jpg",
+                    "https://img.example.com/side.jpg",
+                ],
+                "source_detail_image_urls": [
+                    "https://img.example.com/d1.jpg",
+                    "https://img.example.com/d2.jpg",
+                ],
+                "source_attributes": {"规格": "单头15cm,单头12cm", "材质": "棉"},
+                "source_variant_records": [
+                    {"sku_id": "s1", "attributes": {"规格": "单头15cm"}, "price_cny": "1.30", "quantity": 10},
+                    {"sku_id": "s2", "attributes": {"规格": "单头12cm"}, "price_cny": "1.20", "quantity": 5},
+                ],
+                "weight_text": "重量 25g",
+                "package_info_text": "包装尺寸：15x6x2cm",
+            },
+        }
+    )
+
+    assert entry is not None
+    assert entry["carousel_images"] == [
+        "https://img.example.com/main.jpg",
+        "https://img.example.com/side.jpg",
+    ]
+    assert entry["detail_images"] == [
+        "https://img.example.com/d1.jpg",
+        "https://img.example.com/d2.jpg",
+    ]
+    assert entry["images"] == entry["carousel_images"] + entry["detail_images"]
+    assert entry["weight_g"] == 25
+    assert (entry["length_cm"], entry["width_cm"], entry["height_cm"]) == (15, 6, 2)
+    assert entry["spec_name_1"] == "规格"
+    assert entry["spec_values_1"] == ["单头15cm", "单头12cm"]
+    assert [item["color"] for item in entry["variants"]] == ["单头15cm", "单头12cm"]
+    assert [item["sku"] for item in entry["variants"]] == ["s1", "s2"]
+
+
+def test_direct_entry_prefers_saved_core_fields_and_dedupes_cdn_sizes() -> None:
+    """草稿核心字段优先；CDN 同图多尺寸只留大图、过小预览图不进轮播；纯数字属性键不展示。"""
+    from wh_local.modules.temu_publish.library import _build_direct_entry
+
+    large = (
+        "https://img.kwcdn.com/product/fancy/a.jpg"
+        "?imageMogr2/format/avif/quality/70/thumbnail/800x9999%3E"
+    )
+    entry = _build_direct_entry(
+        {
+            "id": 12,
+            "title": "金属冲压模具",
+            "source_ref": "https://www.temu.com/goods/1.html",
+            "preview_overrides": {
+                "core_fields": {
+                    "sku": "PP-12",
+                    "stock": 0,
+                    "weight_g": 42,
+                    "length_cm": 12,
+                    "width_cm": 8,
+                    "height_cm": 3,
+                    "suggested_price": 8.97,
+                },
+                "description": "saved description",
+            },
+            "raw_payload": {
+                "collection_channel": "direct_link",
+                "product_link": "https://www.temu.com/goods/1.html",
+                "source_image_urls": [
+                    "https://img.kwcdn.com/product/fancy/a.jpg"
+                    "?imageMogr2/format/avif/quality/50/thumbnail/150x9999%3E",
+                    large,
+                    "https://img.kwcdn.com/product/fancy/b.jpg"
+                    "?imageMogr2/format/avif/quality/10/thumbnail/50x9999%3E",
+                ],
+                "source_attributes": {"18012": "风格", "材质": "钢", "长宽高": "30x20x10cm"},
+                "weight_text": "重量 100g",
+            },
+        }
+    )
+
+    assert entry is not None
+    assert entry["carousel_images"] == [large]
+    assert entry["source_url"] == "https://www.temu.com/goods/1.html"
+    assert (entry["weight_g"], entry["length_cm"], entry["width_cm"], entry["height_cm"]) == (
+        42, 12, 8, 3,
+    )
+    assert entry["sku"] == "PP-12"
+    assert entry["stock"] == 0
+    assert entry["suggested_price"] == 8.97
+    assert entry["description"] == "saved description"
+    assert {item["name"] for item in entry["source_attributes"]} == {"材质", "长宽高"}
+
+
+def test_direct_entry_parses_measurements_from_attributes_when_no_core_fields() -> None:
+    """没有已保存核心字段、也没有 weight_text 时，从原链接参数表解析重量与长宽高。"""
+    from wh_local.modules.temu_publish.library import _build_direct_entry
+
+    entry = _build_direct_entry(
+        {
+            "id": 13,
+            "title": "收纳盒",
+            "raw_payload": {
+                "collection_channel": "direct_link",
+                "image_url": "https://img.example.com/main.jpg",
+                "source_attributes": {"重量": "1.2kg", "尺寸": "长30宽20高10cm"},
+            },
+        }
+    )
+
+    assert entry is not None
+    assert entry["weight_g"] == 1200
+    assert (entry["length_cm"], entry["width_cm"], entry["height_cm"]) == (30, 20, 10)
+
+
+def test_draft_library_http_source_direct(tmp_path: Path) -> None:
+    """接口层：source=direct 只回直链采集，「直链采集」不再混进 AI 处理。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from wh_local.db import init_db
+    from wh_local.modules.temu_publish.router import create_temu_publish_router
+    from wh_local.session import Actor, actor_from_authorization
+
+    db_path = tmp_path / "runtime.sqlite3"
+    init_db(db_path)
+    service = _real_pp_service(tmp_path)
+    draft, _ = service.create_draft(
+        {
+            "source_type": "manual",
+            "title": "直链商品",
+            "product_name": "直链商品",
+            "main_image_url": "https://img.example.com/x.jpg",
+        },
+        workspace_id="default",
+    )
+    service.mark_drafts_direct_link([int(draft["id"])], workspace_id="default")
+
+    app = FastAPI()
+    app.include_router(create_temu_publish_router(db_path, product_processing=service))
+    app.dependency_overrides[actor_from_authorization] = lambda: Actor(
+        id="tester", username="tester", role="admin", workspace_id="default"
+    )
+    http = TestClient(app)
+
+    data = http.get("/api/temu-publish/draft-library?source=direct").json()
+    assert [item["id"] for item in data["entries"]] == [f"direct:{draft['id']}"]
+    assert data["source"] == "direct"
+    assert data["counts"]["direct"] == 1
+    assert data["counts"]["total"] >= 1
+    ai_only = http.get("/api/temu-publish/draft-library?source=ai").json()
+    assert ai_only["entries"] == []
+    assert http.post("/api/temu-publish/draft-library/invalidate").json()["ok"] is True
 
 
 def test_search_warns_when_media_projection_fails() -> None:

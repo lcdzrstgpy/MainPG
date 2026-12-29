@@ -183,10 +183,18 @@ def _image_chain_from_plan() -> list[dict[str, str]]:
 def marketing_image_models() -> tuple[str, str]:
     """精选处理用的（主档模型, 兜底档模型）。
 
-    服务端下发的链路带自己的模型名（精选专属 key 通常配 ``gpt-image-2.6-sunburst``），
-    优先级高于环境变量里的 WH_PP_IMAGE_MODEL_PRO / DEFAULT——否则换了 key 但模型
-    还是本地写死的那个，等于没换。未下发时沿用环境变量/内置豆包。
+    本地显式覆盖（WH_PP_IMAGE_*）优先：写了就按本地配置的主备模型出图，避免
+    「换了 key 但模型还是服务端冻结下发的旧模型」。未设置本地覆盖时，服务端
+    下发的链路带自己的模型名（精选专属 key 通常配 ``gpt-image-2.6-sunburst``），
+    优先级高于环境变量里的 WH_PP_IMAGE_MODEL_PRO / DEFAULT；都未下发时沿用
+    环境变量/内置豆包。
     """
+    local = local_image_chain()
+    if local is not None:
+        model = str(local.get("model") or "").strip()
+        if model:
+            backup = local_backup_image_chain()
+            return model, str((backup or {}).get("model") or model)
     chain = _image_chain_from_plan()
     if chain:
         model = str(chain[0].get("model") or "").strip()
@@ -205,7 +213,8 @@ def resolve_ai_provider() -> dict[str, Any]:
     text_api_key = ""
     text_model = TEXT_MODEL
 
-    # 本地联调覆盖：显式指定链路时优先于服务端 image_plan（用于临时切链路）。
+    # 本地显式覆盖（WH_PP_IMAGE_*）：写了就是强制指定链路（本地换 key/换模型），
+    # 优先于服务端 image_plan；未设置时完全按服务端下发策略走。
     local_chain = local_image_chain()
 
     # 当前选择的生图模型：本地覆盖 > 环境变量 > 系统配置 > 内置默认（Seedream）。
@@ -224,17 +233,22 @@ def resolve_ai_provider() -> dict[str, Any]:
     direct_ark_key = str(granted.get("ark") or "").strip()
     direct_mode = True
 
-    # 出图链路：服务端下发策略 > 本地覆盖 > 按当前模型推导的默认链路。
-    # 2026-12-05 反转优先级：精选处理的专属 key 由服务端下发，本地 WH_PP_IMAGE_*
-    # 只作本地联调兜底，否则环境变量会一直盖住服务端下发的 key/model。
+    # 出图链路：本地显式覆盖 > 服务端下发策略 > 按当前模型推导的默认链路。
+    # 服务端下发的专属 key 由 freeze.image_plan 带出（精选处理）；但本机一旦用
+    # WH_PP_IMAGE_* 显式指定了链路（换 key/换模型），必须以本地为准——否则服务端
+    # 仍下发旧 key/旧模型时，本地改了环境变量也不生效。未设置本地覆盖时照旧
+    # 优先采用服务端策略，不受本地影响。
     image_chain = _image_chain_from_plan()
-    primary_chain = (
-        (image_chain[0] if image_chain else None)
-        or local_chain
-        or _chain_for_model(selected_model)
-        or _chain_for_model(DEFAULT_IMAGE_MODEL)
-    )
-    backup_chain = image_chain[1] if len(image_chain) > 1 else None
+    if local_chain is not None:
+        primary_chain = local_chain
+        backup_chain = local_backup_image_chain()
+    else:
+        primary_chain = (
+            (image_chain[0] if image_chain else None)
+            or _chain_for_model(selected_model)
+            or _chain_for_model(DEFAULT_IMAGE_MODEL)
+        )
+        backup_chain = image_chain[1] if len(image_chain) > 1 else None
     chain_provider = str((primary_chain or {}).get("provider") or "").strip()
     if not chain_provider:
         chain_base = str((primary_chain or {}).get("base_url") or "").lower()
@@ -410,6 +424,24 @@ def local_image_chain() -> dict[str, str] | None:
         "provider": provider,
         "base_url": base_url,
         "api_key": api_key,
+        "model": model,
+        "reference_model": model,
+    }
+
+
+def local_backup_image_chain() -> dict[str, str] | None:
+    """本地显式备用链路：``WH_PP_IMAGE_BACKUP_MODEL`` 指定时生效。
+
+    复用主链路的 provider / base_url / api_key，仅替换模型名，用于「主模型（如
+    特惠渠道）不可用时自动切到同中转的备用模型（如稳定渠道）」。
+    """
+    model = str(os.environ.get("WH_PP_IMAGE_BACKUP_MODEL", "")).strip()
+    primary = local_image_chain()
+    if not model or primary is None:
+        return None
+    return {
+        **primary,
+        "role": "backup",
         "model": model,
         "reference_model": model,
     }

@@ -99,7 +99,7 @@ export const temuPublishApi = {
   draftLibrary: (params: {
     page?: number;
     pageSize?: number;
-    source?: "" | "ai" | "pod";
+    source?: "" | "ai" | "pod" | "direct";
     q?: string;
     refresh?: boolean;
     /** 每个批次内的起始下标：「加载更多」时按一页递增，用来取同一批次里后面的商品 */
@@ -114,7 +114,15 @@ export const temuPublishApi = {
         item_offset: params.itemOffset ?? 0,
         refresh: params.refresh ? "true" : "",
       })}`,
+      // 首次聚合要扫任务/批次并投影图片；缓存冷时可能超过默认 30 秒，
+      // 放宽到 120 秒避免把仍在计算的请求误杀成「超时」。
+      { timeoutMs: 120_000 },
     ),
+  /** 草稿池「直接上架 / 撤回」后清掉服务端聚合缓存，成品库立刻能看到变化 */
+  invalidateDraftLibrary: () =>
+    httpJson<{ ok: boolean; dropped: number }>(`${BASE}/draft-library/invalidate`, {
+      method: "POST",
+    }),
   /** 查店铺里的商品：按 SKC 货号或标题（发布后核对 / 查重） */
   searchGoods: (params: { extCode?: string; title?: string; page?: number; pageSize?: number }) =>
     httpJson<{ total: number; items: TemuGoodsItem[] }>(

@@ -47,6 +47,7 @@ test("日期分隔：今天 / 昨天 / 月日", () => {
 test("来源标签按成品 id 前缀判定", () => {
   assert.equal(sourceLabelOf("ai:task-1:item-2"), "AI 处理");
   assert.equal(sourceLabelOf("pod:batch-9:style-1"), "POD 定制");
+  assert.equal(sourceLabelOf("direct:128"), "直链采集");
   assert.equal(sourceLabelOf(""), "手动填写");
   assert.equal(sourceLabelOf(undefined), "手动填写");
 });

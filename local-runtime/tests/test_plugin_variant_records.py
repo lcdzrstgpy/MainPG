@@ -138,6 +138,36 @@ def test_plugin_draft_upgrades_cdn_thumbnail_urls_to_original_images() -> None:
     assert draft["image_urls"] == [original_main]
 
 
+def test_plugin_draft_ignores_placeholder_main_image_and_icon_sku_images() -> None:
+    """Temu 页面混入的懒加载占位图（32x32 的 -2-gg_dtc.png）和物流角标（.slim.png）
+    不能被当成主图/SKU 图：主图取过滤后的图库首图，SKU 图标回退主图。"""
+    placeholder = (
+        "https://img.alicdn.com/imgextra/i4/6000000006580/"
+        "O1CN01of7fMiet7EH041ku_!!6000000006580-2-gg_dtc.png"
+    )
+    icon = "https://aimg.kwcdn.com/upload_aimg/temu/983039cc.png.slim.png"
+    main = "https://img.kwcdn.com/local-goods-image/be3036d9/main.jpeg"
+
+    draft = _plugin_product_to_draft(
+        {
+            "platform": "temu",
+            "product_id": "temu-placeholder",
+            "product_link": "https://www.temu.com/z.html",
+            "title": "Raised cat bowl",
+            "image_url": placeholder,
+            "image_urls": [main, placeholder, icon],
+            "variant_combinations": [
+                {"source_sku_id": "s1", "attributes": {"颜色": "白"}, "image_url": icon},
+            ],
+        }
+    )
+
+    assert draft["image_url"] == main
+    assert draft["source_image_urls"] == [main]
+    assert draft["image_urls"] == [main]
+    assert draft["source_variant_records"][0]["image_url"] == main
+
+
 def test_plugin_draft_keeps_signed_image_urls_untouched() -> None:
     signed = "https://img.kwcdn.com/product/a.jpg?x-oss-process=image/resize&Expires=1&Signature=ab"
 

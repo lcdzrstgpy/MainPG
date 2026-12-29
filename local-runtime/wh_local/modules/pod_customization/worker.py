@@ -1778,7 +1778,6 @@ class PodBatchWorker:
                     clean_media.content,
                 )
                 composite_asset_id = stored["asset_id"]
-                publish_media = clean_media
                 if carded_media is not clean_media:
                     card_asset = self._save_asset(
                         batch,
@@ -1787,8 +1786,7 @@ class PodBatchWorker:
                         carded_media.content,
                     )
                     composite_asset_id = card_asset["asset_id"]
-                    publish_media = carded_media
-                public_url = self._publish_free_panel(batch, variant, publish_media)
+                public_url = self._publish_free_panel(batch, variant, composite_asset_id)
                 self.repository.finish_generation_call(
                     audit_call["call_id"],
                     status="succeeded",
@@ -1885,18 +1883,10 @@ class PodBatchWorker:
         return tuple(references)
 
     def _publish_free_panel(
-        self, batch: dict[str, Any], variant: int, media: Any
+        self, batch: dict[str, Any], variant: int, asset_id: str
     ) -> str:
-        """发布到 COS 供导出使用；失败不判图片失败，只留空 public_url。"""
-        role = FREE_PANEL_ROLES[variant - 1]
-        for _attempt in (1, 2):
-            try:
-                return self.ai_runtime.publish_listing_image(
-                    media, namespace=batch["workspace_id"], role=role
-                )
-            except Exception:  # noqa: BLE001 - 发布失败可重试，图片本身仍保留
-                continue
-        return ""
+        """不再经过图床：public_url 直接使用本地资产预览地址。"""
+        return _local_asset_preview_url(asset_id)
 
     def _apply_free_spec_card(
         self, batch: dict[str, Any], variant: int, media: Any
@@ -1995,7 +1985,7 @@ class PodBatchWorker:
                         f"free-{variant}-card{card_media.suffix}",
                         card_media.content,
                     )
-                    public_url = self._publish_free_panel(batch, variant, card_media)
+                    public_url = self._publish_free_panel(batch, variant, card_asset["asset_id"])
                     self.repository.set_free_result_composite(
                         batch_id, variant, card_asset["asset_id"], public_url
                     )
@@ -2005,7 +1995,7 @@ class PodBatchWorker:
                         str(asset.get("content_type") or "image/png"),
                         Path(str(asset.get("filename") or "")).suffix or ".png",
                     )
-                    public_url = self._publish_free_panel(batch, variant, clean_media)
+                    public_url = self._publish_free_panel(batch, variant, pattern_id)
                     self.repository.set_free_result_composite(
                         batch_id, variant, pattern_id, public_url
                     )
@@ -2965,7 +2955,6 @@ class PodBatchWorker:
                 reference_images=self._column_anchor_references(
                     batch,
                     group["style_indices"],
-                    fallback=task.attempt >= ROLE_ATTEMPTS,
                 ),
                 **canvas_kwargs,
             )
@@ -3026,13 +3015,10 @@ class PodBatchWorker:
         self,
         batch: dict[str, Any],
         style_indices: Any,
-        *,
-        fallback: bool,
     ) -> tuple[Any, ...]:
-        """派生轮锚点：第 1 轮已发布的 4 张主图，顺序 = 组内象限顺序。
+        """派生轮锚点：第 1 轮已完成的 4 张主图，顺序 = 组内象限顺序。
 
-        优先直接透传 COS 公网地址；``fallback=True``（第二次尝试）时改用本地字节，
-        避免上游访问不到图床时整轮失败。
+        统一使用本地字节（base64 / 上游发布），不再透传图床地址。
         """
         items = self._column_items_map(batch)
         references = []
@@ -3058,7 +3044,8 @@ class PodBatchWorker:
                     role=f"anchor_{style}",
                     content=content,
                     content_type=str(asset.get("content_type") or "image/png"),
-                    url="" if fallback else str(item.get("public_url") or ""),
+                    # public_url 现在是本地资产预览地址，上游访问不到，一律改传本地字节。
+                    url="",
                 )
             )
         return tuple(references)
@@ -3238,37 +3225,14 @@ class PodBatchWorker:
                 f"style-{style_index}-{task.role}{panel.suffix}",
                 panel.content,
             )
-            publish_media = (
-                self._spec_card_publish_media(batch, style_index, panel)
-                if task.role == "hero"
-                else panel
-            )
-            public_url = ""
-            publish_error = ""
-            for _attempt in (1, 2):
-                try:
-                    public_url = self.ai_runtime.publish_listing_image(
-                        publish_media, namespace=batch["workspace_id"], role=task.role
-                    )
-                    break
-                except Exception as exc:  # noqa: BLE001 - 发布失败按角色重试
-                    publish_error = str(exc).strip() or exc.__class__.__name__
-            if not public_url:
-                self.repository.finish_style_grid_result(
-                    batch,
-                    style_index=style_index,
-                    variant_index=variant_index,
-                    call_id=call_id,
-                    status="failed",
-                    pattern_asset_id=panel_asset["asset_id"],
-                    role=task.role,
-                    fingerprint=fingerprint,
-                    error_message=f"publish_error: {publish_error}",
-                    execution_epoch=epoch,
+            publish_asset_id = panel_asset["asset_id"]
+            if task.role == "hero":
+                _publish_media, card_asset_id = self._spec_card_publish_media(
+                    batch, style_index, panel
                 )
-                raise RuntimeError(
-                    f"第 {ROLE_LABELS.get(task.role, task.role)} 图床发布失败：{publish_error}"
-                )
+                if card_asset_id:
+                    publish_asset_id = card_asset_id
+            public_url = _local_asset_preview_url(publish_asset_id)
             self.repository.finish_style_grid_result(
                 batch,
                 style_index=style_index,
@@ -4077,27 +4041,14 @@ class PodBatchWorker:
                     continue
                 # 第 4 张图「规格卡」：只对 hero 做伴随式合成。母版仍是上面这张
                 # 干净图（pattern/composite 指针不变），合成的卡片图只替换发布指针。
-                publish_media = panel
+                publish_asset_id = panel_asset["asset_id"]
                 if role == "hero":
-                    publish_media = self._spec_card_publish_media(batch, style_index, panel)
-                public_url = ""
-                publish_error = ""
-                for _attempt in (1, 2):
-                    try:
-                        public_url = self.ai_runtime.publish_listing_image(
-                            publish_media, namespace=batch["workspace_id"], role=role
-                        )
-                        break
-                    except Exception as exc:
-                        publish_error = str(exc).strip() or exc.__class__.__name__
-                if not public_url:
-                    self.repository.finish_style_grid_result(
-                        batch, style_index=style_index, variant_index=variant_index, call_id=call["call_id"],
-                        status="failed", pattern_asset_id=panel_asset["asset_id"], role=role,
-                        fingerprint=fingerprint, error_message=f"publish_error: {publish_error}",
-                        execution_epoch=execution_epoch,
+                    _publish_media, card_asset_id = self._spec_card_publish_media(
+                        batch, style_index, panel
                     )
-                    continue
+                    if card_asset_id:
+                        publish_asset_id = card_asset_id
+                public_url = _local_asset_preview_url(publish_asset_id)
                 self.repository.finish_style_grid_result(
                     batch, style_index=style_index, variant_index=variant_index, call_id=call["call_id"],
                     status="completed", pattern_asset_id=panel_asset["asset_id"],
@@ -4372,8 +4323,10 @@ class PodBatchWorker:
             reference_count=1,
         )
 
-    def _spec_card_publish_media(self, batch: dict[str, Any], style_index: int, panel: Any) -> Any:
-        """hero 面板的发布用 media：已配置规格卡则返回合成好的卡片，否则返回干净图。
+    def _spec_card_publish_media(
+        self, batch: dict[str, Any], style_index: int, panel: Any
+    ) -> tuple[Any, str]:
+        """hero 面板的发布用 media 与资产 ID：已配置规格卡则返回合成好的卡片，否则返回干净图。
 
         ``pattern_asset_id`` / ``composite_asset_id`` 始终指向干净母版；这里只决定
         发布哪一张。方案 §9：任何渲染异常都只记警告并回退干净图，绝不阻断单款。
@@ -4390,9 +4343,9 @@ class PodBatchWorker:
         except ValueError as exc:
             # 冻结快照里的配置不合法（提交前本应被拦截）：按未配置处理并留痕。
             self._log_spec_card_fallback(batch["batch_id"], style_index, f"配置不可用：{exc}")
-            return panel
+            return panel, ""
         if not config.enabled or not spec_card_is_configured(config):
-            return panel
+            return panel, ""
         try:
             result = spec_card.render_spec_card(
                 panel.content,
@@ -4402,7 +4355,7 @@ class PodBatchWorker:
                     corner=config.corner,
                 ),
             )
-            self._save_asset(
+            card_asset = self._save_asset(
                 batch,
                 SPEC_CARD_ASSET_KIND,
                 f"style-{style_index}-hero-card.jpg",
@@ -4412,7 +4365,7 @@ class PodBatchWorker:
             self._log_spec_card_fallback(
                 batch["batch_id"], style_index, safe_error_message(exc) or exc.__class__.__name__
             )
-            return panel
+            return panel, ""
         try:
             business_logger("pod_processing").info(
                 "POD 规格卡合成 | batch_id=%s | style=%d | 单元格=%d | 字号=%dpx | 风格=%s | 位置=%s",
@@ -4420,7 +4373,7 @@ class PodBatchWorker:
                 config.style, config.corner)
         except Exception:  # noqa: BLE001
             pass
-        return build_spec_card_media(result.jpeg_bytes)
+        return build_spec_card_media(result.jpeg_bytes), str(card_asset["asset_id"])
 
     @staticmethod
     def _log_spec_card_fallback(batch_id: str, style_index: int, reason: str) -> None:
@@ -4487,6 +4440,12 @@ def build_spec_card_media(jpeg_bytes: bytes) -> Any:
         model="local",
         reference_count=0,
     )
+
+
+def _local_asset_preview_url(asset_id: str) -> str:
+    """POD 结果图的 public_url：不走图床，直接指向本地资产预览接口。"""
+    asset_id = str(asset_id or "").strip()
+    return f"/api/pod-customization/assets/{asset_id}" if asset_id else ""
 
 
 def _free_panel_media(content: bytes, content_type: str, suffix: str) -> Any:

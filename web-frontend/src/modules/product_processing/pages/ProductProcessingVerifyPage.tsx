@@ -4,6 +4,7 @@ import { useChangePoller } from '../../../shared/hooks/useChangePoller';
 import { SkuBatchManager } from '../components/SkuBatchManager';
 import { ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
+import { temuPublishApi } from '../../temu_publish/api/temuPublishApi';
 import { type DraftCollectionBatch } from '../api/productProcessingApi';
 import { variantPresentation } from '../data/skuPresentation';
 import type {
@@ -50,6 +51,8 @@ function batchChannelLabel(batch: DraftCollectionBatch): string {
   if (batch.collection_channel === 'shop_collection') return '整店采集';
   if (batch.collection_channel === 'plugin_capture') return '插件采集';
   if (batch.collection_channel === 'daily_selection') return '每日选品';
+  // 草稿池点「直接上架」后的草稿：不跑 AI 处理，直接进成品库的「直链采集」
+  if (batch.collection_channel === 'direct_link') return '直链采集';
   // 历史数据没有 collection_channel：按批次 ID 前缀启发式推断。
   if (batch.batch_id.startsWith('shop-')) return '整店采集';
   if (batch.batch_id.length > 20) return '每日选品';
@@ -668,9 +671,61 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
     setEdits((prev) => { const next = { ...prev }; for (const id of ids) delete next[id]; return next; });
   };
 
+  // 「直接上架」：勾选草稿不做 AI 处理，标记成直链采集后直接出现在成品库。
+  // 适用于本来就在平台上备好货的商品（无需重新生图）。
+  const handleDirectPublish = async () => {
+    if (!selectedIds.size) { setError('请先勾选需要直接上架的草稿'); return; }
+    if (!confirmHiddenSelection('直接上架')) return;
+    const confirmed = window.confirm(
+      `确认把勾选的 ${selectedIds.size} 条草稿直接上架？\n\n`
+      + '这些草稿不会经过 AI 处理，将带着采集到的原始图片和信息出现在「成品库 · 直链采集」里。',
+    );
+    if (!confirmed) return;
+    const ids = Array.from(selectedIds);
+    setLoading(true);
+    setMessage('');
+    setError('');
+    try {
+      // 行内改过标题/主图/SKU 的先落库，成品库读到的才是最新数据
+      const dirtyTargets = drafts.filter((draft) => selectedIds.has(draft.id) && draftDirty(draft, edits));
+      const updated: DraftSummary[] = [];
+      for (const draft of dirtyTargets) {
+        const saved = await saveOneDraft(draft);
+        if (saved) updated.push(saved);
+      }
+      if (updated.length) {
+        setDrafts((prev) => prev.map((draft) => updated.find((item) => item.id === draft.id) || draft));
+        setEdits((prev) => {
+          const next = { ...prev };
+          for (const draft of dirtyTargets) delete next[draft.id];
+          return next;
+        });
+      }
+      const result = await ppRequest<{ marked: number[]; missing: number[] }>(
+        ctx,
+        `${API_BASE}/drafts/direct-publish`,
+        { method: 'POST', body: { draft_ids: ids } },
+      );
+      const marked = (result.marked || []).length;
+      const missing = (result.missing || []).length;
+      // 成品库那边有 180s 的聚合缓存：清一下，切过去就能看到刚上架的商品
+      if (marked) void temuPublishApi.invalidateDraftLibrary().catch(() => undefined);
+      notify(
+        `已上架 ${marked} 条草稿到成品库（直链采集）`
+        + (missing ? `，${missing} 条草稿不存在或已删除，已跳过` : ''),
+      );
+      setSelectedIds(new Set());
+      setEdits((prev) => { const next = { ...prev }; for (const id of ids) delete next[id]; return next; });
+      await Promise.all([refresh(true), refreshBatches()]);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // 草稿池为空时整页纵向撑满内容区，把下方留白收进空态块里居中展示。
   const isPoolEmpty = totalDrafts === 0;
-
   return (
     <div className={`verify-page verify-pool-page${isPoolEmpty ? ' is-pool-empty' : ''}`}>
       <header className="verify-commandbar">
@@ -689,7 +744,7 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
         <div className={`verify-message ${error ? 'error' : ''}`}>{error || message}</div>
       )}
 
-      <ProductDataImportBlock block={BLOCK_COLLECT} title="产品处理素材导入" />
+      <ProductDataImportBlock block={BLOCK_COLLECT} title="产品处理素材导入" isActive={isActive} />
 
       <section className={`verify-section${isPoolEmpty ? ' is-empty' : ''}`} ref={draftListRef}>
         <div className="verify-sticky-toolbar">
@@ -698,6 +753,16 @@ export function ProductProcessingVerifyPage({ onStartProcessing, onOpenCollectio
           <div className="verify-actions">
             {/* 主操作常驻；其余低频操作收进「更多操作」抽屉，避免顶部一排按钮挤成小字 */}
             <button className="primary" onClick={() => handleProcess(false)} disabled={loading || !selectedIds.size}>{loading ? <><i className="app-spinner is-sm" aria-hidden="true" />处理中…</> : <><i className="iconfont icon-rocket" aria-hidden="true" />开始处理</>}</button>
+            {/* 直链上架：平台上已备好货、无需重新生图的商品，跳过 AI 处理直接进成品库 */}
+            <button
+              className="verify-direct-publish"
+              onClick={() => { void handleDirectPublish(); }}
+              disabled={loading || !selectedIds.size}
+              title="不经过 AI 处理，直接用采集到的原图和信息上架到成品库（直链采集）"
+            >
+              <i className="iconfont icon-upload" aria-hidden="true" />
+              直接上架
+            </button>
             <div className={`verify-actions-more${moreOpen ? ' is-open' : ''}`} ref={moreRef}>
               <button
                 className={moreOpen ? 'is-active' : ''}

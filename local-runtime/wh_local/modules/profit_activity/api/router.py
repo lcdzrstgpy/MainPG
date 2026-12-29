@@ -667,9 +667,7 @@ def _processed_product_image(
         if not code:
             return ""
         row = connection.execute(
-            "SELECT json_extract(i.result_json, '$.carousel_public_urls[0]') AS public_image, "
-            "json_extract(i.result_json, '$.publication_status') AS publication_status, "
-            "json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed, "
+            "SELECT json_extract(i.result_json, '$.carousel_image_paths[0]') AS processed, "
             "COALESCE(NULLIF(i.image_url, ''), json_extract(i.result_json, '$.image_url')) AS source "
             "FROM product_processing_task_items i "
             "JOIN product_processing_tasks t ON t.id = i.task_id "
@@ -680,12 +678,7 @@ def _processed_product_image(
         return ""
     if row is None:
         return ""
-    if str(row["publication_status"] or "") == "failed":
-        # 严格口径：没有过图床的成品不能当产品库主图，回退采集原图。
-        return str(row["source"] or "").strip()
-    public_image = str(row["public_image"] or "").strip()
-    if public_image:
-        return public_image
+    # 不走自有图床：本地预览地址重新签名，缺失时回退采集原图。
     return preview_content_url(connection, row["processed"]) or str(row["source"] or "").strip()
 
 

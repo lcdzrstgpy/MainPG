@@ -42,11 +42,10 @@ def preview_content_url(connection: sqlite3.Connection, raw: Any) -> str:
     if row is None:
         # 预览资产已被级联清理，历史地址不可用。
         return ""
-    public_url = str(row["public_url"] or "").strip()
     managed_path = str(row["managed_path"] or "").strip()
-    # 本地有文件时优先走本机签名地址；COS 公网地址只在没有本地文件时兜底。
+    # 不再走自有图床：本地文件缺失时返回空串，由调用方回退采集原图。
     if not managed_path or not Path(managed_path).is_file():
-        return public_url
+        return ""
     secret = str(row["access_token"] or "").strip()
     if not secret:
         return ""

@@ -55,6 +55,7 @@ from .schemas import (
     DailySelectionHandoffRequest,
     DraftCreateRequest,
     DraftDeleteRequest,
+    DraftDirectPublishRequest,
     DraftProcessRequest,
     DraftRestoreRequest,
     DraftSkuAvailabilityRequest,
@@ -647,6 +648,16 @@ def create_product_processing_router(
     ) -> dict[str, Any]:
         """按敏感词库一键剔除（软删，可撤回）标题命中的待处理草稿。"""
         return service.purge_sensitive_drafts(_workspace(workspace_id))
+
+    @router.post("/drafts/direct-publish")
+    def mark_drafts_direct_publish(
+        body: DraftDirectPublishRequest,
+        workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
+    ) -> dict[str, Any]:
+        """草稿池「直接上架」：标记为直链采集，商品直接出现在成品库（不跑 AI 处理）。"""
+        if not body.draft_ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "draft_ids is required")
+        return service.mark_drafts_direct_link(body.draft_ids, workspace_id=_workspace(workspace_id))
 
     @router.post("/drafts/restore")
     def restore_drafts(
@@ -1919,8 +1930,10 @@ def _billing_points_per_item(payload: dict[str, Any], pricing: dict[str, Any]) -
     )
     image_enabled = (
         "four_grid" in scope
+        or "detail_images" in scope
         or bool(payload.get("grid_image", True))
         or bool(payload.get("image_rewrite", True))
+        or bool(payload.get("detail_image", True))
     )
     features = pricing.get("features") if isinstance(pricing.get("features"), dict) else {}
     try:
@@ -1928,16 +1941,8 @@ def _billing_points_per_item(payload: dict[str, Any], pricing: dict[str, Any]) -
         image_points = float(features["product_processing.image_grid_2k"]["reserve_points"])
     except (KeyError, TypeError, ValueError):
         _raise_invalid_remote_wallet_summary()
-    try:
-        vision_points = float(features["product_processing.vision"]["reserve_points"])
-    except (KeyError, TypeError, ValueError):
-        # 旧服务端未下发 vision 规则时保守按 0 处理，避免破坏旧版本预检。
-        vision_points = 0.0
+    # 新计费口径：单条链接 = 文本 5 + 主图 20（冻结上限 30），不再叠加 vision。
     total = (text_points if text_enabled else 0.0) + (image_points if image_enabled else 0.0)
-    # 主体识别（视觉）与文本/生图主链路伴生，业务上主图必填因此几乎总会触发；
-    # 预检按保守估计计入，实际逐项预留并按最终结果结算退款。
-    if text_enabled or image_enabled:
-        total += vision_points
     return total
 
 

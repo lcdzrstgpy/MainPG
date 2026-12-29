@@ -49,6 +49,7 @@ const CHANNEL_LABELS: Record<string, string> = {
   daily_selection: "每日选品",
   shop_collection: "整店采集",
   plugin_capture: "插件采集",
+  direct_link: "直链采集",
 };
 
 const PLATFORM_LABELS: Record<string, string> = {

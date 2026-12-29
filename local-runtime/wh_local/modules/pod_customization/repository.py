@@ -2712,6 +2712,25 @@ class PodCustomizationRepository:
             raise PodRepositoryError("POD batch not found", 404)
         return self.get_batch(batch_id, row["workspace_id"], row["owner_user_id"])
 
+    def list_batch_overview(
+        self,
+        workspace_id: str,
+        owner_user_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """近期批次的基础列投影（进度总览用）：不走 ``get_batch`` 的 8+ 表逐批查询。"""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT batch_id, title, status, requested_count, processed_count,
+                          created_at, updated_at
+                   FROM pod_customization_batches
+                   WHERE workspace_id = ? AND owner_user_id = ?
+                   ORDER BY created_at DESC, batch_id LIMIT ?""",
+                (workspace_id, owner_user_id, max(1, int(limit))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_batches(
         self,
         workspace_id: str,

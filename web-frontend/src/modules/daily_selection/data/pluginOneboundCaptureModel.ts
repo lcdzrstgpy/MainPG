@@ -82,6 +82,34 @@ export type PluginOneboundCandidatesPage = {
   total: number;
 };
 
+// 被剔除（未采纳入池）的商品：主要是命中敏感词或超过重量上限。
+export type PluginOneboundSkippedItem = {
+  offer_id: string;
+  source_url: string;
+  source_title: string;
+  error_code: string;
+  error_message: string;
+  updated_at: string;
+};
+
+export type PluginOneboundSkippedPage = {
+  items: PluginOneboundSkippedItem[];
+  total: number;
+  reason_counts: Record<string, number>;
+};
+
+/** 剔除原因的中文标签：error_code → 面向用户的分类。 */
+export function pluginSkippedReasonLabel(errorCode: string): string {
+  switch (errorCode) {
+    case "sensitive_word":
+      return "命中敏感词";
+    case "weight_limit":
+      return "超过重量上限";
+    default:
+      return "已跳过";
+  }
+}
+
 export type PluginOneboundSkuRepullState = {
   status: "idle" | "running" | "completed" | "cancelled" | "failed";
   round: number;

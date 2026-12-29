@@ -155,8 +155,14 @@ def test_direct_listing_trial_makes_one_reference_grid_and_returns_four_public_r
         "detail_b",
         "hero",
     ]
-    assert all(image["public_url"].startswith("https://bucket.cos.") for image in result["images"])
-    assert len(runtime.published) == 4
+    assert all(
+        image["public_url"] == image["preview_url"] for image in result["images"]
+    )
+    assert all(
+        image["public_url"].startswith("/api/pod-customization/assets/")
+        for image in result["images"]
+    )
+    assert runtime.published == []
     assert persisted == result
 
 
@@ -199,7 +205,10 @@ def test_direct_listing_trial_accepts_unvalidated_panel_without_retry(tmp_path: 
 
     assert len(runtime.requests) == 1
     assert result["status"] == "completed"
-    assert len(runtime.published) == 4
+    assert runtime.published == []
+    assert all(
+        image["public_url"] == image["preview_url"] for image in result["images"]
+    )
 
 
 def test_direct_listing_trial_returns_a_fetchable_failed_trial_after_two_invalid_splits(tmp_path: Path) -> None:
@@ -316,7 +325,7 @@ def test_direct_listing_trial_title_expiry_is_a_normal_failure(tmp_path: Path) -
     assert len(coordinator.settlements) == 1
 
 
-def test_direct_listing_trial_returns_persisted_partial_result_when_publication_fails(tmp_path: Path) -> None:
+def test_direct_listing_trial_skips_cos_even_when_publication_would_fail(tmp_path: Path) -> None:
     runtime = DirectTrialRuntime([_media(_png("#f8fafc"))], publish_failure_role="detail_a")
     service = _service(tmp_path, runtime)
     actor = _actor()
@@ -324,14 +333,15 @@ def test_direct_listing_trial_returns_persisted_partial_result_when_publication_
 
     result = service.run_direct_listing_trial(actor, _request(template["id"]))
 
-    assert result["status"] == "failed"
-    assert "COS upload failed for detail_a" in result["error_message"]
+    assert result["status"] == "completed"
     assert [image["role"] for image in result["images"]] == [
         "lifestyle",
         "detail_a",
         "detail_b",
         "hero",
     ]
-    assert result["images"][0]["public_url"].startswith("https://bucket.cos.")
-    assert result["images"][1]["public_url"] is None
+    assert all(
+        image["public_url"] == image["preview_url"] for image in result["images"]
+    )
+    assert runtime.published == []
     assert service.get_direct_listing_trial(actor, result["id"]) == result

@@ -8,8 +8,10 @@ import {
   isTerminalPluginCaptureStatus,
   pluginCaptureProgress,
   pluginCaptureStatusLabel,
+  pluginSkippedReasonLabel,
   type PluginOneboundCaptureBatch,
   type PluginOneboundCandidate,
+  type PluginOneboundSkippedItem,
   type PluginOneboundSkuRepullState,
 } from "../data/pluginOneboundCaptureModel";
 import { formatShopCollectionError } from "../data/shopCollectionModel";
@@ -53,6 +55,8 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
   const [batches, setBatches] = useState<PluginOneboundCaptureBatch[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [candidates, setCandidates] = useState<PluginOneboundCandidate[]>([]);
+  const [skippedItems, setSkippedItems] = useState<PluginOneboundSkippedItem[]>([]);
+  const [skippedOpen, setSkippedOpen] = useState(false);
   const [candidateOffset, setCandidateOffset] = useState(0);
   const [candidatePageSize, setCandidatePageSize] = useState<(typeof PLUGIN_PAGE_SIZE_OPTIONS)[number]>(10);
   const [skuRepull, setSkuRepull] = useState<PluginOneboundSkuRepullState | null>(null);
@@ -69,6 +73,8 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
   const [notice, setNotice] = useState("");
   const [toastLeaving, setToastLeaving] = useState(false);
   const [batchManagerOpen, setBatchManagerOpen] = useState(false);
+  // 手动刷新中的瞬时状态：按钮转圈并禁用，避免连点打出一串请求。
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   const selectedBatch = useMemo(
     () => batches.find((batch) => batch.batch_id === selectedBatchId) ?? null,
@@ -135,12 +141,14 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
 
   const refreshCandidates = useCallback(async (batchId: string) => {
     try {
-      const [candidatePage, state] = await Promise.all([
+      const [candidatePage, state, skippedPage] = await Promise.all([
         pluginOneboundCaptureApi.listCandidates(batchId),
         pluginOneboundCaptureApi.getSkuRepullState(batchId),
+        pluginOneboundCaptureApi.listSkipped(batchId),
       ]);
       setCandidates(candidatePage.items);
       setSkuRepull(state);
+      setSkippedItems(skippedPage.items);
     } catch (requestError) {
       setError(formatShopCollectionError(requestError));
     }
@@ -154,6 +162,8 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
   useEffect(() => {
     if (!isActive || !selectedBatchId) {
       setCandidates([]);
+      setSkippedItems([]);
+      setSkippedOpen(false);
       setCandidateOffset(0);
       setSkuRepull(null);
       setSelectedOfferIds([]);
@@ -180,6 +190,31 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
     }, 2000);
     return () => window.clearInterval(timer);
   }, [hasActiveBatch, isActive, refreshBatches, refreshSelected, selectedBatchId]);
+
+  // 空闲兜底轮询：没有进行中批次时也慢速（6s）拉一次批次列表。
+  // 插件在别的标签页发起采集、或把结果推进到终态时，这里能自动发现新批次，
+  // 不用再整页刷新（用户反馈的核心诉求）。进行中批次由上面的 2s 轮询接管。
+  useEffect(() => {
+    if (!isActive || hasActiveBatch) return;
+    const timer = window.setInterval(() => {
+      void refreshBatches();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveBatch, isActive, refreshBatches]);
+
+  // 手动刷新：批次 + 当前所选批次详情 + 候选一次拉齐，供「刷新」按钮调用。
+  const manualRefresh = useCallback(async () => {
+    setManualRefreshing(true);
+    try {
+      await refreshBatches();
+      if (selectedBatchId) {
+        await refreshSelected(selectedBatchId);
+        await refreshCandidates(selectedBatchId);
+      }
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [refreshBatches, refreshSelected, refreshCandidates, selectedBatchId]);
 
   // 批次从采集中转为终态后，上面的 active 轮询会停止，需主动刷新一次候选与 SKU 补齐状态，
   // 否则终态后候选区会保持空白，用户必须切换批次或刷新页面才能审核。
@@ -329,6 +364,16 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
     <div className="shop-batch-stats plugin-capture-stats">
       <span><b>{progress.total}</b>总数</span>
       <span><b>{succeededCount}</b>成功</span>
+      {skippedItems.length > 0 && (
+        <button
+          type="button"
+          className={`plugin-skipped-trigger${skippedOpen ? " is-open" : ""}`}
+          onClick={() => setSkippedOpen((open) => !open)}
+          title="查看被剔除的商品及原因"
+        >
+          <b>{skippedItems.length}</b>已剔除 {skippedOpen ? "▲" : "▼"}
+        </button>
+      )}
     </div>
   ) : null;
 
@@ -377,6 +422,15 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
               <div className="plugin-batch-quick-head">
                 <strong>选择一个插件批次</strong>
                 <small>{batches.length} 个批次，点一下即可查看候选商品。</small>
+                <button
+                  type="button"
+                  className={`plugin-refresh-button${manualRefreshing ? " is-refreshing" : ""}`}
+                  disabled={manualRefreshing}
+                  onClick={() => void manualRefresh()}
+                  title="重新拉取批次列表"
+                >
+                  <span aria-hidden="true">↻</span>{manualRefreshing ? "刷新中…" : "刷新"}
+                </button>
               </div>
               <div className="plugin-batch-quick-list">
                 {batches.slice(0, 6).map((batch) => (
@@ -426,6 +480,15 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
 
               <div className="plugin-candidate-review">
                   <div className="plugin-review-tools">
+                    <button
+                      type="button"
+                      className={`plugin-refresh-button${manualRefreshing ? " is-refreshing" : ""}`}
+                      disabled={manualRefreshing}
+                      onClick={() => void manualRefresh()}
+                      title="重新拉取批次、候选与 SKU 补齐状态"
+                    >
+                      <span aria-hidden="true">↻</span>{manualRefreshing ? "刷新中…" : "刷新"}
+                    </button>
                     <div className="sku-filter">
                       <span className="sku-filter-label">SKU筛选</span>
                       <input type="number" min={0} placeholder="最小" value={skuFilterMin} onChange={(event) => setSkuFilterMin(event.target.value)} disabled={backfillRunning} />
@@ -472,14 +535,18 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
                           {candidates.length > 0
                             ? "没有符合 SKU 筛选条件的候选商品"
                             : isTerminalPluginCaptureStatus(selectedBatch.status)
-                              ? "本批次没有候选商品"
+                              ? skippedItems.length > 0
+                                ? `本批次没有候选商品（${skippedItems.length} 个被剔除）`
+                                : "本批次没有候选商品"
                               : "采集进行中，候选马上就到"}
                         </strong>
                         <p>
                           {candidates.length > 0
                             ? "调大 SKU 数量区间或清空筛选条件再看看。"
                             : isTerminalPluginCaptureStatus(selectedBatch.status)
-                              ? "可以回到原页面重新发起一次采集，或在批次管理里重试失败项。"
+                              ? skippedItems.length > 0
+                                ? "被剔除的商品（敏感词命中等）已记录，点右上角「已剔除」可查看具体原因。"
+                                : "可以回到原页面重新发起一次采集，或在批次管理里重试失败项。"
                               : "插件正在逐页拉取详情，完成后会自动出现在这里，期间可以先去处理别的事。"}
                         </p>
                       </div>
@@ -515,6 +582,36 @@ export const PluginOneboundCapturePanel = forwardRef<PluginOneboundCapturePanelH
                       );
                     })}
                   </div>
+
+                  {skippedOpen && skippedItems.length > 0 && (
+                    <div className="plugin-skipped-panel">
+                      <div className="plugin-skipped-head">
+                        <strong>未采集入池的商品（{skippedItems.length}）</strong>
+                        <small>
+                          这些商品在采集时被自动剔除，未被加入候选/草稿池。命中原因包括敏感词、超过重量上限等。
+                        </small>
+                      </div>
+                      <ul className="plugin-skipped-list">
+                        {skippedItems.map((item) => (
+                          <li key={item.offer_id}>
+                            <div className="plugin-skipped-reason">
+                              <span className={`plugin-skipped-badge plugin-skipped-badge--${item.error_code || "unknown"}`}>
+                                {pluginSkippedReasonLabel(item.error_code)}
+                              </span>
+                              <span className="plugin-skipped-detail">{item.error_message || "已跳过"}</span>
+                            </div>
+                            <div className="plugin-skipped-body">
+                              <a className="plugin-title-link" href={item.source_url} target="_blank" rel="noreferrer">
+                                {item.source_title}
+                              </a>
+                              <a className="plugin-candidate-source" href={item.source_url} target="_blank" rel="noreferrer">查看来源</a>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
                   <div className="shop-pagination plugin-pagination">
                     <span className="shop-pagination-status">第 {candidateCurrentPage} 页 / 共 {candidateTotalPages} 页</span>
                     <label className="shop-page-size">每页

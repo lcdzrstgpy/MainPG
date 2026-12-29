@@ -103,6 +103,17 @@ class DraftRestoreRequest(BaseModel):
         return list(dict.fromkeys(item for item in value if item > 0))
 
 
+class DraftDirectPublishRequest(BaseModel):
+    """草稿池「直接上架」：勾选的草稿标记为直链采集，直接进成品库。"""
+
+    draft_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("draft_ids")
+    @classmethod
+    def positive_ids(cls, value: list[int]) -> list[int]:
+        return list(dict.fromkeys(item for item in value if item > 0))
+
+
 class DraftSkuAvailabilityRequest(BaseModel):
     draft_ids: list[int] = Field(default_factory=list)
     # 强制检测：忽略「SKU 规格图 ≥ 20 张即跳过」的性能阈值，把大图集链接也检一遍。

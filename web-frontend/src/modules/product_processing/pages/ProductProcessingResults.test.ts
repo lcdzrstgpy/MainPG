@@ -22,6 +22,9 @@ function loadComponent(path: string, overrides: Record<string, unknown> = {}) {
     DEFAULT_PANEL_SELECTIONS: [],
     SIMPLE_PRESETS: [],
     SYSTEM_BACKGROUNDS: [],
+    useProcessingPricing: () => null,
+    useTaskActualPoints: () => null,
+    formatPoints: (value: number) => String(value),
     ...overrides,
   };
   const localRequire = (name: string) => {

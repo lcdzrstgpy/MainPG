@@ -19,9 +19,14 @@ from typing import Any, Mapping
 from ...config import default_config
 from ...customer.remote_client import CustomerAuthClient
 
-# 与 auth-api 的 billing_pricing_items.feature_key 对齐（顺序即展示顺序）。
-SUBITEM_FEATURES = ("title", "description", "product_dimensions", "four_grid", "detail_images")
-TEXT_SUBITEM_FEATURES = frozenset({"title", "description", "product_dimensions"})
+# 与服务端 billing/summary 的 pricing.features 对齐（文本 5 + 主图 20 = 单条链接 25）。
+# 服务端已下线旧的 title/description/product_dimensions/four_grid/detail_images
+# 子项 key，继续上报会被 /batch/settle 以 400 拒绝并让冻结一直挂在「处理中」。
+TEXT_SUBITEM_FEATURE = "product_processing.text"
+IMAGE_SUBITEM_FEATURE = "product_processing.image_grid_2k"
+SUBITEM_FEATURES = (TEXT_SUBITEM_FEATURE, IMAGE_SUBITEM_FEATURE)
+TEXT_SUBITEM_FEATURES = frozenset({TEXT_SUBITEM_FEATURE})
+IMAGE_SUBITEM_FEATURES = frozenset({IMAGE_SUBITEM_FEATURE})
 
 # 精选处理专属计费项：一次精选 = 一个商品一轮（含全部版式图与文案产出）固定 40 积分
 # 一口价，不随版式张数变化。服务端 billing_pricing_items 需配置同名定价项为 40 分
@@ -237,12 +242,11 @@ def open_freeze_record(freeze_id: str) -> dict[str, Any] | None:
 def billing_freeze_scope(settings: dict[str, Any]) -> list[str]:
     """冻结上报的计费 scope 口径。
 
-    精选处理一口价：只报专属计费项 ``marketing_images``（40/商品，服务端定价项
-    待确认）；其余商品处理按处理范围原样上报，保持计费口径不变。
+    精选处理一口价：只报专属计费项 ``marketing_images``（40/商品）；
+    其余商品处理按实际启用的新计费项上报（文本 / 主图），
+    旧 scope 名服务端已不识别，会导致冻结金额为 0 且结算被拒。
     """
-    if settings.get("marketing_images"):
-        return [MARKETING_BILLING_FEATURE]
-    return [str(feature) for feature in (settings.get("processing_scope") or [])]
+    return _enabled_features(settings)
 
 
 def _enabled_features(settings: dict[str, Any]) -> list[str]:
@@ -251,17 +255,24 @@ def _enabled_features(settings: dict[str, Any]) -> list[str]:
     if settings.get("marketing_images"):
         return [MARKETING_BILLING_FEATURE]
     scope = set(settings.get("processing_scope") or [])
+    text_enabled = bool(
+        {"title", "details", "product_dimensions"} & scope
+        or settings.get("title_optimize", True)
+        or settings.get("description", True)
+        or settings.get("size", True)
+    )
+    image_enabled = bool(
+        "four_grid" in scope
+        or "detail_images" in scope
+        or settings.get("grid_image", True)
+        or settings.get("image_rewrite", True)
+        or settings.get("detail_image", True)
+    )
     enabled: list[str] = []
-    if {"title", "details", "product_dimensions"} & scope or settings.get("title_optimize", True):
-        enabled.append("title")
-    if {"title", "details", "product_dimensions"} & scope or settings.get("description", True):
-        enabled.append("description")
-    if "product_dimensions" in scope or settings.get("size", True):
-        enabled.append("product_dimensions")
-    if "four_grid" in scope or settings.get("grid_image", True) or settings.get("image_rewrite", True):
-        enabled.append("four_grid")
-    if settings.get("detail_image", True) or "detail_images" in scope:
-        enabled.append("detail_images")
+    if text_enabled:
+        enabled.append(TEXT_SUBITEM_FEATURE)
+    if image_enabled:
+        enabled.append(IMAGE_SUBITEM_FEATURE)
     return [feature for feature in SUBITEM_FEATURES if feature in enabled]
 
 
@@ -329,7 +340,7 @@ def derive_item_results(
         )
         image_no_return_features: set[str] = set()
         if image_source_fallback:
-            image_no_return_features = {"four_grid", "detail_images"} & set(features)
+            image_no_return_features = IMAGE_SUBITEM_FEATURES & set(features)
         if status_value == "completed":
             subitems = [
                 {

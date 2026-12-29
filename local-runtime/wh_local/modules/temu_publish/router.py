@@ -301,6 +301,8 @@ def create_temu_publish_router(
 
         # 已发布过的商品照旧实时剔除（不走缓存，发布完刷新立刻消失）
         published = submission_ledger.published_draft_ids(database_path, actor.id)
+        # 直链条目 id 是 direct:{draft_id}，排除集合里补上映射后的 id
+        exclude_ids = set(published) | {f"direct:{item}" for item in published}
         return materialize_draft_search(
             scan,
             product_processing=product_processing,
@@ -308,7 +310,7 @@ def create_temu_publish_router(
             source=source,
             page=page,
             page_size=page_size,
-            exclude_ids=published,
+            exclude_ids=exclude_ids,
         )
 
     def _handle(exc: Exception) -> HTTPException:
@@ -450,7 +452,7 @@ def create_temu_publish_router(
         limit: int = Query(default=200, ge=1, le=500, description="聚合上限（全量），不是每页条数"),
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=30, ge=1, le=100),
-        source: str = Query(default="", description="ai / pod，留空=全部"),
+        source: str = Query(default="", description="ai / pod / direct（直链采集），留空=全部"),
         q: str = Query(default="", max_length=120, description="标题/货号/类目关键字"),
         item_offset: int = Query(
             default=0,
@@ -502,13 +504,40 @@ def create_temu_publish_router(
         # 已经成功发布过的草稿从库里去掉：同一件商品不该让人再发一次。
         # 这里每次实时查（draft_id 有索引、量很小），发布完刷新就能立刻消失，
         # 不受上面 60 秒聚合缓存的影响。
+        # 直链条目 id 是 direct:{draft_id}，和发布台账记的裸 draft_id 对不上，
+        # 先按条目自己的 draft_id 映射成同一个 key 再比对。
         published = submission_ledger.published_draft_ids(database_path, actor.id)
-        entries = [item for item in cached.get("entries", []) if item.get("id") not in published]
+        published_ids = {str(item) for item in published}
+
+        def _published(item: dict[str, Any]) -> bool:
+            if str(item.get("id") or "") in published_ids:
+                return True
+            draft_id = item.get("draft_id")
+            return draft_id is not None and str(draft_id) in published_ids
+
+        entries = [item for item in cached.get("entries", []) if not _published(item)]
         view = {**cached, "entries": entries}
         return paginate_draft_library(view, source=source, query=q, page=page, page_size=page_size)
 
-    # ---------- 发布历史 ----------
+    @router.post("/draft-library/invalidate")
+    def invalidate_draft_library(
+        actor: Actor = Depends(actor_from_authorization),
+    ) -> dict[str, Any]:
+        """草稿池有变化（直接上架 / 撤回直链）时清掉自己的聚合缓存。
 
+        聚合结果按 180 秒缓存，「直接上架」后如果等缓存过期，用户会以为没生效。
+        """
+        dropped = 0
+        with _LIBRARY_CACHE_LOCK:
+            for key in [item for item in _LIBRARY_CACHE if item[0] == actor.id]:
+                _LIBRARY_CACHE.pop(key, None)
+                dropped += 1
+            for key in [item for item in _SEARCH_CACHE if item[0] == actor.id]:
+                _SEARCH_CACHE.pop(key, None)
+                dropped += 1
+        return {"ok": True, "dropped": dropped}
+
+    # ---------- 发布历史 ----------
     @router.get("/publish-history")
     def publish_history(
         status: str = Query(default="", description="success / failed，留空=全部"),

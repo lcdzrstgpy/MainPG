@@ -808,6 +808,17 @@ def test_marketing_identity_correction_does_not_override_business_rejection(monk
     )
 
 
+def test_marketing_identity_multi_product_low_confidence_falls_back_to_anchor(monkeypatch):
+    verdict = _reference_verdict(product_count=5, confidence="low")
+    service, calls = _reference_service(monkeypatch, [verdict])
+    notes, primary = [], {}
+    assert service._marketing_lock_references(
+        "anchor", [], bytes_cache={}, ai_notes=notes, primary_out=primary,
+    ) == ["anchor"]
+    assert primary["reference"] == "anchor"
+    assert "marketing:reference:multi-product-fallback:primary-low-confidence" in notes
+
+
 def test_marketing_identity_shares_one_retry_budget_across_format_and_provider_errors(monkeypatch):
     from wh_local.modules.product_processing.doubao_ark import DoubaoArkError
 
@@ -848,12 +859,13 @@ def test_marketing_identity_bad_anchor_fails_without_candidate_substitution(monk
     assert notes[-1] == f"marketing:reference:identity-failed:{reason}"
 
 
-def test_marketing_identity_small_primary_crop_keeps_existing_gate(monkeypatch):
+def test_marketing_identity_small_primary_crop_falls_back_to_anchor(monkeypatch):
     service, calls = _reference_service(monkeypatch, [_reference_verdict(product_count=3, bbox=[0.1, 0.1, 0.2, 0.9])])
     notes = []
-    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes) == []
+    assert service._marketing_lock_references("anchor", [], bytes_cache={}, ai_notes=notes) == ["anchor"]
     assert len(calls) == 1
-    assert notes[-1] == "marketing:reference:identity-failed:primary-crop-too-small"
+    assert "marketing:reference:crop-too-small:use-anchor" in notes
+    assert any(note.startswith("marketing:reference:identity-locked:") for note in notes)
 
 
 def test_marketing_identity_keeps_exif_coordinates_and_profile_cache(monkeypatch):

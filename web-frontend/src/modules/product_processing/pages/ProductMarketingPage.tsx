@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ppRequest, type ApiContext } from '../api/client';
 import { productProcessingApiContext } from '../api/context';
-import type { DraftCollectionBatch } from '../api/productProcessingApi';
+import { checkDraftSkuAvailability, type DraftCollectionBatch } from '../api/productProcessingApi';
 import { MarketingSkuDrawer, type MarketingSkuDraft } from '../components/MarketingSkuDrawer';
-import type { DraftVariant } from '../types';
+import type { DraftSkuAvailabilityItem, DraftVariant } from '../types';
+import { REDRAW_CREDITS_PER_GROUP, REDRAW_GROUP_SIZE } from '../utils/skuRedraw';
+import { variantKey, variantLabel } from '../utils/skuFilter';
 import './ProductMarketingPage.css';
 import { ProductDataImportBlock } from '../../product_data_management/components/ProductDataImportBlock';
 import { BLOCK_COLLECT } from '../../product_data_management/api/productDataApi';
@@ -32,6 +34,9 @@ const SCHEME_KEYS = ['A', 'B', 'C'] as const;
 const MAX_SCHEMES = SCHEME_KEYS.length;
 const MAX_MARKETING_PRODUCTS = 50;
 const PAGE_SIZES = [25, 50, 100] as const;
+
+// SKU 规格图可用性检测按批提交（与 AI 处理设置页一致）：10 条一批，逐批推进进度。
+const SKU_CHECK_BATCH_SIZE = 10;
 
 type SchemeKey = (typeof SCHEME_KEYS)[number];
 type SiteCode = 'US' | 'MX';
@@ -235,6 +240,7 @@ function batchChannelLabel(batch: DraftCollectionBatch): string {
   if (batch.collection_channel === 'shop_collection') return '整店采集';
   if (batch.collection_channel === 'plugin_capture') return '插件采集';
   if (batch.collection_channel === 'daily_selection') return '每日选品';
+  if (batch.collection_channel === 'direct_link') return '直链采集';
   // 历史数据没有 collection_channel：按批次 ID 前缀启发式推断。
   if (batch.batch_id.startsWith('shop-')) return '整店采集';
   if (batch.batch_id.length > 20) return '每日选品';
@@ -282,6 +288,135 @@ function draftPriceValue(draft: PoolDraft): number {
 function draftSkuCount(draft: PoolDraft): number {
   const records = draft.raw_payload?.source_variant_records;
   return Array.isArray(records) ? records.length : 0;
+}
+
+type SkuClassification = Record<number, 'source' | 'main' | 'auto' | 'ai'>;
+type SkuPlan = {
+  classification: SkuClassification;
+  exclusions: Record<number, string[]>;
+};
+
+/**
+ * 精选处理：把「SKU 规格图可用性检测结果」换算成提交参数（口径与 AI 处理设置页一致）。
+ *
+ * - 未检测/全部缺失：统一记 main（直接用生成后的商品主图，规避规格原图中文/非方图被整单拒收）；
+ * - clean：逐 SKU 用规格原图（source）；
+ * - 检出中文且命中「优化链接 SKU」：剔除含中文的变种，剩余干净 SKU 仍用规格原图（source）；
+ * - 等待同步（pending_sync）：显式回落 auto，素材同步后由后端自动补判；
+ * - 其余（无规格图 / 规格图过多 / 非方图 / 检测失败）：记 auto —— 导出侧不可用的原图回退主图，
+ *   但「AI 重绘」命中这些变种时会覆盖成无文字方图。
+ *
+ * 注意：网页/插件采集（media_contract_version=1）的商品没有 V2 SKU 媒体绑定，检测会返回
+ * missing（media_registry_unavailable），这类链接不落库、永远是 never_judged，auto 策略下
+ * 后端重绘不会触发（_sku_redraw_link 返回空）。因此显式记 ai（全部重绘）：有规格原图的变种
+ * 按规格原图重绘，缺原图的变种用商品主图重绘兜底，任务完成即预热生成 SKU 规格图。
+ */
+function buildSkuPlan(
+  draftIds: number[],
+  results: Record<number, DraftSkuAvailabilityItem>,
+  { optimizeSku }: { optimizeSku: boolean },
+): SkuPlan {
+  const classification: SkuClassification = {};
+  const exclusions: Record<number, string[]> = {};
+  if (!draftIds.length) return { classification, exclusions };
+  const checked = draftIds.some((id) => Boolean(results[id]));
+  if (!checked) {
+    // 完全没做检测：统一用生成后的主图兜底。
+    for (const id of draftIds) classification[id] = 'main';
+    return { classification, exclusions };
+  }
+  for (const id of draftIds) {
+    const item = results[id];
+    if (!item) {
+      // 漏检（极少见）：按 auto 处理，让后端自行兜底。
+      classification[id] = 'auto';
+      continue;
+    }
+    if (item.status === 'pending_sync') {
+      classification[id] = 'auto';
+      continue;
+    }
+    if (item.status === 'missing') {
+      // 采集侧没有 V2 SKU 媒体绑定（media_registry_unavailable）：无法判定原图可用性，
+      // 走 ai 全部重绘，缺规格原图的变种用商品主图重绘兜底。
+      classification[id] = 'ai';
+      continue;
+    }
+    const chineseKeys = item.chinese_variant_keys || [];
+    if (
+      optimizeSku
+      && item.status === 'unavailable'
+      && item.reason === 'chinese_detected'
+      && chineseKeys.length > 0
+      && !item.all_sku_chinese
+    ) {
+      exclusions[id] = chineseKeys;
+      classification[id] = 'source';
+      continue;
+    }
+    classification[id] = item.status === 'clean'
+      ? 'source'
+      : item.status === 'skipped' ? 'main' : 'auto';
+  }
+  return { classification, exclusions };
+}
+
+/**
+ * 精选处理：本批次 SKU 图 AI 重绘规模（处理前提醒）。
+ * 与 AI 处理设置页同一口径：只统计判不通过的变种；无规格图的链接用商品主图重绘算 1 张；
+ * 用户选「全用主图」(main) 或等待同步（未定稿）的链接不重绘。每 4 张一组，额外计费 2 积分。
+ * ai 模式（media_registry_unavailable 的采集链接）按非剔除变种逐槽位统计，同图只算 1 张，
+ * 缺规格原图的变种退到商品主图当参考图。
+ */
+function estimateSkuRedraw(
+  draftIds: number[],
+  results: Record<number, DraftSkuAvailabilityItem>,
+  classification: SkuClassification,
+  exclusions: Record<number, string[]>,
+  draftsById: Map<number, PoolDraft>,
+): { images: number; groups: number; credits: number } {
+  let images = 0;
+  for (const id of draftIds) {
+    const item = results[id];
+    if (!item || item.status === 'pending_sync') continue;
+    const mode = classification[id];
+    if (!mode || mode === 'main') continue;
+    if (mode === 'ai') {
+      const draft = draftsById.get(id);
+      const records = draft?.raw_payload?.source_variant_records || [];
+      const excluded = new Set(exclusions[id] || []);
+      const fallback = normalizeCdnImageUrl(draft?.image_url || '');
+      const unique = new Set<string>();
+      for (const record of records) {
+        const key = variantKey(record, variantLabel(record));
+        if (!key || excluded.has(key)) continue;
+        const image = normalizeCdnImageUrl(record.image_url ?? record.imageUrl ?? '') || fallback;
+        if (image) unique.add(image);
+      }
+      images += unique.size;
+      continue;
+    }
+    if ((item.sku_image_count || 0) <= 0) {
+      images += 1; // 无 SKU 图：用商品主图重绘 1 张，整条链接复用
+      continue;
+    }
+    if (item.all_sku_chinese) {
+      images += Math.min(4, Math.max(1, item.sku_image_count || 1));
+      continue;
+    }
+    const excluded = new Set(exclusions[id] || []);
+    const keys = new Set<string>();
+    for (const key of [
+      ...(item.chinese_variant_keys || []),
+      ...(item.needs_normalize_variant_keys || []),
+      ...(item.not_square_variant_keys || []),
+    ]) {
+      if (!excluded.has(key)) keys.add(key);
+    }
+    images += Math.min(4, keys.size);
+  }
+  const groups = Math.ceil(images / REDRAW_GROUP_SIZE);
+  return { images, groups, credits: groups * REDRAW_CREDITS_PER_GROUP };
 }
 
 /** 原链接：只放行 http(s)，避免 javascript: 等危险地址。 */
@@ -336,6 +471,11 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
   const [results, setResults] = useState<SubmitResult[]>([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  /** 提交前 SKU 规格图可用性检测的状态（对齐 AI 处理设置页）。 */
+  const [skuResults, setSkuResults] = useState<Record<number, DraftSkuAvailabilityItem>>({});
+  const [skuCheckBusy, setSkuCheckBusy] = useState(false);
+  const [skuCheckError, setSkuCheckError] = useState('');
+  const [skuCheckProgress, setSkuCheckProgress] = useState({ done: 0, total: 0 });
   /** 当前打开「管理 SKU」抽屉的草稿；null = 关闭。 */
   const [skuDraftId, setSkuDraftId] = useState<number | null>(null);
   // 草稿池请求序号：快速切换批次时只采纳最后一次响应，避免旧响应覆盖新列表。
@@ -625,6 +765,35 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
     void loadBatches();
   };
 
+  /**
+   * 提交前对本次所选链接跑「SKU 规格图可用性检测」（对齐 AI 处理设置页）：
+   * 分批调用后端并逐批推进进度；返回本次检测到的每个草稿的结论（失败/漏检的不含）。
+   * 任一失败抛错，由调用方决定是阻断还是带不检测兜底继续。
+   */
+  const runSkuAvailabilityCheck = async (draftIds: number[]) => {
+    const collected: Record<number, DraftSkuAvailabilityItem> = {};
+    if (!draftIds.length) return collected;
+    setSkuCheckBusy(true);
+    setSkuCheckError('');
+    setSkuResults({});
+    setSkuCheckProgress({ done: 0, total: draftIds.length });
+    try {
+      for (let offset = 0; offset < draftIds.length; offset += SKU_CHECK_BATCH_SIZE) {
+        const chunk = draftIds.slice(offset, offset + SKU_CHECK_BATCH_SIZE);
+        const data = await checkDraftSkuAvailability(ctx, chunk, false, false, false);
+        for (const item of data.results) collected[item.draft_id] = item;
+        setSkuResults({ ...collected });
+        setSkuCheckProgress({
+          done: Math.min(offset + SKU_CHECK_BATCH_SIZE, draftIds.length),
+          total: draftIds.length,
+        });
+      }
+      return collected;
+    } finally {
+      setSkuCheckBusy(false);
+    }
+  };
+
   const start = async () => {
     if (submitting) return;
     const allowedTemplates = new Set<string>(templatesForMode(mode).map((item) => item.key));
@@ -661,6 +830,41 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
     setError('');
     setNotice('');
     setResults([]);
+    // 提交前对本次所选链接跑 SKU 规格图可用性检测（与 AI 处理设置页对齐）：
+    // 检测结论随提交下发 variant_image_classification / exclusions，任务完成即可按整批
+    // 链接规划并预热 SKU 重绘图。检测失败不阻断提交——退回「不检测」口径（全用主图兜底）。
+    const allSelectedIds = Array.from(
+      new Set(entries.flatMap((entry) => entry.ids)),
+    );
+    let skuResultsLocal: Record<number, DraftSkuAvailabilityItem> = skuResults;
+    try {
+      skuResultsLocal = await runSkuAvailabilityCheck(allSelectedIds);
+    } catch (cause) {
+      skuResultsLocal = {};
+      setSkuCheckError(cause instanceof Error ? cause.message : 'SKU 规格图检测失败');
+    }
+    const skuPlan = buildSkuPlan(allSelectedIds, skuResultsLocal, { optimizeSku: true });
+    // 处理前提醒本批次 SKU 图 AI 重绘规模：每 4 张一组，额外计费 2 积分/组。
+    const draftsById = new Map(drafts.map((draft) => [draft.id, draft]));
+    const redraw = estimateSkuRedraw(
+      allSelectedIds,
+      skuResultsLocal,
+      skuPlan.classification,
+      skuPlan.exclusions,
+      draftsById,
+    );
+    if (redraw.images > 0) {
+      const confirmed = window.confirm(
+        `本批次需重做 ${redraw.images} 张 SKU 图（单张或不足 ${REDRAW_GROUP_SIZE} 张也按 4 宫格出图，空白格自动留白）。\n`
+        + `每重做 ${REDRAW_GROUP_SIZE} 张为一组，额外计费 ${REDRAW_CREDITS_PER_GROUP} 积分：共 ${redraw.groups} 组，合计 ${redraw.credits} 积分。\n\n`
+        + '确认继续提交精选处理？',
+      );
+      if (!confirmed) {
+        setSubmitting(false);
+        setNotice('已暂缓提交：本次 SKU 图 AI 重绘需要确认额外积分后再继续。');
+        return;
+      }
+    }
     const collected: SubmitResult[] = [];
     for (const entry of entries) {
       const body = {
@@ -679,6 +883,12 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
         marketing_mode: mode,
         image_generation_count: 4,
         max_parallel_drafts: 8,
+        // SKU 规格图可用性分流（与 AI 处理设置页完全一致）：
+        // classification 决定每个链接用规格原图 / 主图 / 自动；exclusions 剔除含中文变种；
+        // strict_sku_source 决定非 1:1 / 偏小规格原图是规范化还是回退主图。
+        variant_image_classification: skuPlan.classification,
+        variant_image_exclusions: skuPlan.exclusions,
+        strict_sku_source: false,
       };
       const signature = JSON.stringify({
         key: entry.scheme.key,
@@ -688,6 +898,8 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
         styleTemplate: entry.scheme.styleTemplate,
         keyInfo: entry.scheme.keyInfo.trim(),
         mode,
+        // 检测分流结论也纳入签名：同一批商品重新检测出不同结论时不能复用旧幂等键。
+        sku: entry.ids.map((id) => ({ id, m: skuPlan.classification[id], x: skuPlan.exclusions[id] || [] })),
       });
       const idempotencyKey =
         submitKeysRef.current.get(signature)
@@ -757,7 +969,7 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
 
       {banner && <div className={`pm-banner${error ? ' is-error' : ''}`}>{banner}</div>}
 
-      <ProductDataImportBlock block={BLOCK_COLLECT} title="精品处理素材导入" />
+      <ProductDataImportBlock block={BLOCK_COLLECT} title="精品处理素材导入" isActive={isActive} />
 
       {results.length > 0 && (
         <div className="pm-results">
@@ -970,8 +1182,15 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
             disabled={!totalSelected || totalSelected > MAX_MARKETING_PRODUCTS || submitting}
             onClick={() => void start()}
           >
-            {submitting ? '提交中…' : `开始精选（共 ${totalSelected} 个商品 / ${totalImages} 张图）`}
+            {submitting
+              ? (skuCheckBusy && skuCheckProgress.total > 0
+                ? `检测 SKU 规格图 ${skuCheckProgress.done}/${skuCheckProgress.total}…`
+                : '提交中…')
+              : `开始精选（共 ${totalSelected} 个商品 / ${totalImages} 张图）`}
           </button>
+          {skuCheckError && (
+            <p className="pm-processing-notice is-error">SKU 规格图检测失败（已跳过，本次按主图兜底）：{skuCheckError}</p>
+          )}
 
           <div className="pm-schemes" role="tablist" aria-label="配置方案">
             {schemes.map((scheme) => (

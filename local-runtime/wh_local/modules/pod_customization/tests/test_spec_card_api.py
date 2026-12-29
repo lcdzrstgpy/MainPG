@@ -468,8 +468,8 @@ def test_spec_card_reprint_replaces_only_the_hero_publication(tmp_path: Path) ->
     # 新卡片图入库（每款一张），并只替换 publications 里的 hero 指针。
     cards = _assets_of_kind(service, CARD_KIND)
     assert len(cards) == cards_before + 2
-    assert {_published_digest(after_urls[(index, "hero")]) for index in (1, 2)} == {
-        card["sha256"][:12] for card in cards[-2:]
+    assert {after_urls[(index, "hero")] for index in (1, 2)} == {
+        f"/api/pod-customization/assets/{card['asset_id']}" for card in cards[-2:]
     }
     counts_after = _table_counts(service)
     assert counts_after["pod_customization_generation_calls"] == before_counts["pod_customization_generation_calls"]

@@ -30,6 +30,12 @@ import type {
 import { registerRunningTask } from '../../../shared/runtime/taskActivity';
 import { SYSTEM_BACKGROUNDS, backgroundAssetUrl, backgroundById } from '../data/backgroundTemplates';
 import { REDRAW_CREDITS_PER_GROUP, REDRAW_GROUP_SIZE } from '../utils/skuRedraw';
+import {
+  formatPoints,
+  useProcessingPricing,
+  useTaskActualPoints,
+  type ProcessingPricing,
+} from '../data/useProcessingPricing';
 import '../styles/ProductProcessingVerifyPage.css';
 
 const IMAGE_LAYER_OPTION_KEYS: Record<
@@ -72,8 +78,19 @@ const FAILURE_CLASS_LABELS: Record<string, string> = {
   source_material_insufficient: '原始素材不足',
 };
 
-const RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；按 35-45 积分/条计费，无论最终成功或失败均会扣费';
-const MARKETING_RETRY_HINT = '重新制作可能重做已有版式，并非只补缺图；精选处理按 40 积分/条计费，手动重试无论最终成功或失败均按全额扣费';
+/** 精选处理一口价兜底：服务端 pricing.features 未下发 marketing_images 时使用。 */
+const MARKETING_FALLBACK_POINTS = 40;
+
+function buildRetryHint(marketingTask: boolean, pricing: ProcessingPricing | null): string {
+  if (marketingTask) {
+    const points = pricing?.marketingPoints ?? MARKETING_FALLBACK_POINTS;
+    return `重新制作可能重做已有版式，并非只补缺图；精选处理按 ${formatPoints(points)} 积分/条计费，手动重试无论最终成功或失败均按全额扣费`;
+  }
+  const priceText = pricing
+    ? `按 ${formatPoints(pricing.productLinkMin)}-${formatPoints(pricing.productLinkMax)} 积分/条计费`
+    : '按 35-45 积分/条计费';
+  return `重新制作可能重做已有版式，并非只补缺图；${priceText}，无论最终成功或失败均会扣费`;
+}
 
 function hasTaskResultImages(items: TaskOutputsResponse['items']): boolean {
   return items.some(({ result }) =>
@@ -288,6 +305,8 @@ function useSmoothProgress(target: number): number {
 
 export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, initialPremiumDraftIds, initialSkuCount, initialOptions, onOpenPrecheck, onTaskStarted, onBackToDraftPool, isActive = true }: Props) {
   const ctx = api();
+  // 服务端实时单价（billing/summary）：用于重试确认等扣费提示，不写死价格。
+  const pricing = useProcessingPricing();
   // 处理参数全部为系统默认（范围全开、全部数量、8 线程并行、自动补跑等），
   // 精简设置界面后不再向用户暴露这些项；仅站点 / 语言 / 构图模板 / 批次生图组合可选。
   const [options, setOptions] = useState<ProductProcessingOptions>(() =>
@@ -597,6 +616,8 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const taskDone = batch
     ? ['completed', 'partial_failure', 'failed', 'cancelled'].includes(batch.task.status) && !autoRepullRunning
     : false;
+  // 本任务在服务端已结算的实际扣费（billing/usage 按 task 汇总 charged_points）。
+  const actualPoints = useTaskActualPoints(batch?.task_id ?? null, taskDone);
   const progress = taskDone
     ? 100
     : batchTotal > 0
@@ -1216,12 +1237,12 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   };
 
   // 重新处理失败/待确认项：以这些草稿为新的批次重新走处理流水线（async_mode 后台执行）。
-  // 手动重试 = 付费重试：普通处理按 35-45 积分/条、精选处理按 40 积分/条全额计费，提交前需确认。
+  // 手动重试 = 付费重试：单价取服务端 billing/summary（普通处理按 product_link 区间、精选处理按一口价），提交前需确认。
   const marketingTask = Boolean(
     options.marketingImages
     || (batch?.task?.metadata?.settings as Record<string, unknown> | undefined)?.marketing_images,
   );
-  const retryHint = marketingTask ? MARKETING_RETRY_HINT : RETRY_HINT;
+  const retryHint = buildRetryHint(marketingTask, pricing);
   const retryFailed = async (draftIds: number[]) => {
     if (!draftIds.length || !batch || batchProcessing || startInFlightRef.current) return;
     if (!window.confirm(`重新制作 ${draftIds.length} 条失败/待确认链接：${retryHint}，确认继续？`)) return;
@@ -1904,6 +1925,9 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   <div className="verify-count">待确认 <b>{batch.attention_required_count}</b></div>
                   <div className="verify-count">技术可重试 <b>{batch.technical_retryable_count}</b></div>
                   <div className="verify-count">配置阻断 <b>{batch.configuration_blocked_count}</b></div>
+                  {actualPoints != null && (
+                    <div className="verify-count">实际扣除 <b>{formatPoints(actualPoints)}</b> 积分</div>
+                  )}
                 </div>
                 )}
                 {!taskActive && marketingWarnings.length > 0 && (

@@ -288,12 +288,16 @@ def test_main_image_then_three_derived_panels(tmp_path: Path) -> None:
             assert "Create one square 2x2" not in request.prompt
             assert request.attempt == 1
 
-        published_roles = sorted(role for _ns, role in runtime.publications)
-        assert published_roles == ["detail_a", "detail_b", "hero", "lifestyle"]
+        assert runtime.publications == []
 
         stored = service.get_batch(actor, batch["id"])
         assert stored["status"] == "completed"
-        assert len([item for item in stored["items"] if item["style_index"] == 1]) == 4
+        style_items = [item for item in stored["items"] if item["style_index"] == 1]
+        assert len(style_items) == 4
+        assert all(
+            item["public_url"].startswith("/api/pod-customization/assets/")
+            for item in style_items
+        )
 
         # 调用级快照 = 本次真实提交的 4 个单面板提示词。
         with service.repository._connect() as connection:
@@ -362,7 +366,7 @@ def test_derived_panel_failure_retries_on_the_second_attempt(tmp_path: Path) -> 
         assert seen[(1, 2)] == {1, 2}
         assert seen[(1, 3)] == {1}
         assert seen[(1, 4)] == {1}
-        assert len(runtime.publications) == 4
+        assert runtime.publications == []
         assert service.get_batch(actor, batch["id"])["status"] == "completed"
     finally:
         service.close()

@@ -39,7 +39,7 @@ const FINISHED_KEEP_MS = 5 * 60 * 1000;
 
 type Overview = { items: ActiveTaskItem[]; finished: FinishedTaskItem[] };
 
-async function fetchOverview(): Promise<Overview | null> {
+async function fetchOverview(signal?: AbortSignal): Promise<Overview | null> {
   try {
     const account = getAuthAccount<{ workspace_id?: string; workspace_code?: string }>() ?? {};
     const headers: Record<string, string> = {
@@ -47,7 +47,7 @@ async function fetchOverview(): Promise<Overview | null> {
     };
     const token = getAuthToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const response = await fetch(apiUrl("/api/tasks/active-overview"), { headers });
+    const response = await fetch(apiUrl("/api/tasks/active-overview"), { headers, signal });
     // 请求失败返回 null（≠ 空列表）：空列表意味着「确实没任务了」，
     // 而网络抖动 / 5xx / 未登录不该被解读成任务消失，否则按钮会闪。
     if (!response.ok) return null;
@@ -92,12 +92,34 @@ export function useActiveTasks(enabled = true) {
       return;
     }
     let cancelled = false;
+    let timer: number | undefined;
+    let controller: AbortController | null = null;
+    let inFlight = false;
+    let failures = 0;
+
+    const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void tick(), delay);
+    };
 
     const tick = async () => {
-      if (document.hidden) return;
-      const next = await fetchOverview();
-      // 拿不到数据就保持原样：不清空、不更新快照，下一轮再试。
-      if (cancelled || next === null) return;
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 12_000);
+      const next = await fetchOverview(controller.signal).finally(() => {
+        window.clearTimeout(timeout);
+        inFlight = false;
+      });
+      if (cancelled) return;
+      if (next === null) {
+        // 失败退避：连续失败 8s→16s→20s（上限 20s），不把失败请求越堆越多。
+        failures += 1;
+        schedule(Math.min(POLL_MS * 2 ** failures, 20_000));
+        return;
+      }
+      failures = 0;
+      schedule(POLL_MS);
 
       const currentKeys = new Set(next.items.map((item) => item.key));
       const prevKeys = prevKeysRef.current;
@@ -125,7 +147,6 @@ export function useActiveTasks(enabled = true) {
     };
 
     void tick();
-    const timer = window.setInterval(tick, POLL_MS);
     // 从后台切回前台时立刻补一次，避免最长 4 秒的滞后。
     const onVisible = () => {
       if (!document.hidden) void tick();
@@ -134,7 +155,8 @@ export function useActiveTasks(enabled = true) {
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      controller?.abort();
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [enabled]);

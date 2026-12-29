@@ -1182,6 +1182,36 @@ class ProductProcessingRepository:
                 row.updated_at = now
             return [row.id for row in rows]
 
+    def list_direct_channel_drafts(
+        self,
+        workspace_id: str = "local",
+        *,
+        channel: str = "direct_link",
+        limit: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """列出「直接上架」的草稿（成品库直链采集来源）。
+
+        草稿池里点「直接上架」只改 raw_payload.collection_channel，不动 status
+        （这批商品本来就不需要 AI 处理，草稿池里还要能继续看到/管理），
+        所以这里按 channel 读、排除已删除，状态不限。
+        """
+        with self.database.sessions() as session:
+            rows = session.scalars(
+                select(ProductDraftRow)
+                .where(
+                    ProductDraftRow.workspace_id == workspace_id,
+                    ProductDraftRow.status != "deleted",
+                    ProductDraftRow.raw_payload_json.like(f'%"{channel}"%'),
+                )
+                .order_by(ProductDraftRow.updated_at.desc(), ProductDraftRow.id.desc())
+                .limit(max(1, int(limit)))
+            ).all()
+            return [
+                self._draft(row)
+                for row in rows
+                if str(loads(row.raw_payload_json, {}).get("collection_channel") or "") == channel
+            ]
+
     def update_draft(
         self,
         draft_id: int,
@@ -2148,6 +2178,41 @@ class ProductProcessingRepository:
             if workspace_id is not None:
                 statement = statement.where(ProcessingTaskRow.workspace_id == workspace_id)
             return [self._task(row) for row in session.scalars(statement).all()]
+
+    def active_task_summaries(self, workspace_id: str | None = None) -> list[dict[str, Any]]:
+        """活跃任务的轻量摘要：**不加载 items**，供顶部进度总览高频轮询使用。"""
+        with self.database.sessions() as session:
+            statement = (
+                select(
+                    ProcessingTaskRow.id,
+                    ProcessingTaskRow.title,
+                    ProcessingTaskRow.status,
+                    ProcessingTaskRow.total_count,
+                    ProcessingTaskRow.success_count,
+                    ProcessingTaskRow.failed_count,
+                    ProcessingTaskRow.skipped_count,
+                    ProcessingTaskRow.updated_at,
+                )
+                .where(ProcessingTaskRow.status.in_(("queued", "running")))
+                .order_by(ProcessingTaskRow.id)
+            )
+            if workspace_id is not None:
+                statement = statement.where(ProcessingTaskRow.workspace_id == workspace_id)
+            rows = session.execute(statement).all()
+        return [
+            {
+                "id": int(row.id),
+                "task_id": int(row.id),
+                "title": row.title or "",
+                "status": row.status or "",
+                "total_count": int(row.total_count or 0),
+                "success_count": int(row.success_count or 0),
+                "failed_count": int(row.failed_count or 0),
+                "skipped_count": int(row.skipped_count or 0),
+                "updated_at": row.updated_at or "",
+            }
+            for row in rows
+        ]
 
     def active_tasks(self, workspace_id: str | None = None) -> list[dict[str, Any]]:
         """枚举仍在处理中的任务（queued / running），用于「关闭前取消」。"""

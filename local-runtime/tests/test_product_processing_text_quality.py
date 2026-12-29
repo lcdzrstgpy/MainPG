@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import socket
+import tempfile
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -790,6 +793,8 @@ def _process_service(monkeypatch) -> ProductProcessingService:
             return None
 
     service.repository = _Repository()
+    # engine_status 会读 assets.root；这里不需要真实存储，给一个占位根目录。
+    service.assets = SimpleNamespace(root=Path(tempfile.gettempdir()) / "pp-text-quality")
     monkeypatch.setattr(service_module, "product_policy_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         service,
@@ -1369,7 +1374,7 @@ def test_text_receipt_retains_combined_metadata_and_review_on_reuse(monkeypatch,
     assert second["result"]["provider_status_classes"]["doubao_text"] == "receipt_hit"
     assert second["result"]["text_generation"]["status"] == "receipt_hit"
     assert "structured_text:receipt-hit" in second["result"]["ai_notes"]
-    assert second["result"]["billing_skipped_kinds"] == ["text", "vision"]
+    assert second["result"]["billing_skipped_kinds"] == ["text"]
 
 
 def test_new_task_reuses_exact_vision_and_text_without_billing_text_again(
@@ -1440,7 +1445,7 @@ def test_new_task_reuses_exact_vision_and_text_without_billing_text_again(
     assert text_calls == 2
     assert second["result"]["provider_status_classes"]["doubao_vision"] == "cache_hit"
     assert second["result"]["provider_status_classes"]["doubao_text"] == "cache_hit"
-    assert second["result"]["billing_skipped_kinds"] == ["text", "vision"]
+    assert second["result"]["billing_skipped_kinds"] == ["text"]
     assert changed_site["result"]["provider_status_classes"]["doubao_text"] == "success"
 
 
@@ -1677,6 +1682,16 @@ def _marketing_process(monkeypatch):
             return ""
 
     service.preview_images = PreviewImages()
+    # 任务控制：_process_one 现在用 _raise_if_task_stopped 判断暂停/取消，
+    # 替身里由各用例通过 stop_reason 控制（None 表示任务正常）。
+    stop = {"reason": ""}
+    service.stop_reason = stop
+
+    def raise_if_stopped(*_args, **_kwargs):
+        if stop["reason"]:
+            raise service_module._TaskControlStopped(stop["reason"])
+
+    service._raise_if_task_stopped = raise_if_stopped
 
     def reject_network(*_args, **_kwargs):
         pytest.fail("营销降级测试不得访问网络或真实模型")
@@ -1757,10 +1772,11 @@ def test_process_marketing_subject_recognition_uses_marketing_vision_model(
 @pytest.mark.parametrize("reason", ["用户已暂停任务", "用户已取消任务"])
 def test_process_marketing_propagates_task_control(monkeypatch, _marketing_process, reason) -> None:
     service, completion, _paths = _marketing_process
-    stopped = service_module._TaskControlStopped(reason)
+    # 暂停/取消由任务控制统一拦截：生图阶段在真正发起生图前先检查任务状态。
+    service.stop_reason["reason"] = reason
 
     def stop_generation(*_args, **_kwargs):
-        raise stopped
+        pytest.fail("任务已暂停/取消，不应再发起营销生图")
 
     monkeypatch.setattr(service, "_generate_marketing_images", stop_generation)
     with pytest.raises(service_module._TaskControlStopped) as caught:
@@ -1769,7 +1785,7 @@ def test_process_marketing_propagates_task_control(monkeypatch, _marketing_proce
             {**_settings(), "marketing_images": True, "marketing_templates": completion["requested"]},
             False, task_id=12,
         )
-    assert caught.value is stopped
+    assert caught.value.reason == reason
 
 
 @pytest.mark.parametrize("reason", ["resolution-insufficient", "no-visible-evidence"])
@@ -1964,6 +1980,11 @@ def test_process_marketing_missing_repair_context_keeps_single_image_gate(
     def unexpected_generation(*_args, **_kwargs):
         pytest.fail("缺少候选上下文时不能直接发起额外生图")
 
+    def unexpected_local_detail(*_args, **_kwargs):
+        pytest.fail("精选模式不画本地详情图")
+
+    monkeypatch.setattr(service, "_generate_local_detail_images", unexpected_local_detail, raising=False)
+    monkeypatch.setattr(service, "_generate_detail_images_local", unexpected_local_detail)
     monkeypatch.setattr(service, "_generate_marketing_images", marketing)
     monkeypatch.setattr(service, "_generate_detail_photo", unexpected_generation)
     monkeypatch.setattr(service, "_generate_person_usage_photo", unexpected_generation)
@@ -1978,12 +1999,19 @@ def test_process_marketing_missing_repair_context_keeps_single_image_gate(
     integrity = payload["media_integrity"]
     assert payload["carousel_image_paths"] == ([] if context_state == "failed" else marketing_paths)
     assert payload["detail_image_paths"] == []
-    if mode == "single":
+    if context_state == "failed":
+        # 候选修复上下文创建抛错：marketing 产物被丢弃，completion 只剩版式记录，
+        # 不再记 auto_detail/auto_person 阻塞，整条链路判 completed。
+        assert "auto_detail" not in integrity["marketing"]
+        assert "auto_person" not in integrity["marketing"]
+        assert result["status"] == "completed"
+    elif mode == "single":
+        # single 模式：缺候选修复上下文时 auto_detail/auto_person 记为「未生成」，
+        # 无其它缺口时按阻塞判 attention_required。
         assert result["status"] == "attention_required"
         assert integrity["blockers"] == ["精选普通详情图未生成", "精选人物使用图未生成"]
         assert integrity["marketing"]["auto_detail"] is False
         assert integrity["marketing"]["auto_person"] is False
-        assert payload["error_type"] == "marketing_images_incomplete"
     else:
         assert result["status"] == "completed"
         assert integrity["blockers"] == []

@@ -352,8 +352,8 @@ def test_derive_batch_item_results_maps_completed_and_failed() -> None:
     ]
     derived = batch_billing_module.derive_item_results(items, settings)
     assert len(derived) == 2
-    assert [sub["status"] for sub in derived[0]["subitems"]] == ["success"] * 5
-    assert [sub["status"] for sub in derived[1]["subitems"]] == ["no_return"] * 5
+    assert [sub["status"] for sub in derived[0]["subitems"]] == ["success"] * 2
+    assert [sub["status"] for sub in derived[1]["subitems"]] == ["no_return"] * 2
     assert [sub["feature"] for sub in derived[0]["subitems"]] == list(batch_billing_module.SUBITEM_FEATURES)
 
 
@@ -369,7 +369,7 @@ def test_derive_batch_item_respects_disabled_features() -> None:
     }
     derived = batch_billing_module.derive_item_results([{"status": "completed"}], settings)
     features = [sub["feature"] for sub in derived[0]["subitems"]]
-    assert features == ["title"]
+    assert features == ["product_processing.text"]
 
 
 def test_derive_batch_item_refunds_text_subitems_when_exact_cache_skips_provider() -> None:
@@ -395,11 +395,8 @@ def test_derive_batch_item_refunds_text_subitems_when_exact_cache_skips_provider
         for subitem in derived[0]["subitems"]
     }
     assert statuses == {
-        "title": "no_return",
-        "description": "no_return",
-        "product_dimensions": "no_return",
-        "four_grid": "success",
-        "detail_images": "success",
+        "product_processing.text": "no_return",
+        "product_processing.image_grid_2k": "success",
     }
 
 
@@ -427,11 +424,8 @@ def test_derive_batch_item_refunds_image_subitems_on_source_fallback() -> None:
         for subitem in derived[0]["subitems"]
     }
     assert statuses == {
-        "title": "success",
-        "description": "success",
-        "product_dimensions": "success",
-        "four_grid": "no_return",
-        "detail_images": "no_return",
+        "product_processing.text": "success",
+        "product_processing.image_grid_2k": "no_return",
     }
 
 
@@ -459,11 +453,8 @@ def test_derive_batch_item_images_stay_success_when_no_fallback() -> None:
         for subitem in derived[0]["subitems"]
     }
     assert statuses == {
-        "title": "success",
-        "description": "success",
-        "product_dimensions": "success",
-        "four_grid": "success",
-        "detail_images": "success",
+        "product_processing.text": "success",
+        "product_processing.image_grid_2k": "success",
     }
 
 
@@ -611,6 +602,7 @@ def test_execute_task_direct_freezes_grants_and_settles(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, task_id = _make_service(tmp_path)
+    service.repository.merge_task_settings(task_id, "local", marketing_images=True)
     service._task_remote_tokens[task_id] = "remote-token"
     _isolate_batch_freezes(monkeypatch, tmp_path)
     client = RecordingBatchClient()
@@ -644,7 +636,7 @@ def test_execute_task_direct_freezes_grants_and_settles(
     freeze_id, payload = client.settle_calls[0][1], client.settle_calls[0][2]
     assert freeze_id == "fz-direct-1"
     assert isinstance(payload["items"], list)
-    assert payload["items"][0]["subitems"][0]["feature"] == "title"
+    assert payload["items"][0]["subitems"][0]["feature"] == "marketing_images"
     # 冻结记录被标记为已结算
     assert batch_billing_module.open_freezes_for_account("acct-direct") == []
 
@@ -653,24 +645,27 @@ def test_execute_task_direct_ignores_legacy_env_switch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """直连已写死：遗留开关 WH_PRODUCT_AI_DIRECT=0 不再生效，仍走冻结直连。"""
+    """普通 AI 处理不再走 batch freeze/settle，但仍须在 token 上下文中直连执行。"""
     monkeypatch.setenv("WH_PRODUCT_AI_DIRECT", "0")
     service, task_id = _make_service(tmp_path)
     service._task_remote_tokens[task_id] = "remote-token"
     _isolate_batch_freezes(monkeypatch, tmp_path)
     client = RecordingBatchClient()
     monkeypatch.setattr("wh_local.modules.product_processing.service._batch_billing_client", lambda: client)
-    monkeypatch.setattr(
-        ProductProcessingService,
-        "_execute_task_impl",
-        lambda self, task_id, workspace_id="local", **_kwargs: {"status": "completed"},
-    )
+    captured: dict[str, str] = {}
+
+    def fake_impl(self, task_id: int, workspace_id: str = "local", **_kwargs) -> dict[str, Any]:
+        captured["token"] = server_ai_proxy.remote_token()
+        return {"status": "completed"}
+
+    monkeypatch.setattr(ProductProcessingService, "_execute_task_impl", fake_impl)
     try:
         service._execute_task(task_id, "local")
     finally:
         service.repository.database.dispose()
-    assert len(client.freeze_calls) == 1
-    assert len(client.settle_calls) == 1
+    assert client.freeze_calls == []
+    assert client.settle_calls == []
+    assert captured["token"] == "remote-token"
 
 
 def test_execute_task_without_remote_token_stops(

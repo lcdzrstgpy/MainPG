@@ -1050,20 +1050,33 @@
   --float-x: 4px;
   --float-y: 7px;
   --float-duration: 12.5s;
-  /* 与敏感词气泡同一套「高光 + 淡色 + 深内阴影」配比，只是把粉换成青：
-     页面底色本来就淡，太透的球面会被网格吞掉，看起来像没有背景。 */
+  /* 与三个大球同一套球面：左上高光 + 底部内阴影 + 外投影，底下压一张秤台实景图，
+     图片透出来，所以这里不再用整块色底盖住（那正是之前看起来“没有背景”的原因）。 */
   background:
-    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, .96), rgba(224, 249, 243, .6) 42%, rgba(158, 226, 209, .45) 70%),
-    linear-gradient(160deg, rgba(150, 222, 204, .5), rgba(92, 186, 164, .42));
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, .95), rgba(255, 255, 255, .28) 40%, rgba(214, 245, 236, .18) 68%);
   box-shadow:
-    inset 0 14px 24px -10px rgba(255, 255, 255, .95),
-    inset 0 -22px 36px -14px rgba(9, 96, 78, .34),
-    0 22px 42px -10px rgba(9, 96, 78, .26);
+    inset 0 18px 32px -12px rgba(255, 255, 255, .95),
+    inset 0 -30px 50px -18px rgba(9, 96, 78, .34),
+    0 30px 58px -10px rgba(9, 96, 78, .26),
+    0 10px 22px -10px rgba(16, 72, 102, .2);
+}
+/* 秤台图比大球的照片小一圈：小圆里再放大就糊了，给 opatic 稍高一点保证看得到秤台 */
+.collection-gate-orb--weight .collection-gate-orb-media img {
+  opacity: .82;
+  object-fit: contain;
+  padding: 9%;
+  filter: saturate(.98) drop-shadow(0 8px 12px rgba(12, 80, 66, .16));
+}
+.collection-gate-orb--weight:hover .collection-gate-orb-media img:first-child,
+.collection-gate-orb--weight:focus-visible .collection-gate-orb-media img:first-child {
+  opacity: .95;
 }
 .collection-gate-orb--weight .collection-gate-orb-body {
   padding: 8%;
   gap: 2px;
-  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, .88), rgba(236, 253, 248, .62) 60%, transparent 78%);
+  /* 底衬放很淡：中间要透出秤台图，文字靠 text-shadow 保住可读性 */
+  background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, .5), rgba(255, 255, 255, .18) 58%, transparent 76%);
+  text-shadow: 0 1px 2px rgba(255, 255, 255, .9), 0 0 8px rgba(255, 255, 255, .7);
 }
 .collection-gate-orb--weight .collection-gate-orb-body .iconfont { font-size: 1.25rem; color: #0d6b4d; }
 .collection-gate-orb--weight .collection-gate-orb-body strong { font-size: .92rem; color: #0b3d30; }
@@ -1417,6 +1430,8 @@
   .collection-gate-orb--sensitive,
   .collection-gate-orb--weight { width: 100%; min-height: 64px; aspect-ratio: auto; border-radius: 18px; }
   .collection-gate-orb--weight { background: linear-gradient(135deg, #e8faf3, #c9efe1); }
+  /* 整行模式下秤台图不收进列表卡片，避免拉伸铺满 */
+  .collection-gate-orb--weight .collection-gate-orb-media { display: none; }
   .collection-gate-orb--weight .collection-gate-orb-body {
     background: linear-gradient(135deg, rgba(255, 255, 255, .96), rgba(240, 252, 247, .9));
     border-radius: 18px;
