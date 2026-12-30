@@ -370,8 +370,12 @@ def prepare_detail_sources(
     vision_pool = None
     if candidate_index:
         vision_pool = ThreadPoolExecutor(max_workers=1)
+        from contextvars import copy_context  # noqa: PLC0415
+
         vision_future = vision_pool.submit(
-            _scene_meta, [contents[index] for index in candidate_index[:_VISION_IMAGES]]
+            copy_context().run,
+            _scene_meta,
+            [contents[index] for index in candidate_index[:_VISION_IMAGES]],
         )
     try:
         ocr = _ocr_contents(contents)

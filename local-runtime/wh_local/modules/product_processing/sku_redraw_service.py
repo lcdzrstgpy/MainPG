@@ -123,8 +123,11 @@ class SkuRedrawService:
         )
         results: dict[tuple[int, str], str] = {}
         try:
+            from contextvars import copy_context  # noqa: PLC0415
+
             futures = {
                 pool.submit(
+                    copy_context().run,
                     self._ensure_group,
                     group,
                     workspace_id=workspace_id,

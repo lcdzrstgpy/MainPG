@@ -24026,10 +24026,17 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if image_provider is not None:
             doubles = risky_design_shape(title, photo)
             with ThreadPoolExecutor(max_workers=4) as pool:
-                main_futures = [pool.submit(_ai, "main")]
+                main_futures = [_submit_with_context(pool, _ai, "main")]
                 if doubles:
-                    main_futures.extend([pool.submit(_ai, "main"), pool.submit(_ai, "main")])
-                scene_future = pool.submit(_ai, "scene") if need_scene else None
+                    main_futures.extend(
+                        [
+                            _submit_with_context(pool, _ai, "main"),
+                            _submit_with_context(pool, _ai, "main"),
+                        ]
+                    )
+                scene_future = (
+                    _submit_with_context(pool, _ai, "scene") if need_scene else None
+                )
                 candidates = [future.result() for future in main_futures]
                 if scene_future is not None:
                     scene_photo = scene_future.result()
@@ -24390,7 +24397,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             from .domain.design_detail_source import prepare_detail_sources  # noqa: PLC0415
 
             _detail_pool = ThreadPoolExecutor(max_workers=1)
-            _detail_future = _detail_pool.submit(
+            _detail_future = _submit_with_context(
+                _detail_pool,
                 prepare_detail_sources,
                 list(detail_image_urls),
                 title=title,
@@ -24415,7 +24423,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 key_info=key_info,
                 seed=str(title or ""),
             )
-            _hint_future = _prep_pool.submit(
+            _hint_future = _submit_with_context(
+                _prep_pool,
                 self._designer_refine_hint,
                 prepared_plan,
                 title=title,
@@ -24423,7 +24432,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 key_info=key_info,
                 ai_notes=ai_notes,
             )
-            _copy_future = _prep_pool.submit(
+            _copy_future = _submit_with_context(
+                _prep_pool,
                 self._marketing_copy,
                 title,
                 category,
@@ -24456,7 +24466,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             # 判定异常按“有人”处理，保守保证成品图不出现人像。
             with ThreadPoolExecutor(max_workers=min(4, len(_unique))) as _gate_pool:
                 _gate_futures = [
-                    _gate_pool.submit(
+                    _submit_with_context(
+                        _gate_pool,
                         self._marketing_has_person_vision,
                         photo,
                         ai_notes=ai_notes,
