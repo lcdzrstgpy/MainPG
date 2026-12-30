@@ -16,7 +16,10 @@ param(
     # When PatchFromDir is set, build_installer.ps1 also produces the signed
     # patch-manifest.json plus the changed files under dist\patch-<Version>.
     [string]$PatchFromDir = "",
-    [string]$PatchBaseUrl = ""
+    [string]$PatchBaseUrl = "",
+    # Fast iteration mode for small hotfixes: reuse built ClipForge artifact,
+    # keep PyInstaller cache, and skip the unused portable zip.
+    [switch]$Fast
 )
 
 $ErrorActionPreference = "Stop"
@@ -121,20 +124,34 @@ $clipforgePrepareScript = Join-Path $clipforgeRoot "scripts\prepare-mainpg-sidec
 # A dedicated publish root keeps the immutable artifact outside both the Next
 # build output and the vendored source tree, so `next build` can never clean it.
 $clipforgePublishRoot = Join-Path $PSScriptRoot "outputs\wh-local\clipforge"
-Push-Location $clipforgeRoot
-if ($env:CLIPFORGE_SKIP_INSTALL -ne "1") {
-    & $pnpmCommand.Source install --frozen-lockfile
-    if ($LASTEXITCODE -ne 0) { throw "ClipForge dependency installation failed" }
+$clipforgeCurrentPath = Join-Path $clipforgePublishRoot "current.json"
+$clipforgeReused = $false
+if ($Fast -and (Test-Path -LiteralPath $clipforgeCurrentPath -PathType Leaf)) {
+    $clipforgeCurrent = Get-Content -LiteralPath $clipforgeCurrentPath -Raw | ConvertFrom-Json
+    $clipforgePublishedApp = Join-Path $clipforgePublishRoot $clipforgeCurrent.relativePath
+    if (Test-Path -LiteralPath $clipforgePublishedApp -PathType Container) {
+        & $nodeCommand.Source $clipforgePrepareScript --verify-root $clipforgePublishedApp
+        if ($LASTEXITCODE -ne 0) { throw "ClipForge artifact verification failed" }
+        Write-Host "[build] fast mode: reusing existing ClipForge artifact"
+        $clipforgeReused = $true
+    }
 }
-& $pnpmCommand.Source build
-if ($LASTEXITCODE -ne 0) { throw "ClipForge build failed" }
-& $nodeCommand.Source $clipforgePrepareScript --output-root $clipforgePublishRoot
-if ($LASTEXITCODE -ne 0) { throw "ClipForge artifact publication failed" }
-$clipforgeCurrent = Get-Content -LiteralPath (Join-Path $clipforgePublishRoot "current.json") -Raw | ConvertFrom-Json
-$clipforgePublishedApp = Join-Path $clipforgePublishRoot $clipforgeCurrent.relativePath
-& $nodeCommand.Source $clipforgePrepareScript --verify-root $clipforgePublishedApp
-if ($LASTEXITCODE -ne 0) { throw "ClipForge artifact verification failed" }
-Pop-Location
+if (-not $clipforgeReused) {
+    Push-Location $clipforgeRoot
+    if ($env:CLIPFORGE_SKIP_INSTALL -ne "1") {
+        & $pnpmCommand.Source install --frozen-lockfile
+        if ($LASTEXITCODE -ne 0) { throw "ClipForge dependency installation failed" }
+    }
+    & $pnpmCommand.Source build
+    if ($LASTEXITCODE -ne 0) { throw "ClipForge build failed" }
+    & $nodeCommand.Source $clipforgePrepareScript --output-root $clipforgePublishRoot
+    if ($LASTEXITCODE -ne 0) { throw "ClipForge artifact publication failed" }
+    $clipforgeCurrent = Get-Content -LiteralPath $clipforgeCurrentPath -Raw | ConvertFrom-Json
+    $clipforgePublishedApp = Join-Path $clipforgePublishRoot $clipforgeCurrent.relativePath
+    & $nodeCommand.Source $clipforgePrepareScript --verify-root $clipforgePublishedApp
+    if ($LASTEXITCODE -ne 0) { throw "ClipForge artifact verification failed" }
+    Pop-Location
+}
 
 # 2. Ensure PyInstaller
 & $python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('PyInstaller') else 1)"
@@ -168,7 +185,9 @@ if ($LASTEXITCODE -ne 0) {
 
 # 4. PyInstaller bundle (onedir -> dist\MainPG)
 Write-Host "[build] running PyInstaller ..."
-& $python -m PyInstaller workbench.spec --noconfirm --clean
+$pyiArgs = @("workbench.spec", "--noconfirm")
+if (-not $Fast) { $pyiArgs += "--clean" }
+& $python -m PyInstaller @pyiArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
 $dist = Join-Path $PSScriptRoot "dist\MainPG"
@@ -472,11 +491,15 @@ if (Test-Path -LiteralPath $temuPlain -PathType Leaf) {
 }
 Write-Host "[build] no Temu provider credentials bundled (fetched from the customer center after login)"
 
-# 5. Pack a portable zip
-Write-Host "[build] creating portable zip ..."
-$zip = Join-Path $PSScriptRoot "dist\MainPG-portable-$Version.zip"
-if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+# 5. Pack a portable zip (skipped in fast mode; release only publishes the Setup exe)
+if ($Fast) {
+    Write-Host "[build] fast mode: skipping portable zip"
+} else {
+    Write-Host "[build] creating portable zip ..."
+    $zip = Join-Path $PSScriptRoot "dist\MainPG-portable-$Version.zip"
+    if (Test-Path $zip) { Remove-Item $zip }
+    Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+}
 
 # 6. Build the Setup installer with Inno Setup (creates desktop / start-menu shortcuts on install)
 Write-Host "[build] building Setup installer with Inno Setup ..."
