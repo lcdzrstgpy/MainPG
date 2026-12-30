@@ -715,6 +715,20 @@ class PluginOneBoundCaptureService:
         views = [_candidate_view(item) for item in items]
         return {"items": views, "total": len(views)}
 
+    def list_skipped(
+        self, *, actor_id: str, workspace_id: str, batch_id: str
+    ) -> Mapping[str, Any]:
+        """Return items skipped during capture (敏感词命中 / 超过重量上限等)，附原因。"""
+        if self._repository is None:
+            raise LookupError("persistent capture storage is unavailable")
+        self._require_persistent_batch(workspace_id, batch_id)
+        items = self._repository.skipped_items(batch_id)
+        views = [_skipped_item_view(item) for item in items]
+        counts: dict[str, int] = {}
+        for item in views:
+            counts[item["error_code"] or "skipped"] = counts.get(item["error_code"] or "skipped", 0) + 1
+        return {"items": views, "total": len(views), "reason_counts": counts}
+
     def _require_persistent_batch(self, workspace_id: str, batch_id: str) -> Mapping[str, Any]:
         if self._repository is None:
             raise LookupError("persistent capture storage is unavailable")
@@ -1305,6 +1319,15 @@ def register_plugin_onebound_capture_routes(
             except LookupError as error:
                 raise HTTPException(status_code=404, detail=str(error)) from error
 
+        @router.get(prefix + "/{batch_id}/skipped")
+        def list_persistent_skipped(batch_id: str, actor: DailySelectionActor = Depends(desktop_actor)) -> Mapping[str, Any]:
+            try:
+                return service.list_skipped(
+                    actor_id=actor.actor_id, workspace_id=actor.workspace_id, batch_id=batch_id,
+                )
+            except LookupError as error:
+                raise HTTPException(status_code=404, detail=str(error)) from error
+
         @router.get(prefix + "/{batch_id}/sku-repull/state")
         def get_plugin_sku_repull_state(batch_id: str, actor: DailySelectionActor = Depends(desktop_actor)) -> Mapping[str, Any]:
             try:
@@ -1464,6 +1487,19 @@ def _persisted_item_view(item: Mapping[str, Any]) -> Mapping[str, Any]:
         **item,
         "price_cny": _number_or_none((candidate or {}).get("price_cny")),
         "shop_name": str((candidate or {}).get("shop_name") or ""),
+    }
+
+
+def _skipped_item_view(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    """被剔除商品的展示视图：标题兜底 offer_id，并保留 error_code/error_message 作为原因。"""
+    source_title = str(item.get("source_title") or "").strip()
+    return {
+        "offer_id": str(item.get("offer_id") or ""),
+        "source_url": str(item.get("source_url") or ""),
+        "source_title": source_title or f"商品 {item.get('offer_id') or ''}",
+        "error_code": str(item.get("error_code") or ""),
+        "error_message": str(item.get("error_message") or ""),
+        "updated_at": str(item.get("updated_at") or ""),
     }
 
 

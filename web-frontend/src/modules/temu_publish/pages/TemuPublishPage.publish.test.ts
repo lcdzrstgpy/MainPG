@@ -2251,6 +2251,17 @@ test("成品带入要按 SKU 铺满变种表，不用用户再手填颜色/尺�
   assert.match(library, /variants: entry\.variants \?\? \[\]/);
 });
 
+test("直链成品只有规格值、缺变种明细时，进发布页自动按规格值铺满变种行", () => {
+  // 直链采集的成品可能只带了规格值列表（没有逐条 SKU 记录），
+  // 进发布页不能只显示 1 行空属性、等着用户手点「生成变种」。
+  const page = readFileSync(new URL("./TemuPublishPage.tsx", import.meta.url), "utf8");
+
+  assert.match(page, /const specColors = \(prefill\.specValues1 \?\? \[\]\)/);
+  assert.match(page, /if \(combos\.length > 1\) \{/);
+  assert.match(page, /weightG: skuFieldOf\(prefill, color, size, "weight_g", merged\.weightG\)/);
+  assert.match(page, /lengthCm: skuFieldOf\(prefill, color, size, "length_cm", merged\.lengthCm\)/);
+});
+
 test("外链商品图不能带 Referer：alicdn 会 403，缩略图全是空白", () => {
   // 实测：https://cbu01.alicdn.com/... 不带 Referer 返回 200(145KB)，
   // 带上 http://127.0.0.1:5173/ 直接 403 —— 浏览器 <img> 默认会带 Referer，

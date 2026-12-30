@@ -791,7 +791,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
     missing: Array<{ pid?: number; name?: string }>;
   } | null>(null);
   const [prefillInfo, setPrefillInfo] = useState<{
-    source?: "ai" | "pod";
+    source?: "ai" | "pod" | "direct";
     needsReview?: string[];
     specLabel?: string;
     title?: string;
@@ -1249,6 +1249,50 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
       (item) => item && (item.color || item.size || item.sku),
     );
     if (variants.length <= 1) {
+      // 变种明细缺失（或只有一条）但成品带了多个规格值时：按规格值铺出组合行，
+      // 与「生成变种」同一口径，避免进页面后只看到 1 行空属性、还要手动再生成。
+      const specColors = (prefill.specValues1 ?? []).map((value) => String(value ?? "").trim()).filter(Boolean);
+      const specSizes = (prefill.specValues2 ?? []).map((value) => String(value ?? "").trim()).filter(Boolean);
+      const combos = specColors.flatMap((color) =>
+        (specSizes.length ? specSizes : [""]).map((size) => ({ color, size })),
+      );
+      if (combos.length > 1) {
+        const only = variants[0];
+        return combos.map((combo, index) => {
+          const base = createVariantRow(whId, combo.color, combo.size, EMPTY_BATCH, index);
+          const merged = prefillToRow(base, prefill);
+          const color = combo.color || merged.colorName;
+          const size = combo.size || merged.sizeName;
+          // 唯一那条变种记录只对应它自己的规格值，其它组合不借用它的货号/价/图
+          const own = only && (!only.color || only.color === color) ? only : undefined;
+          return {
+            ...merged,
+            colorName: color,
+            sizeName: size,
+            extCode: skuFieldOf(prefill, color, size, "sku", own?.sku || merged.extCode) || merged.extCode,
+            supplierPrice:
+              skuFieldOf(
+                prefill,
+                color,
+                size,
+                "declared_price",
+                typeof own?.price === "number" && own.price > 0 ? String(own.price) : merged.supplierPrice,
+              ) || merged.supplierPrice,
+            stock: skuFieldOf(
+              prefill,
+              color,
+              size,
+              "stock",
+              typeof own?.stock === "number" ? String(own.stock) : merged.stock,
+            ),
+            weightG: skuFieldOf(prefill, color, size, "weight_g", merged.weightG),
+            lengthCm: skuFieldOf(prefill, color, size, "length_cm", merged.lengthCm),
+            widthCm: skuFieldOf(prefill, color, size, "width_cm", merged.widthCm),
+            heightCm: skuFieldOf(prefill, color, size, "height_cm", merged.heightCm),
+            thumbUrl: own?.image || merged.thumbUrl,
+          };
+        });
+      }
       const row = prefillToRow(createVariantRow(whId, "", "", EMPTY_BATCH, 0), prefill);
       // 单 SKU 也可能被「按变种改」覆盖过（key 就是成品里那个规格值）
       return [
@@ -3514,7 +3558,7 @@ export function TemuPublishPage({ onOpenDraftLibrary }: { onOpenDraftLibrary?: (
           {prefillInfo ? (
             <div className={`temu-source-bar${prefillInfo.needsReview?.length ? " is-warn" : ""}`}>
               <span className="temu-prefill-source">
-                {prefillInfo.source === "pod" ? "POD 成品" : prefillInfo.source === "ai" ? "AI 处理成品" : "成品库"}
+                {prefillInfo.source === "pod" ? "POD 成品" : prefillInfo.source === "ai" ? "AI 处理成品" : prefillInfo.source === "direct" ? "直链采集成品" : "成品库"}
               </span>
               <div className="temu-source-main">
                 <strong>{prefillInfo.title || "已带入成品"}</strong>

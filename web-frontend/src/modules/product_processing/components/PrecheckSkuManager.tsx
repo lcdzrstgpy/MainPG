@@ -346,7 +346,7 @@ export function PrecheckSkuManager({
     const label = VARIANT_MODE_LABELS[mode];
     if (!window.confirm(`确定对${scopeHint}执行「${label}」？`)) return;
     onApplyMode(mode, draftIds);
-    setNotice(`已对${scopeHint}应用「${label}」，点击预检页「保存预检修改」或「完成预检并导出」后生效。`);
+    setNotice(`已对${scopeHint}应用「${label}」，点击预检页「保存预检修改」或「完成预检并上架」后生效。`);
   };
 
   const applyMode = (mode: VariantImageMode) => {
@@ -715,7 +715,7 @@ export function PrecheckSkuManager({
                         {`当前：${VARIANT_MODE_LABELS[mode]}`}
                         {modeSavedOf(row.draftId)
                           ? <span className="sku-mode-state is-saved" title="该策略已保存到草稿">已生效</span>
-                          : <span className="sku-mode-state is-dirty" title="仅本地编辑，需点「保存预检修改」或「完成预检并导出」才生效">待保存</span>}
+                          : <span className="sku-mode-state is-dirty" title="仅本地编辑，需点「保存预检修改」或「完成预检并上架」才生效">待保存</span>}
                         {' · '}
                         <span className={row.replacedCount > MAX_EDITED_VARIANT_IMAGES_PER_LINK ? 'is-over' : undefined}>
                           已换图 {row.replacedCount} / {MAX_EDITED_VARIANT_IMAGES_PER_LINK}

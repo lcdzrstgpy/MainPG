@@ -8,6 +8,9 @@ function sameOriginProxy() {
   return {
     target: BACKEND,
     changeOrigin: true,
+    // /plugin/session/{id} 是插件实时命令通道（WebSocket）；不显式开启 ws，
+    // 升级请求会被 vite 直接拒掉，插件侧只会看到 ERR_CONNECTION_RESET。
+    ws: true,
     configure: (proxy: { on: (event: string, cb: (proxyReq: { setHeader: (name: string, value: string) => void }) => void) => void }) => {
       proxy.on("proxyReq", (proxyReq) => {
         proxyReq.setHeader("origin", BACKEND);

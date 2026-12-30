@@ -185,7 +185,9 @@ def test_free_batch_generates_one_image_with_verbatim_prompt(tmp_path: Path) -> 
     assert stored["status"] == "completed"
     assert stored["items"][0]["variant_index"] == 1
     assert stored["items"][0]["prompt"] == "  a red fox in the snow  "
-    assert runtime.publications[0][0] == "hero"
+    assert stored["items"][0]["public_url"] == stored["items"][0]["composite_preview_url"]
+    assert stored["items"][0]["public_url"].startswith("/api/pod-customization/assets/")
+    assert runtime.publications == []
 
 
 def test_free_batch_accepts_at_most_two_reference_images() -> None:
@@ -274,10 +276,13 @@ def test_free_spec_card_prints_only_on_target_variant(tmp_path: Path) -> None:
     service.generate_free_panel(_actor(), batch["id"], 2, "second", enqueue=False)
     service.worker.process_batch(batch["id"])
 
-    # 目标槽位（第 2 张）发布的是叠加尺寸卡后的 JPEG，其他槽位保持原图。
-    assert runtime.publications[0][1].startswith(b"\x89PNG")
-    assert runtime.publications[1][0] == FREE_PANEL_ROLES[1]
-    assert runtime.publications[1][1].startswith(b"\xff\xd8\xff")
+    # 目标槽位（第 2 张）的成品是叠加尺寸卡后的 JPEG，其他槽位保持原图。
+    stored = service.get_free_batch(_actor(), batch["id"])
+    by_variant = {item["variant_index"]: item for item in stored["items"]}
+    assert by_variant[2]["composite_preview_url"] != by_variant[2]["pattern_preview_url"]
+    assert by_variant[1]["composite_preview_url"] == by_variant[1]["pattern_preview_url"]
+    assert by_variant[2]["public_url"] == by_variant[2]["composite_preview_url"]
+    assert runtime.publications == []
 
 
 def _spec_card(target_variant: int) -> SpecCardConfig:
@@ -313,7 +318,8 @@ def test_free_spec_card_update_reprints_existing_images(tmp_path: Path) -> None:
     }
     assert after[2]["composite_preview_url"] != after[2]["pattern_preview_url"]
     assert after[1]["composite_preview_url"] == after[1]["pattern_preview_url"]
-    assert runtime.publications[-1][1].startswith(b"\xff\xd8\xff")
+    assert after[2]["public_url"] == after[2]["composite_preview_url"]
+    assert runtime.publications == []
 
     # 把目标改回第 1 张：第 2 张应还原成干净母版，第 1 张补印。
     service.update_free_spec_card(

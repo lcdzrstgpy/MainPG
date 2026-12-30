@@ -660,6 +660,85 @@
 .plugin-batch-quick-head { display: grid; gap: 3px; }
 .plugin-batch-quick-head strong { color: var(--theme-text-primary, #13233a); font-size: .92rem; }
 .plugin-batch-quick-head small { color: var(--theme-text-secondary, #527089); font-size: .72rem; }
+/* 手动刷新按钮：与工具栏其它胶囊按钮同高，刷新中图标转圈并降低不透明度 */
+.plugin-refresh-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 5px 11px;
+  border: 1px solid var(--theme-icon-button-border, #d7e3ed);
+  border-radius: 999px;
+  color: var(--theme-text-secondary, #466079);
+  background: var(--theme-icon-button-bg, #fff);
+  font-size: .72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+.plugin-refresh-button > span { display: inline-block; font-size: .82rem; line-height: 1; }
+.plugin-refresh-button:hover:not(:disabled) { color: #0d6b4d; border-color: #9ed9c6; background: #f1fcf8; }
+.plugin-refresh-button:disabled { cursor: progress; opacity: .72; }
+.plugin-refresh-button.is-refreshing > span { animation: plugin-refresh-spin .9s linear infinite; }
+@keyframes plugin-refresh-spin { to { transform: rotate(360deg); } }
+/* 批次选择页里的刷新按钮靠右，与标题同一行 */
+.plugin-batch-quick-head { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.plugin-batch-quick-head > strong, .plugin-batch-quick-head > small { grid-column: 1; }
+.plugin-batch-quick-head > .plugin-refresh-button { grid-column: 2; grid-row: 1 / span 2; }
+
+/* 已剔除商品（敏感词/重量超限等）的触发器按钮：跟在「成功」统计后面 */
+.plugin-skipped-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid #f2c6cb;
+  border-radius: 999px;
+  color: #a23e49;
+  background: #fff6f6;
+  font-size: .68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.plugin-skipped-trigger b { color: #d63b47; }
+.plugin-skipped-trigger:hover { background: #ffecee; }
+.plugin-skipped-trigger.is-open { background: #ffe4e7; }
+.plugin-skipped-panel {
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid #f2c6cb;
+  border-radius: 12px;
+  background: #fffafa;
+}
+.plugin-skipped-head { display: grid; gap: 3px; margin-bottom: 9px; }
+.plugin-skipped-head strong { color: #a23e49; font-size: .86rem; }
+.plugin-skipped-head small { color: #9a6b71; font-size: .68rem; line-height: 1.5; }
+.plugin-skipped-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.plugin-skipped-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid #f3d7da;
+  border-radius: 10px;
+  background: #fff;
+}
+.plugin-skipped-reason { display: grid; gap: 4px; min-width: 0; }
+.plugin-skipped-badge {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .6rem;
+  font-weight: 850;
+  color: #fff;
+  background: #9aa7b5;
+}
+.plugin-skipped-badge--sensitive_word { background: #d6455f; }
+.plugin-skipped-badge--weight_limit { background: #c08532; }
+.plugin-skipped-detail { color: #7a5a5e; font-size: .68rem; line-height: 1.45; }
+.plugin-skipped-body { display: grid; gap: 4px; min-width: 0; justify-items: end; text-align: right; }
+.plugin-skipped-body .plugin-title-link { text-align: right; }
 .plugin-batch-quick-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }
 .plugin-batch-quick-list button {
   display: flex;

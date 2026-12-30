@@ -1857,8 +1857,9 @@ class PodCustomizationService:
             title_result: dict[str, Any] | None = None
             try:
                 for role, panel in zip(roles, panels, strict=True):
-                    public_urls[role] = self.ai_runtime.publish_listing_image(
-                        panel, namespace=actor.workspace_id, role=role
+                    # 不走图床：public_url 直接用本地资产预览地址。
+                    public_urls[role] = (
+                        f"/api/pod-customization/assets/{panel_assets[role]['asset_id']}"
                     )
                     if role == "lifestyle":
                         title_result = self._generate_direct_trial_title(
@@ -1881,7 +1882,7 @@ class PodCustomizationService:
                     grid_attempt_asset_ids=grid_asset_ids,
                     panel_asset_ids={role: asset["asset_id"] for role, asset in panel_assets.items()},
                     public_urls=public_urls,
-                    error_message=f"POD 图床发布失败：{safe_error_message(exc)}",
+                    error_message=f"POD 直出标题生成失败：{safe_error_message(exc)}",
                     title_result=title_result,
                 )
                 return self._direct_listing_trial_payload(failed)
@@ -2507,16 +2508,11 @@ class PodCustomizationService:
         else:
             # 「不印到图上」：重印即去掉已印的卡片，素材图回到干净母版。
             rendered = base_content
-        self._save_batch_asset(
+        saved = self._save_batch_asset(
             batch, SPEC_CARD_ASSET_KIND, f"style-{style_index}-hero-card.jpg", rendered
         )
-        public_url = self.ai_runtime.publish_listing_image(
-            build_spec_card_media(rendered),
-            namespace=batch["workspace_id"],
-            role="hero",
-        )
-        if not public_url:
-            raise RuntimeError("重印后的规格卡未取得可公开访问的地址")
+        # 不走图床：public_url 直接用本地资产预览地址。
+        public_url = f"/api/pod-customization/assets/{saved['asset_id']}"
         if not self.repository.set_style_grid_publication(target["result_id"], "hero", public_url):
             raise PodRepositoryError("POD style result not found", 404)
         return str(public_url)

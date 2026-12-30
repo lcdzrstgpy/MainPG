@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { temuPublishApi } from "../api/temuPublishApi";
 import type { TemuDraftEntry } from "../types";
 
-type Source = "all" | "ai" | "pod";
+type Source = "all" | "ai" | "pod" | "direct";
 
 /**
  * 从「AI 处理 / POD 成品库」挑图。
@@ -107,6 +107,7 @@ export function DraftImagePicker({
                 ["all", "全部"],
                 ["ai", "AI 处理"],
                 ["pod", "POD 定制"],
+                ["direct", "直链采集"],
               ] as Array<[Source, string]>
             ).map(([key, label]) => (
               <button
@@ -147,7 +148,7 @@ export function DraftImagePicker({
                 <header>
                   <strong title={entry.title}>{entry.title || entry.subtitle || "（无标题）"}</strong>
                   <span>
-                    {entry.source === "ai" ? "AI 处理" : "POD"} · {images.length} 张
+                    {entry.source === "ai" ? "AI 处理" : entry.source === "direct" ? "直链采集" : "POD"} · {images.length} 张
                   </span>
                 </header>
                 <div className="temu-picker-grid">

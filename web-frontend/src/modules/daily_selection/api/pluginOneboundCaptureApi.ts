@@ -5,6 +5,7 @@ import type {
   PluginOneboundCaptureItemsPage,
   PluginOneboundCandidatesPage,
   PluginOneboundConfirmResult,
+  PluginOneboundSkippedPage,
   PluginOneboundSkuRepullState,
 } from "../data/pluginOneboundCaptureModel";
 
@@ -47,6 +48,10 @@ export function listPluginOneboundCandidates(batchId: string): Promise<PluginOne
   return apiRequest(`${PLUGIN_BATCHES_PATH}/${encodeURIComponent(batchId)}/candidates`);
 }
 
+export function listPluginOneboundSkipped(batchId: string): Promise<PluginOneboundSkippedPage> {
+  return apiRequest(`${PLUGIN_BATCHES_PATH}/${encodeURIComponent(batchId)}/skipped`);
+}
+
 export function getPluginSkuRepullState(batchId: string): Promise<PluginOneboundSkuRepullState> {
   return apiRequest(`${PLUGIN_BATCHES_PATH}/${encodeURIComponent(batchId)}/sku-repull/state`);
 }
@@ -73,6 +78,7 @@ export const pluginOneboundCaptureApi = {
   startBatch: startPluginOneboundCaptureBatch,
   retryFailed: retryPluginOneboundCaptureFailures,
   listCandidates: listPluginOneboundCandidates,
+  listSkipped: listPluginOneboundSkipped,
   getSkuRepullState: getPluginSkuRepullState,
   startSkuRepull: startPluginSkuRepull,
   cancelSkuRepull: cancelPluginSkuRepull,

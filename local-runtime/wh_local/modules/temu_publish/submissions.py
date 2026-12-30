@@ -87,6 +87,11 @@ def ensure_table(database_path: Path) -> None:
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_owner ON {TABLE}(owner_id, fingerprint, created_ts)"
         )
+        # 发布历史：按 owner + status 过滤，再按 created_ts DESC 分页/统计。
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_owner_status_created "
+            f"ON {TABLE}(owner_id, status, created_ts DESC)"
+        )
 
 
 def draft_fingerprint(draft: Any) -> str:

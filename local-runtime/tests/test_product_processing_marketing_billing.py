@@ -38,12 +38,10 @@ def test_marketing_freeze_scope_is_single_priced_item() -> None:
     assert billing_freeze_scope(_marketing_settings()) == [MARKETING_BILLING_FEATURE]
 
 
-def test_processing_freeze_scope_keeps_raw_processing_scope() -> None:
+def test_processing_freeze_scope_uses_server_feature_keys() -> None:
     assert billing_freeze_scope(_processing_settings()) == [
-        "title",
-        "details",
-        "product_dimensions",
-        "four_grid",
+        "product_processing.text",
+        "product_processing.image_grid_2k",
     ]
 
 
@@ -131,10 +129,8 @@ def test_marketing_cancelled_and_paid_retry_semantics() -> None:
 def test_processing_settle_keeps_subitem_breakdown() -> None:
     items = derive_item_results([{"status": "completed"}], _processing_settings())
     assert [sub["feature"] for sub in items[0]["subitems"]] == [
-        "title",
-        "description",
-        "product_dimensions",
-        "four_grid",
+        "product_processing.text",
+        "product_processing.image_grid_2k",
     ]
 
 

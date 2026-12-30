@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ...session import Actor
+from ...weight_filter import parse_weight_grams
 
 # 申报价推算与导出表共用一套规则：显式申报价 → max(价, 下限)；否则 成本 × 倍数，下限 150。
 # 直接引用 product_processing 的常量与解析函数，避免「导出表有价、草稿库没价」再次分叉。
@@ -21,6 +23,12 @@ from ..product_processing.domain.workbooks import (
 
 AI_FINISHED_STATUSES = {"completed", "partial_failure", "cancelled"}
 POD_FINISHED_STATUSES = {"completed", "partial_failure"}
+
+# 直链采集：草稿池里点「直接上架」，不跑 AI 处理，直接用采集到的原始图/信息进成品库。
+# 写成草稿 raw_payload.collection_channel，草稿池批次也会按它显示成「直链采集」。
+DIRECT_CHANNEL = "direct_link"
+# 成品库来源：ai / pod / direct
+LIBRARY_SOURCES = {"ai", "pod", "direct"}
 
 DEFAULT_PAGE_SIZE = 30
 MAX_PAGE_SIZE = 100
@@ -78,6 +86,7 @@ def collect_all_draft_entries(
     warnings: list[str] = []
     ai_entries: list[dict[str, Any]] = []
     pod_entries: list[dict[str, Any]] = []
+    direct_entries: list[dict[str, Any]] = []
     ai_has_more = False
 
     if product_processing is not None:
@@ -91,6 +100,11 @@ def collect_all_draft_entries(
             )
         except Exception as exc:  # noqa: BLE001 - 单个来源失败不拖垮草稿库
             warnings.append(f"AI 处理结果读取失败：{exc}")
+        try:
+            # 直接上架的草稿：一次取全（条数有限），条目和 tab 计数共用
+            direct_entries = _collect_direct_entries(product_processing, actor)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"直链采集结果读取失败：{exc}")
 
     if pod_service is not None:
         try:
@@ -99,14 +113,14 @@ def collect_all_draft_entries(
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"POD 结果读取失败：{exc}")
 
-    # 两类各占一半配额，避免某一类条目过多把另一类挤出草稿库。
+    # 三类各占一份配额，避免某一类条目过多把另一类挤出草稿库。
     cap = max(1, int(limit))
-    half = max(1, cap // 2)
-    ai_entries.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
-    pod_entries.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
-    selected = ai_entries[:half] + pod_entries[:half]
+    slots = max(1, cap // 3)
+    for items in (ai_entries, pod_entries, direct_entries):
+        items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+    selected = ai_entries[:slots] + pod_entries[:slots] + direct_entries[:slots]
     if len(selected) < cap:
-        extras = ai_entries[half:] + pod_entries[half:]
+        extras = ai_entries[slots:] + pod_entries[slots:] + direct_entries[slots:]
         extras.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
         selected.extend(extras[: cap - len(selected)])
     entries = sorted(selected, key=lambda item: str(item.get("updated_at") or ""), reverse=True)
@@ -117,12 +131,14 @@ def collect_all_draft_entries(
             product_processing=product_processing,
             actor=actor,
             pod_count=sum(1 for item in pod_entries if item.get("source") == "pod"),
+            direct_count=sum(1 for item in direct_entries if item.get("source") == "direct"),
         )
         if include_counts
         else None
     ) or {
         "ai": sum(1 for item in entries if item["source"] == "ai"),
         "pod": sum(1 for item in entries if item["source"] == "pod"),
+        "direct": sum(1 for item in entries if item["source"] == "direct"),
         "total": len(entries),
     }
     return {
@@ -140,19 +156,21 @@ def collect_draft_counts(
     product_processing: Any,
     actor: Actor,
     pod_count: int,
+    direct_count: int = 0,
 ) -> dict[str, int] | None:
     """真全量计数（AI 侧元数据扫描，不投影图片）。
 
     以前 counts 数的是「聚合切片」的条数（每任务只取前 20 条、还有半配额截断），
     翻页 / 加载更多 / 缓存重建都会让 tab 上的数字漂（实测「全部 77」vs 真数 147）。
     这里按搜索那条路的口径全量扫一遍只数数 —— 数字和切片无关才稳。
-    POD 侧条目本来就是一次取全（批次便宜），计数直接用调用方数好的 ``pod_count``。
+    POD 侧条目本来就是一次取全（批次便宜），计数直接用调用方数好的 ``pod_count``；
+    直链采集同样一次取全，直接用 ``direct_count``。
 
     扫描能力不可用（测试桩 / 旧服务）时返回 None，调用方退回切片计数：
     宁可数字口径旧一点，也不能数成 0 或把列表搞挂。
     """
     if product_processing is None:
-        return {"ai": 0, "pod": pod_count, "total": pod_count}
+        return {"ai": 0, "pod": pod_count, "direct": direct_count, "total": pod_count + direct_count}
     # 能力探测：没有全量扫描接口（测试桩 / 旧服务）直接降级，
     # 不能靠异常 —— _scan_ai_matches 内部把单条失败都吞了，会数成 0
     if not callable(getattr(product_processing, "task_search_preview", None)) or not callable(
@@ -165,7 +183,12 @@ def collect_draft_counts(
         )
     except Exception:  # noqa: BLE001 - 扫描不可用 → 整体降级
         return None
-    return {"ai": ai_count, "pod": pod_count, "total": ai_count + pod_count}
+    return {
+        "ai": ai_count,
+        "pod": pod_count,
+        "direct": direct_count,
+        "total": ai_count + pod_count + direct_count,
+    }
 
 
 def _matches_query(item: dict[str, Any], needle: str) -> bool:
@@ -191,7 +214,7 @@ def paginate_draft_library(
     needle = str(query or "").strip().lower()
 
     filtered = all_entries
-    if wanted in {"ai", "pod"}:
+    if wanted in LIBRARY_SOURCES:
         filtered = [item for item in filtered if item.get("source") == wanted]
     if needle:
         filtered = [item for item in filtered if _matches_query(item, needle)]
@@ -214,7 +237,7 @@ def paginate_draft_library(
         # 是否还有未加载的商品（跨任务汇总）：True 时前端显示「加载更多」
         "has_more": bool(payload.get("has_more")),
         "item_offset": int(payload.get("item_offset") or 0),
-        "source": wanted if wanted in {"ai", "pod"} else "all",
+        "source": wanted if wanted in LIBRARY_SOURCES else "all",
         "query": str(query or "").strip(),
     }
 
@@ -241,6 +264,7 @@ def scan_draft_library(
     warnings: list[str] = []
     ai_entries: list[dict[str, Any]] = []
     pod_entries: list[dict[str, Any]] = []
+    direct_entries: list[dict[str, Any]] = []
 
     if product_processing is not None and needle:
         try:
@@ -250,6 +274,16 @@ def scan_draft_library(
         except Exception as exc:  # noqa: BLE001 - 搜索失败要能看懂原因，别整页炸掉
             warnings.append(f"AI 处理结果搜索失败：{exc}")
 
+    if product_processing is not None:
+        try:
+            direct_entries = [
+                item
+                for item in _collect_direct_entries(product_processing, actor)
+                if not needle or _matches_query(item, needle)
+            ]
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"直链采集结果搜索失败：{exc}")
+
     if pod_service is not None:
         try:
             pod_entries = _collect_pod_entries(pod_service, actor, batch_limit)
@@ -258,18 +292,20 @@ def scan_draft_library(
         if needle:
             pod_entries = [item for item in pod_entries if _matches_query(item, needle)]
 
-    ai_entries.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
-    pod_entries.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+    for items in (ai_entries, pod_entries, direct_entries):
+        items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
     return {
         "query": str(query or "").strip(),
         "ai": ai_entries,
         "pod": pod_entries,
+        "direct": direct_entries,
         "warnings": warnings,
         # 搜索时计数跟着命中走：tab 上的数字必须和列表里能看到的条数对得上
         "counts": {
             "ai": len(ai_entries),
             "pod": len(pod_entries),
-            "total": len(ai_entries) + len(pod_entries),
+            "direct": len(direct_entries),
+            "total": len(ai_entries) + len(pod_entries) + len(direct_entries),
         },
     }
 
@@ -290,7 +326,7 @@ def materialize_draft_search(
     所以只在真正要显示的那一页做，翻页照样快。
     """
     wanted = str(source or "").strip().lower()
-    if wanted not in {"ai", "pod"}:
+    if wanted not in LIBRARY_SOURCES:
         wanted = ""
     excluded = set(exclude_ids or ())
 
@@ -299,7 +335,11 @@ def materialize_draft_search(
             return False
         return not wanted or item.get("source") == wanted
 
-    merged = [item for item in (scan.get("ai") or []) + (scan.get("pod") or []) if _keep(item)]
+    merged = [
+        item
+        for item in (scan.get("ai") or []) + (scan.get("pod") or []) + (scan.get("direct") or [])
+        if _keep(item)
+    ]
     merged.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
 
     size = max(1, min(MAX_PAGE_SIZE, int(page_size or DEFAULT_PAGE_SIZE)))
@@ -739,6 +779,397 @@ def _build_ai_entry(
     }
 
 
+def _collect_direct_entries(service: Any, actor: Actor) -> list[dict[str, Any]]:
+    """聚合「直接上架」的草稿（collection_channel=direct_link）。
+
+    这类草稿没有 AI 处理任务，图片和字段全在草稿自身（原始采集图 + raw_payload），
+    所以不走 `project_item_images` 那套任务归属投影，直接按草稿字段组装条目。
+    """
+    repository = getattr(service, "repository", None)
+    loader = getattr(repository, "list_direct_channel_drafts", None)
+    if not callable(loader):
+        return []
+    drafts = loader(actor.workspace_id, channel=DIRECT_CHANNEL) or []
+    entries: list[dict[str, Any]] = []
+    for draft in drafts:
+        entry = _build_direct_entry(draft, service=service, workspace_id=actor.workspace_id)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _build_direct_entry(
+    draft_row: dict[str, Any] | None,
+    *,
+    service: Any = None,
+    workspace_id: str = "",
+) -> dict[str, Any] | None:
+    """一条直链采集草稿 → 成品库条目。
+
+    字段口径对齐 `_build_ai_entry`（标题/货号/申报价/类目/重量尺寸/变种/描述/来源链接）。
+    这里要「充分利用原链接信息」：原链接采集到的全部相册图/详情图都带上（不再只剩
+    第一张主图），重量/长宽高依次从草稿已保存的核心字段 → 原链接结构化字段 → 包裹/
+    属性文本里解析，避免直链上架后这些字段全是空的。
+    """
+    draft_row = draft_row or {}
+    raw = draft_row.get("raw_payload") if isinstance(draft_row.get("raw_payload"), dict) else {}
+    draft_id = draft_row.get("id")
+    if draft_id is None:
+        return None
+    records = raw.get("source_variant_records")
+    records = [item for item in records if isinstance(item, dict)] if isinstance(records, list) else []
+    overrides = draft_row.get("preview_overrides")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    core = overrides.get("core_fields")
+    core = core if isinstance(core, dict) else {}
+    manual_urls = overrides.get("variant_image_urls")
+    manual_urls = manual_urls if isinstance(manual_urls, dict) else {}
+
+    def _variant_image(record: dict[str, Any]) -> str:
+        export_key = variant_export_key(record)
+        if export_key and _text(manual_urls.get(export_key)):
+            return _text(manual_urls.get(export_key))
+        return _text(record.get("image_url"))
+
+    main_image = (
+        _text(draft_row.get("image_path"))
+        or _text(raw.get("image_url"))
+        or _text(raw.get("imageUrl"))
+        or _text(raw.get("main_image_url"))
+    )
+    source_gallery: list[str] = []
+    for key in ("source_image_urls", "image_urls", "product_image_urls"):
+        value = raw.get(key)
+        if isinstance(value, (list, tuple)):
+            source_gallery.extend(str(item) for item in value if isinstance(item, str))
+    variants_of_image = [_variant_image(record) for record in records[:20]]
+    # 主图排前，其后铺满原链接相册图；同一张图的不同尺寸/清晰度只留一张，并截到
+    # 发布页轮播上限，避免前端一进去就报「轮播图最多 10 张」。
+    carousel_candidates = [main_image, _text(raw.get("main_image_url")), *source_gallery, *variants_of_image]
+    # 采集页会把同一张图的小预览（thumbnail/50x、180x）也收进来：能选到更大尺寸就用大图，
+    # 过滤掉过小的预览图；过滤后一张不剩就维持原样，别把能上架的商品剔除。
+    usable = [url for url in carousel_candidates if not _is_tiny_thumbnail(url)]
+    if any(not _is_tiny_thumbnail(url) for url in carousel_candidates):
+        carousel_candidates = usable
+    carousel = _dedupe_image_urls(carousel_candidates)[:_DIRECT_CAROUSEL_MAX]
+    detail_values: list[str] = []
+    for key in ("source_detail_image_urls", "detail_image_urls", "detail_images"):
+        value = raw.get(key)
+        if isinstance(value, (list, tuple)):
+            detail_values.extend(str(item) for item in value if isinstance(item, str))
+    if any(not _is_tiny_thumbnail(url) for url in detail_values):
+        detail_values = [url for url in detail_values if not _is_tiny_thumbnail(url)]
+    detail = _dedupe_image_urls(detail_values)[:_DIRECT_DETAIL_MAX]
+    images = _dedupe(carousel + detail)
+    if not images:
+        return None
+
+    raw_category = raw.get("category_path")
+    if isinstance(raw_category, list):
+        category_name = " > ".join(_text(value) for value in raw_category if _text(value))
+    else:
+        category_name = _text(raw_category)
+    if not category_name:
+        category_name = _text(raw.get("category") or draft_row.get("category"))
+    first_variant = records[0] if records else {}
+    declared_price, declared_estimated = _declared_price_cny(
+        explicit=(
+            core.get("declared_price")
+            or draft_row.get("declared_price")
+            or raw.get("declared_price")
+        ),
+        suggested=core.get("suggested_price"),
+        cost=draft_row.get("cost") or raw.get("price_cny") or first_variant.get("price_cny"),
+    )
+    attributes = raw.get("source_attributes") if isinstance(raw.get("source_attributes"), dict) else {}
+    if not attributes and records and isinstance(records[0].get("attributes"), dict):
+        attributes = records[0]["attributes"]
+    weight_g, length_cm, width_cm, height_cm = _direct_measurements(raw, core, records)
+    stock = _trusted_stock(core.get("stock"))
+    if stock is None:
+        stock = _trusted_stock(raw.get("stock") or first_variant.get("quantity"))
+    return {
+        "source": "direct",
+        "id": f"direct:{draft_id}",
+        "title": _text(draft_row.get("title")) or _text(raw.get("title")) or _text(raw.get("source_title")),
+        "subtitle": "直链采集",
+        "status": "completed",
+        "images": images,
+        "carousel_images": carousel,
+        "detail_images": detail,
+        "main_image": carousel[0] if carousel else (detail[0] if detail else ""),
+        "updated_at": str(draft_row.get("updated_at") or ""),
+        "draft_id": int(draft_id),
+        # 货号口径与 AI 处理一致：草稿填过就用，没填退回草稿核心字段 / 采购货号 / 供应商货号
+        "sku": (
+            _text(draft_row.get("sku"))
+            or _text(draft_row.get("skc"))
+            or _text(core.get("sku"))
+            or _text(raw.get("offer_id"))
+            or _text(raw.get("sku"))
+        ),
+        "declared_price": declared_price,
+        "declared_price_estimated": declared_estimated,
+        "category_name": category_name,
+        "suggested_price": core.get("suggested_price"),
+        "stock": stock,
+        "weight_g": weight_g,
+        "length_cm": length_cm,
+        "width_cm": width_cm,
+        "height_cm": height_cm,
+        "source_attributes": [
+            {"name": _text(name), "value": _text(value)}
+            for name, value in attributes.items()
+            if _text(name) and _text(value)
+        ],
+        **_draft_extra_fields(draft_row or None),
+    }
+
+
+# 轮播 / 详情图张数与发布页上限保持一致（Temu 最多 10 张轮播、30 张详情）。
+_DIRECT_CAROUSEL_MAX = 10
+_DIRECT_DETAIL_MAX = 30
+# CDN 用查询参数区分同一张图的尺寸/质量（kwcdn: quality/70/thumbnail/800x9999）。
+_IMAGE_QUALITY_RE = re.compile(r"quality/(\d+)")
+_IMAGE_WIDTH_RE = re.compile(r"thumbnail/(\d+)x")
+_TRIPLE_NUMBER = r"(\d+(?:\.\d+)?)"
+_TRIPLE_UNIT = r"(mm|cm|毫米|厘米)?"
+_SIZE_TRIPLE_RE = re.compile(
+    rf"{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}\s*[xX*×]\s*"
+    rf"{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}\s*[xX*×]\s*"
+    rf"{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}",
+    re.I,
+)
+_AXIS_SIZE_RE = re.compile(
+    rf"(?:长(?:度)?|length)\s*[:：=]?\s*{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}\s*[xX*×]?\s*"
+    rf"(?:宽(?:度)?|width)\s*[:：=]?\s*{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}\s*[xX*×]?\s*"
+    rf"(?:高(?:度)?|height)\s*[:：=]?\s*{_TRIPLE_NUMBER}\s*{_TRIPLE_UNIT}",
+    re.I,
+)
+_WEIGHT_NAME_RE = re.compile(r"重量|毛重|净重|单重|克重|weight|gross|net", re.I)
+_AXIS_NAME_RES = (
+    ("length", re.compile(r"长|length", re.I), re.compile(r"宽|高|width|height", re.I)),
+    ("width", re.compile(r"宽|width", re.I), re.compile(r"长|高|length|height", re.I)),
+    ("height", re.compile(r"高|height", re.I), re.compile(r"长|宽|length|width", re.I)),
+)
+
+
+def _is_tiny_thumbnail(url: str) -> bool:
+    """CDN 缩略参数里的宽度不到 100px：只是列表预览，不适合当商品图。"""
+    match = _IMAGE_WIDTH_RE.search(url)
+    return bool(match) and int(match.group(1)) < 100
+
+
+def _image_quality_score(url: str) -> int:
+    score = 0
+    width = _IMAGE_WIDTH_RE.search(url)
+    if width:
+        score += int(width.group(1))
+    quality = _IMAGE_QUALITY_RE.search(url)
+    if quality:
+        score += int(quality.group(1))
+    return score
+
+
+def _dedupe_image_urls(values: list[str]) -> list[str]:
+    """按图片本体去重：同一张图的多尺寸/多清晰度地址只保留最优那张，顺序不变。
+
+    1688 相册一般是一个地址一张图；kwcdn 等 CDN 会把同一张图按 thumbnail/180x9999、
+    thumbnail/800x9999 拆成多条，只按字符串去重会把同一张图铺满整个轮播。
+    """
+    best: dict[str, str] = {}
+    order: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        key = text.split("?", 1)[0].split("#", 1)[0] or text
+        if key not in best:
+            best[key] = text
+            order.append(key)
+        elif _image_quality_score(text) > _image_quality_score(best[key]):
+            best[key] = text
+    return [best[key] for key in order]
+
+
+def _positive_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        match = re.search(r"\d+(?:\.\d+)?", str(value).replace(",", ""))
+        if not match:
+            return None
+        number = float(match.group(0))
+    if number <= 0 or number != number or number == float("inf"):
+        return None
+    return number
+
+
+def _clean_number(value: float | None) -> int | float | None:
+    if value is None:
+        return None
+    rounded = round(float(value), 2)
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def _to_centimeters(number: float, unit: str | None) -> float:
+    if unit and unit.casefold() in {"mm", "毫米"}:
+        return number / 10.0
+    return number
+
+
+def _parse_size_triple(text: Any) -> tuple[float, float, float] | None:
+    """从文本里解析「长x宽x高」（支持 15x6x2cm / 长30宽20高10cm / 毫米）。"""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    value = text.strip()
+    axis_match = _AXIS_SIZE_RE.search(value)
+    if axis_match:
+        numbers = [float(axis_match.group(i)) for i in (1, 3, 5)]
+        units = [axis_match.group(2), axis_match.group(4), axis_match.group(6)]
+        default_unit = next((unit for unit in reversed(units) if unit), "cm")
+        return tuple(
+            _to_centimeters(number, unit or default_unit)
+            for number, unit in zip(numbers, units)
+        )  # type: ignore[return-value]
+    match = _SIZE_TRIPLE_RE.search(value)
+    if not match:
+        return None
+    numbers = [float(match.group(i)) for i in (1, 3, 5)]
+    units = [match.group(2), match.group(4), match.group(6)]
+    default_unit = next((unit for unit in reversed(units) if unit), "cm")
+    return tuple(
+        _to_centimeters(number, unit or default_unit)
+        for number, unit in zip(numbers, units)
+    )  # type: ignore[return-value]
+
+
+def _axis_value_cm(value: Any, key: str = "") -> float | None:
+    number = _positive_number(value)
+    if number is None:
+        return None
+    text = str(value)
+    unit_match = re.search(r"(mm|cm|毫米|厘米)", text, re.I) or re.search(
+        r"(mm|cm|毫米|厘米)", key, re.I
+    )
+    return _to_centimeters(number, unit_match.group(1) if unit_match else None)
+
+
+def _direct_measurements(
+    raw: dict[str, Any],
+    core: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> tuple[int | float | None, int | float | None, int | float | None, int | float | None]:
+    """直链采集草稿的 重量(g) / 长宽高(cm)：逐层利用草稿与原链接里已有的数据。
+
+    优先级：草稿已保存的核心字段（preview_overrides.core_fields）→ raw_payload 结构化
+    字段 → 重量/尺寸文本 → 原链接参数表（source_attributes）→ SKU 记录 → 1688 件重尺。
+    """
+    attributes: dict[str, Any] = {}
+    raw_attributes = raw.get("source_attributes")
+    if isinstance(raw_attributes, dict):
+        attributes.update(raw_attributes)
+    for record in records:
+        record_attributes = record.get("attributes")
+        if isinstance(record_attributes, dict):
+            for name, value in record_attributes.items():
+                attributes.setdefault(name, value)
+
+    weight_values: list[Any] = [core.get("weight_g"), raw.get("weight_g")]
+    for value in (
+        raw.get("weight_kg"),
+        raw.get("item_weight_kg"),
+        raw.get("weight_text"),
+        raw.get("weight"),
+        raw.get("item_weight"),
+        raw.get("gross_weight"),
+        raw.get("net_weight"),
+    ):
+        grams = parse_weight_grams(value)
+        if grams is not None:
+            weight_values.append(grams)
+    for name, value in attributes.items():
+        if _WEIGHT_NAME_RE.search(str(name)):
+            grams = parse_weight_grams(value)
+            if grams is not None:
+                weight_values.append(grams)
+    for record in records:
+        grams = parse_weight_grams(record.get("weight_text"))
+        if grams is None:
+            record_kg = _positive_number(record.get("weight_kg"))
+            grams = record_kg * 1000 if record_kg is not None else None
+        if grams is not None:
+            weight_values.append(grams)
+            break
+    for record in raw.get("shipping_package_records") or []:
+        if isinstance(record, dict):
+            grams = _positive_number(record.get("weight_g"))
+            if grams is not None:
+                weight_values.append(grams)
+                break
+    weight_g = _clean_number(next(
+        (
+            number
+            for number in (_positive_number(value) for value in weight_values)
+            if number is not None
+        ),
+        None,
+    ))
+
+    dims_sources: list[tuple[Any, Any, Any]] = [
+        (core.get("length_cm"), core.get("width_cm"), core.get("height_cm")),
+        (raw.get("length_cm"), raw.get("width_cm"), raw.get("height_cm")),
+    ]
+    text_values: list[Any] = [
+        raw.get(key)
+        for key in ("package_info_text", "size_text", "dimension_text", "dimensions", "size")
+    ]
+    text_values.extend(attributes.values())
+    for value in text_values:
+        triple = _parse_size_triple(value)
+        if triple is not None:
+            dims_sources.append(triple)
+    single_axes: dict[str, Any] = {}
+    for name, value in attributes.items():
+        key = str(name)
+        if _parse_size_triple(value) is not None:
+            continue
+        for axis, positive_re, negative_re in _AXIS_NAME_RES:
+            if positive_re.search(key) and not negative_re.search(key):
+                single_axes.setdefault(axis, (value, key))
+                break
+    if single_axes:
+        dims_sources.append(tuple(
+            _axis_value_cm(*single_axes[axis]) if axis in single_axes else None
+            for axis in ("length", "width", "height")
+        ))
+    for record in raw.get("shipping_package_records") or []:
+        if isinstance(record, dict):
+            dims_sources.append((
+                _axis_value_cm(record.get("length_cm")),
+                _axis_value_cm(record.get("width_cm")),
+                _axis_value_cm(record.get("height_cm")),
+            ))
+            break
+
+    length_cm = width_cm = height_cm = None
+    for cand_length, cand_width, cand_height in dims_sources:
+        if length_cm is None:
+            length_cm = _axis_value_cm(cand_length)
+        if width_cm is None:
+            width_cm = _axis_value_cm(cand_width)
+        if height_cm is None:
+            height_cm = _axis_value_cm(cand_height)
+    return (
+        weight_g,
+        _clean_number(length_cm),
+        _clean_number(width_cm),
+        _clean_number(height_cm),
+    )
+
+
 def _collect_pod_entries(service: Any, actor: Actor, batch_limit: int) -> list[dict[str, Any]]:
     batches = service.list_batches(actor, limit=max(1, batch_limit))
     summaries = [
@@ -1073,9 +1504,26 @@ def _draft_extra_fields(
     names = name_order[:2]
     first_values = values_by_name.get(names[0], []) if names else []
     second_values = values_by_name.get(names[1], []) if len(names) > 1 else []
+    # 采集到的原始属性（材质/尺寸/产地…）：直链采集没有 AI 抽取结果，
+    # 发布页的类目属性估填要靠这一份。草稿级优先，没有就退回第一条变种记录的属性。
+    raw_attributes = raw.get("source_attributes")
+    if not isinstance(raw_attributes, dict) or not raw_attributes:
+        first_attributes = variants[0].get("attributes") if isinstance(variants, list) and variants else None
+        raw_attributes = first_attributes if isinstance(first_attributes, dict) else {}
     return {
-        "description": _text(draft.get("description")),
-        "source_url": _text(raw.get("source_url") or draft.get("source_ref")),
+        # 描述：草稿列 → 草稿预览覆盖（历史上 AI 处理保存过的文案）→ 原链接文本
+        "description": (
+            _text(draft.get("description"))
+            or _text(overrides.get("description"))
+            or _text(raw.get("description"))
+        ),
+        "source_url": (
+            _text(raw.get("source_url"))
+            or _text(raw.get("source_ref"))
+            or _text(draft.get("source_ref"))
+            or _text(raw.get("product_link"))
+            or _text(raw.get("link"))
+        ),
         "spec_name_1": names[0] if len(names) > 0 else "",
         "spec_value_1": first_values[0] if first_values else "",
         "spec_name_2": names[1] if len(names) > 1 else "",
@@ -1084,4 +1532,12 @@ def _draft_extra_fields(
         "spec_values_1": first_values[:20],
         "spec_values_2": second_values[:20],
         "variants": variant_rows[:20],
+        # 采集到的原始属性（材质/尺寸/产地…）：直接上架的草稿没有 AI 抽取结果，
+        # 发布页的类目属性估填要靠这一份。纯数字键是插件抓到的内部 id（Temu 规格映射），
+        # 不是属性名，留着只会被当成真实属性名参与估填。
+        "source_attributes": [
+            {"name": _text(name), "value": _text(value)}
+            for name, value in raw_attributes.items()
+            if _text(name) and _text(value) and not _text(name).isdigit()
+        ],
     }

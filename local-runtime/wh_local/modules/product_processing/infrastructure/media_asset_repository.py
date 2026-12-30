@@ -138,11 +138,14 @@ class MediaAssetRepository:
             for start in range(0, len(ids), 500):
                 rows = session.scalars(
                     select(MediaAssetRow).where(
-                        MediaAssetRow.workspace_id == workspace_id,
                         MediaAssetRow.id.in_(ids[start : start + 500]),
                     )
                 ).all()
-                resolved.update({str(row.id): self._asset(row) for row in rows})
+                # 归属校验在 Python 侧做：主键 IN 查询走主键索引（毫秒级），
+                # 带上 workspace_id 反而会被优化器带去 workspace 二级索引全扫。
+                for row in rows:
+                    if str(row.workspace_id) == str(workspace_id):
+                        resolved[str(row.id)] = self._asset(row)
         return resolved
 
     def list_bindings_for_drafts(

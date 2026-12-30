@@ -48,7 +48,7 @@ import type {
 import { TEMU_LIBRARY_FOCUS_KEY, TEMU_LIBRARY_RETRY_EVENT, TEMU_LIBRARY_RETRY_KEY } from "../types";
 import "../styles/temuPublish.css";
 
-type Filter = "all" | "ai" | "pod";
+type Filter = "all" | "ai" | "pod" | "direct";
 
 /** 美国站（批量发布只发这一个站，运费模板/仓库都要按它查） */
 const SITE_ID = 100;
@@ -499,6 +499,12 @@ function categoryState(
   return "none";
 }
 
+/** 成品来源标签：AI 处理 / POD / 直链采集 */
+function sourceLabelOf(source: TemuDraftEntry["source"]): string {
+  if (source === "direct") return "直链采集";
+  return source === "ai" ? "AI 处理" : "POD";
+}
+
 /** POD 导出里申报价 / 重量 / 尺寸是模板占位值，界面上要提醒人工核对。 */
 function buildNeedsReview(entry: TemuDraftEntry): string[] | undefined {
   return entry.source === "pod" ? ["申报价", "重量", "长宽高"] : undefined;
@@ -526,7 +532,7 @@ function entryPrefill(
     lengthCm: length,
     widthCm: width,
     heightCm: height,
-    sourceLabel: entry.source === "ai" ? "AI 处理" : "POD",
+    sourceLabel: sourceLabelOf(entry.source),
     sourceKind: entry.source,
     // 成品和发布页现在都用「元」，原样带过去；换算成「分」是提交前的事
     supplierPrice: moneyText(entry.declared_price),
@@ -593,11 +599,14 @@ export function TemuDraftLibraryPage({
   onUseDraft,
   onCreateProduct,
   onOpenHistory,
+  isActive = true,
 }: {
   onUseDraft: (prefill: TemuPublishPrefill) => void;
   onCreateProduct?: () => void;
   /** 跳「发布历史」：发过的商品在成品库里已经看不到了，得有个地方能回看 */
   onOpenHistory?: () => void;
+  /** 页签是否激活：keep-alive 下切走后不重复拉失败台账。 */
+  isActive?: boolean;
 }) {
   const [data, setData] = useState<TemuDraftLibrary | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -893,6 +902,7 @@ export function TemuDraftLibraryPage({
   };
 
   useEffect(() => {
+    if (!isActive) return;
     const sync = () => {
       setCategoryMemo(localStore.draftCategories());
       // 估填/必填项也要跟着刷：发布页补完属性切回来，「待人工」计数和向导要立刻反映
@@ -907,7 +917,7 @@ export function TemuDraftLibraryPage({
       document.removeEventListener("visibilitychange", sync);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isActive]);
 
   // 本页数据：来源筛选与分页都已在后端完成，这里只合并「本机编辑」并剔除本机隐藏
   const entries = useMemo(
@@ -2146,7 +2156,7 @@ export function TemuDraftLibraryPage({
         <div className="temu-library-title">
           <p className="eyebrow">PRODUCT LIBRARY</p>
           <h1>成品库</h1>
-          <p>AI 处理与 POD 定制的成品都在这里。成功发布过的会自动移出，可在「发布历史」回看。</p>
+          <p>AI 处理、POD 定制与直链采集的成品都在这里。成功发布过的会自动移出，可在「发布历史」回看。</p>
         </div>
 
         {/* 分类筛选做成统计卡：一眼看到各类有多少条，点一下就筛 */}
@@ -2159,6 +2169,8 @@ export function TemuDraftLibraryPage({
               ["all", "全部", data?.counts?.total ?? 0, ""],
               ["ai", "AI 处理", data?.counts?.ai ?? 0, "ai"],
               ["pod", "POD", data?.counts?.pod ?? 0, "pod"],
+              // 直链采集：草稿池「直接上架」进来的成品，没跑 AI，用的是采集原图
+              ["direct", "直链采集", data?.counts?.direct ?? 0, "direct"],
             ] as Array<[Filter, string, number, string]>
           ).map(([key, label, count, tone]) => (
             <button
@@ -2796,7 +2808,7 @@ export function TemuDraftLibraryPage({
                         {entry.title || "（无标题）"}
                       </p>
                       <span className={`temu-draft-source ${entry.source}`}>
-                        {entry.source === "ai" ? "AI 处理" : "POD"}
+                        {sourceLabelOf(entry.source)}
                       </span>
                       {isFailedEntry(entry) ? (
                         <span className="temu-draft-failed" title="这条成品发布失败过：点「编辑」进去改完再发">
@@ -3221,7 +3233,7 @@ export function TemuDraftLibraryPage({
                   {batchTargets.slice(0, 6).map((entry) => (
                     <li key={entry.id}>
                       <span>{entry.title || entry.subtitle || "（没有标题）"}</span>
-                      <em>{entry.source === "ai" ? "AI" : "POD"}</em>
+                      <em>{entry.source === "ai" ? "AI" : entry.source === "direct" ? "直链" : "POD"}</em>
                     </li>
                   ))}
                   {batchTargets.length > 6 ? <li className="is-more">… 还有 {batchTargets.length - 6} 条</li> : null}
@@ -3377,7 +3389,7 @@ export function TemuDraftLibraryPage({
               <header className="temu-edit-head">
                 <div>
                   <strong>确认发布信息</strong>
-                  <span>{confirmEntry.source === "ai" ? "AI 处理" : "POD"}</span>
+                  <span>{sourceLabelOf(confirmEntry.source)}</span>
                 </div>
                 <button type="button" onClick={() => setConfirmEntry(null)} aria-label="关闭">
                   ×
@@ -3484,7 +3496,7 @@ export function TemuDraftLibraryPage({
               <header className="temu-edit-head">
                 <div>
                   <strong>编辑成品</strong>
-                  <span>{editing.source === "ai" ? "AI 处理" : "POD"}</span>
+                  <span>{sourceLabelOf(editing.source)}</span>
                 </div>
                 <button type="button" onClick={() => setEditing(null)} aria-label="关闭">
                   ×

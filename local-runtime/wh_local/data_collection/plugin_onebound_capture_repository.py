@@ -291,6 +291,19 @@ class PluginOneBoundCaptureRepository:
             ).fetchall()
         return tuple(dict(row) for row in rows)
 
+    def skipped_items(self, batch_id: str) -> tuple[Mapping[str, Any], ...]:
+        """Return items that were skipped during capture (e.g. sensitive-word or
+        weight-limit hits), with their ``error_code``/``error_message`` so the UI can
+        explain why a product was not captured."""
+        with connect(self.database_path) as conn:
+            rows = conn.execute(
+                """SELECT * FROM plugin_onebound_capture_items
+                WHERE batch_id=? AND status='skipped'
+                ORDER BY offer_id""",
+                (batch_id,),
+            ).fetchall()
+        return tuple(dict(row) for row in rows)
+
     def get(self, *, workspace_id: str, batch_id: str) -> Mapping[str, Any] | None:
         with connect(self.database_path) as conn:
             self._reconcile_stale_active_batches(conn)

@@ -84,9 +84,12 @@ def _finished_item(item: dict[str, Any]) -> dict[str, Any]:
 
 def _product_processing_items(service: Any, workspace_id: str) -> list[dict[str, Any]]:
     """产品处理（AI 处理）任务：total_count / success+failed+skipped 直接可算进度。"""
+    repo = service.repository
+    summaries = getattr(repo, "active_task_summaries", None)
+    tasks = summaries(workspace_id) if callable(summaries) else repo.active_tasks(workspace_id)
     items: list[dict[str, Any]] = []
-    for task in service.repository.active_tasks(workspace_id):
-        task_id = task.get("id")
+    for task in tasks:
+        task_id = task.get("id") if task.get("id") is not None else task.get("task_id")
         total = int(task.get("total_count") or 0)
         done = sum(
             int(task.get(key) or 0)
@@ -109,13 +112,19 @@ def _product_processing_items(service: Any, workspace_id: str) -> list[dict[str,
 
 
 def _product_processing_finished(service: Any, workspace_id: str) -> list[dict[str, Any]]:
-    tasks, _ = service.repository.list_tasks(_FINISHED_LIMIT, workspace_id)
+    """最近结束的任务：只读轻量摘要列，不再带 items/result_json 全量回表。"""
+    repo = service.repository
+    summaries = getattr(repo, "list_task_summaries", None)
+    if callable(summaries):
+        tasks, _ = summaries(_FINISHED_LIMIT, workspace_id)
+    else:
+        tasks, _ = repo.list_tasks(_FINISHED_LIMIT, workspace_id)
     finished: list[dict[str, Any]] = []
     for task in tasks:
         status = str(task.get("status") or "")
         if status not in _TERMINAL_STATUSES:
             continue
-        task_id = task.get("id")
+        task_id = task.get("id") if task.get("id") is not None else task.get("task_id")
         finished.append(
             _finished_item(
                 {
@@ -134,7 +143,11 @@ def _product_processing_finished(service: Any, workspace_id: str) -> list[dict[s
 
 def _pod_batch_rows(service: Any, workspace_id: str, owner_user_id: str) -> list[dict[str, Any]]:
     """一次性取回近期批次，items 与 finished 共用，避免重复查一遍 N+1。"""
-    rows, _ = service.repository.list_batches(
+    repo = service.repository
+    overview = getattr(repo, "list_batch_overview", None)
+    if callable(overview):
+        return overview(workspace_id, owner_user_id, limit=50)
+    rows, _ = repo.list_batches(
         workspace_id,
         owner_user_id,
         limit=50,

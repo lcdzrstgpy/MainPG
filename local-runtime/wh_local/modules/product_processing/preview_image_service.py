@@ -1180,8 +1180,28 @@ class PreviewImageService:
         # 四宫格拼图是生成链路的内部传输产物，不是可发布素材：用户只需要拆好的
         # 4 张轮播图，拼图不得出现在「AI 处理图」素材库里。
         summary_asset_id = self._preview_asset_id(summary_value) if summary_value else ""
+        # v1 路径同样批量补齐媒体：否则 public_asset 会对每个代理资产逐条回表。
+        media_by_id: dict[str, Mapping[str, Any]] = dict(preloaded_media or {})
+        missing_v1_media = [
+            media_id
+            for media_id in dict.fromkeys(
+                str(asset.get("media_asset_id") or "")
+                for asset in owned.values()
+                if str(asset.get("media_asset_id") or "")
+                and not str(asset.get("managed_path") or "")
+                and not str(asset.get("source_url") or "")
+            )
+            if media_id not in media_by_id
+        ]
+        if missing_v1_media and self.media_assets is not None:
+            media_by_id.update(
+                self.media_assets.get_assets(missing_v1_media, workspace_id)
+            )
         public_assets = [
-            self.public_asset(asset)
+            self.public_asset(
+                asset,
+                media_asset=media_by_id.get(str(asset.get("media_asset_id") or "")),
+            )
             for asset in owned.values()
             if not (summary_asset_id and str(asset.get("id") or "") == summary_asset_id)
         ]
@@ -1422,6 +1442,7 @@ class PreviewImageService:
                 + list(raw_v2.get("carousel_asset_ids") or [])
                 + list(raw_v2.get("detail_asset_ids") or [])
                 + list((raw_v2.get("semantic_asset_ids") or {}).values())
+                + [raw_v2.get("dimension_chart_asset_id")]
             )
             if str(value or "").strip()
         }
@@ -1436,6 +1457,7 @@ class PreviewImageService:
                 [
                     *(str(binding.get("asset_id") or "") for binding in bindings),
                     *(str(asset.get("media_asset_id") or "") for asset in existing_assets),
+                    *referenced_media_ids,
                 ]
             )
             if media_id and media_id not in media_by_id
@@ -3187,24 +3209,24 @@ class PreviewImageService:
         digest = hashlib.sha256(content).hexdigest()
         try:
             existing = self.repository.get_publication(workspace_id, digest)
-            if existing and existing.get("status") == "published" and self._trusted(
-                existing.get("public_url")
-            ):
-                return str(existing["public_url"])
+            if existing and existing.get("status") == "published":
+                url = self._safe_public_value(existing.get("public_url"))
+                if url:
+                    return url
             try:
                 claim = self.repository.claim_publication(
                     workspace_id, digest, content_type=content_type, byte_size=len(content)
                 )
             except PreviewPublicationConflict:
                 current = self.repository.get_publication(workspace_id, digest)
-                if current and current.get("status") == "published" and self._trusted(
-                    current.get("public_url")
-                ):
-                    return str(current["public_url"])
+                if current and current.get("status") == "published":
+                    url = self._safe_public_value(current.get("public_url"))
+                    if url:
+                        return url
                 return ""
             if claim.get("status") == "published":
-                url = str(claim.get("public_url") or "")
-                return url if self._trusted(url) else ""
+                url = self._safe_public_value(claim.get("public_url"))
+                return url
             token = str(claim.pop("claim_token", ""))
             url = self._publish_with_retry(content, content_type, ".jpg", digest, workspace_id)
             if not self._trusted(url):
@@ -4028,9 +4050,7 @@ class PreviewImageService:
         return True
 
     def _preview_url(self, asset: Mapping[str, Any]) -> str:
-        public = self._safe_public_value(asset.get("public_url"))
-        if public:
-            return public
+        # 不再依赖自有图床：本地文件存在时优先走本机签名地址，公网地址只做兜底。
         managed = str(asset.get("managed_path") or "").strip()
         if managed:
             try:
@@ -4059,19 +4079,22 @@ class PreviewImageService:
                     == int(asset.get("product_draft_id") or 0)
                 ):
                     return self._preview_url(referenced)
-                return ""
-            expires = ((int(time.time()) // 3600) + 2) * 3600
-            query = urlencode(
-                {
-                    "workspace_id": str(asset.get("workspace_id") or ""),
-                    "expires": expires,
-                    "signature": self._asset_access_signature(asset, expires),
-                }
-            )
-            return (
-                "/api/product-processing/preview/assets/"
-                f"{str(asset.get('id') or '')}/content?{query}"
-            )
+            else:
+                expires = ((int(time.time()) // 3600) + 2) * 3600
+                query = urlencode(
+                    {
+                        "workspace_id": str(asset.get("workspace_id") or ""),
+                        "expires": expires,
+                        "signature": self._asset_access_signature(asset, expires),
+                    }
+                )
+                return (
+                    "/api/product-processing/preview/assets/"
+                    f"{str(asset.get('id') or '')}/content?{query}"
+                )
+        public = self._safe_public_value(asset.get("public_url"))
+        if public:
+            return public
         source = str(asset.get("source_url") or "").strip()
         return source if is_safe_external_url(source) else ""
 

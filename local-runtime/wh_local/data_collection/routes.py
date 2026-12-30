@@ -1499,6 +1499,18 @@ def _normalize_payload_image_urls(value: Any) -> Any:
     return value
 
 
+def _is_plugin_icon_image_url(url: str) -> bool:
+    """插件回传的页面占位/角标小图，不能当商品主图或 SKU 图。
+
+    实测 Temu 页面懒加载占位图（``-2-gg_dtc.png``，32x32）与物流角标（``.slim.png``，
+    42x42）会被插件当成主图/SKU 图采集下来，前端放大后就是占位图标。
+    """
+    lowered = str(url or "").strip().lower()
+    if not lowered:
+        return False
+    return "-2-gg_dtc.png" in lowered or ".slim.png" in lowered
+
+
 def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
     platform = str(product.get("platform") or "temu").strip().casefold() or "temu"
     product_id = str(product.get("product_id") or product.get("source_product_id") or "").strip()
@@ -1526,9 +1538,25 @@ def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
         for value in images
         if isinstance(value, str) and _canonical_url(value)
     ] if isinstance(images, (list, tuple)) else []
+    source_image_urls = [
+        url for url in source_image_urls if url and not _is_plugin_icon_image_url(url)
+    ]
     image_url = normalize_image_url(str(
         product.get("image_url") or product.get("imageUrl") or (source_image_urls[0] if source_image_urls else "")
     ).strip())
+    # Temu 语义图库第一张就是轮播主图；旧版插件可能把页面占位图标回传成主图，
+    # 统一以过滤后的图库首图为准，避免占位图进草稿池。
+    if source_image_urls and (
+        platform == "temu" or _is_plugin_icon_image_url(image_url)
+    ):
+        image_url = source_image_urls[0]
+    # 回传给前端/后端的原始图片字段同步成过滤后的口径，别再把占位图带进草稿池。
+    sanitized_product["image_url"] = image_url
+    if isinstance(sanitized_product.get("imageUrl"), str):
+        sanitized_product["imageUrl"] = image_url
+    for key in ("image_urls", "product_image_urls"):
+        if isinstance(sanitized_product.get(key), list):
+            sanitized_product[key] = list(source_image_urls)
     candidate_id = f"plugin:{platform}:{product_id or source_ref}"
     # 插件抓到的商品页售价就是货源价：CNY 货源站（1688/淘宝/天猫）直接落成本；
     # 非 CNY 页面（如 Temu 目的地）不写成本，避免把目的地售价当成货源成本。
@@ -1543,10 +1571,14 @@ def _plugin_product_to_draft(product: Mapping[str, Any]) -> dict[str, Any]:
     # 逐 SKU 缩略图，避免整页记录都回落成同一张商品主图。
     _plugin_fill_record_images(product, source_variant_records)
     # 记录图可能来自上面递归归一化之外的插件分支，这里再兜一次，保证入库的
-    # SKU 图都是原图而不是 CDN 缩略图（Temu 的 thumbnail/50x9999 只有 50px）。
+    # SKU 图都是原图而不是 CDN 缩略图（Temu 的 thumbnail/50x9999 只有 50px）；
+    # 页面占位/角标小图清空，前端与导出会回落商品主图。
     for record in source_variant_records:
         if isinstance(record, Mapping) and isinstance(record.get("image_url"), str):
-            record["image_url"] = normalize_image_url(record["image_url"])
+            normalized_image = normalize_image_url(record["image_url"])
+            record["image_url"] = (
+                image_url if _is_plugin_icon_image_url(normalized_image) else normalized_image
+            )
     # SKU 面板里的真实价格/库存补到每个 SKU；商品级重量给缺重量的 SKU 兜底。
     # 面板价只对 CNY 货源站成立，非 CNY 页面（如 Temu）不覆盖，避免把目的地
     # 售价写成人民币价格。

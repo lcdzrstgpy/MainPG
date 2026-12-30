@@ -1173,7 +1173,7 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
         break;
       case "product_processing_tasks":
         content = tab.taskId != null ? (
-          <ProductProcessingPrecheckPage taskId={tab.taskId} initialChangeSetId={tab.dimensionChangeSetId} onOpenDimensionItem={openDimensionItem} isActive={isActive} />
+          <ProductProcessingPrecheckPage taskId={tab.taskId} initialChangeSetId={tab.dimensionChangeSetId} onOpenDimensionItem={openDimensionItem} onOpenListing={() => openModule("temu_draft_library")} isActive={isActive} />
         ) : (
           <ProductProcessingTaskPage
             isActive={isActive}
@@ -1211,6 +1211,7 @@ export function WorkspaceShell({ currentRole = "operator", onSignOut, playEntryA
       case "temu_draft_library":
         content = (
           <TemuDraftLibraryPage
+            isActive={isActive}
             onCreateProduct={() => openModule("temu_publish")}
             onOpenHistory={() => openModule("temu_publish_history")}
             onUseDraft={(prefill) => {

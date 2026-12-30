@@ -337,6 +337,26 @@ _PERFORMANCE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "product_processing_media_assets",
         "(workspace_id, status, created_at)",
     ),
+    # 成品库「直链采集」来源：草稿池点「直接上架」只改 raw_payload.collection_channel，
+    # 先按 JSON 前缀粗筛（partial index 让非直链草稿不进索引），再回表精确比对。
+    (
+        "idx_pp_drafts_ws_status_direct",
+        "product_processing_drafts",
+        "(workspace_id, status, updated_at DESC) "
+        "WHERE raw_payload_json LIKE '%\"direct_link\"%'",
+    ),
+    # 商品数据管理素材列表：按工作区过滤 + updated_at DESC 排序，避免全表扫描后临时排序；
+    # origin/managed_path/id 一并放进索引，列表主路径只读覆盖索引即可过滤与排序。
+    (
+        "idx_pp_preview_assets_ws_updated",
+        "product_processing_preview_image_assets",
+        "(workspace_id, updated_at DESC, origin, managed_path, id)",
+    ),
+    (
+        "idx_pp_media_assets_ws_updated",
+        "product_processing_media_assets",
+        "(workspace_id, updated_at DESC, origin, managed_path, id)",
+    ),
 )
 
 

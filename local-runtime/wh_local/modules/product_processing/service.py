@@ -242,6 +242,10 @@ from .server_ai_proxy import (
 _MEDIA_TYPES: tuple | None = None
 _LOGGER = logging.getLogger(__name__)
 
+# 直链采集：草稿池点「直接上架」时写入 raw_payload.collection_channel 的取值。
+# 成品库按它聚合出「直链采集」来源（见 temu_publish/library.DIRECT_CHANNEL）。
+DIRECT_CHANNEL = "direct_link"
+
 # 源图作为生图参考可用的最小边（像素）：采集常保存 180px 缩略图（如 kwcdn imageView2），
 # 上游生图服务无法据此生成 2K 商品图而直接失败。入库预检低于该值的图判为不可用，
 # 避免脏图进入草稿池被当成参考图拖垮整条生图。
@@ -1498,12 +1502,11 @@ def _is_pet_product(category: str, title: str) -> bool:
         return False
     return detect_category_id(category, title) == "pet_supplies"
 
-# 商品自定义组合直连计费的子项 scope（对齐 auth-api billing_pricing_items.feature_key）。
-# 组合本质是图片生成：主图为单张 hero，处理阶段生成 3 张轮播 + 详情合成。
-# 直接复用标准子项「four_grid」（图片）与「detail_images」（详情），
-# 结算上报与冻结 scope 严格一致，保证费用与冻结积分匹配。
-COMBO_SCOPE_MAIN = ("four_grid",)
-COMBO_SCOPE_PROCESS = ("four_grid", "detail_images")
+# 商品自定义组合直连计费的子项 scope（对齐服务端 pricing.features 的新计费项 key）。
+# 主图阶段 40 积分（combo_main），处理阶段 60 积分（combo_process），合计 100 积分。
+# 旧的 four_grid/detail_images 子项 key 服务端已不识别，继续上报会导致冻结为 0 且结算被拒。
+COMBO_SCOPE_MAIN = ("product_processing.combo_main",)
+COMBO_SCOPE_PROCESS = ("product_processing.combo_process",)
 
 # 含中文字符判定：组合图用户提示词常为中文，需先译为英文再送入生图模型。
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -12497,6 +12500,45 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """草稿池变更指纹，供前端轮询做容器级自动刷新（指纹不变则全量数据不变）。"""
         return self.repository.drafts_revision(workspace_id)
 
+    def mark_drafts_direct_link(
+        self,
+        draft_ids: Sequence[int],
+        *,
+        workspace_id: str = "local",
+    ) -> dict[str, Any]:
+        """把草稿标记成「直链采集」：不跑 AI 处理，直接进成品库。
+
+        只写 raw_payload.collection_channel（草稿池批次随之显示为「直链采集」），
+        不改 status —— 这批商品本来就不需要处理，草稿池里仍然能看到、继续管理。
+        """
+        marked: list[int] = []
+        missing: list[int] = []
+        for draft_id in draft_ids:
+            current = self.repository.get_draft(
+                int(draft_id), include_deleted=False, workspace_id=workspace_id
+            )
+            if current is None:
+                missing.append(int(draft_id))
+                continue
+            raw = dict(current.get("raw_payload") or {})
+            if str(raw.get("collection_channel") or "") == DIRECT_CHANNEL:
+                marked.append(int(draft_id))
+                continue
+            raw["collection_channel"] = DIRECT_CHANNEL
+            if self.repository.update_draft(
+                int(draft_id), {}, raw, workspace_id=workspace_id
+            ) is not None:
+                marked.append(int(draft_id))
+            else:
+                missing.append(int(draft_id))
+        business_logger("ai_processing").info(
+            "drafts marked direct_link workspace=%s marked=%s missing=%s",
+            workspace_id,
+            len(marked),
+            len(missing),
+        )
+        return {"marked": marked, "missing": missing}
+
     def update_draft(
         self,
         draft_id: int,
@@ -17902,6 +17944,15 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 task_id, workspace_id, preserve_image_budget=preserve_image_budget
             )
         link_count = len(pending)
+        # 普通 AI 处理（任何模式）按服务端新计费契约走逐项 usage 预留/结算（25 积分/链接）；
+        # 服务端新定价下 batch 子项已下线，继续走 batch freeze/settle 会冻结 0 分且结算被 400 拒绝，
+        # 冻结记录一直挂在「冻结中」。精选处理仍保留 marketing_images 一口价批次结算（40/款）。
+        if not bool(settings.get("marketing_images")):
+            with server_ai_context(token, {}):
+                with self._task_execution_gate:
+                    return self._execute_task_impl(
+                        task_id, workspace_id, preserve_image_budget=preserve_image_budget
+                    )
         client = _batch_billing_client()
         freeze = _billing_call_with_retry(
             client.freeze_batch_points,
@@ -18384,10 +18435,28 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     item_image_prompt = assemble_image_prompt(
                         category_id, layer_selections, preset_id=item_preset
                     ).prompt
+            # 普通 AI 处理逐项预留/结算 usage（精选处理仍是整批 marketing_images 结算）。
+            usage_billing = (not preflight_only) and not bool(settings.get("marketing_images"))
+            if usage_billing:
+                try:
+                    self._reserve_product_processing_item_usage(
+                        task_id, item_id, item_settings, workspace_id=workspace_id
+                    )
+                except Exception as reserve_exc:
+                    reason = f"计费预留失败: {self._task_safe_error_reason(task_id, reserve_exc)}"
+                    return {
+                        "item_id": item_id,
+                        "product_draft_id": draft_id,
+                        "status": "failed",
+                        "reason": reason,
+                        "result": {
+                            "failure_class": "billing_reserve_failed",
+                            "reason": reason,
+                            "retryable": True,
+                        },
+                    }
             try:
-                # 客户端直连：批次已冻结并下发密钥，外层 server_ai_context 已生效，
-                # 不逐项预留/结算 usage（整批按子项统一结算，避免双重扣费）。
-                return self._run_with_item_heartbeat(
+                processed = self._run_with_item_heartbeat(
                     task_id,
                     item_id,
                     workspace_id,
@@ -18405,13 +18474,52 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 )
             except _TaskControlStopped:
                 # 暂停/取消：本条目保持原状态（pending/running），等待恢复后断点续跑；
-                # 取消的未处理项由 cancel_task 统一标记失败并释放。
+                # 取消的未处理项由 cancel_task 统一标记失败并释放。已预留的 usage 先退回，
+                # 避免暂停/取消后积分一直处于冻结。
+                if usage_billing:
+                    try:
+                        self._settle_product_processing_item_failure_for_item(
+                            task_id, item_id, {"status": "failed", "reason": "task stopped"}
+                        )
+                    except Exception as settle_exc:
+                        _LOGGER.warning(
+                            "usage release after stop failed (task=%s item=%s): %s",
+                            task_id, item_id, settle_exc,
+                        )
                 return None
             except Exception as exc:
+                if usage_billing:
+                    try:
+                        self._settle_product_processing_item_failure_for_item(
+                            task_id,
+                            item_id,
+                            {"status": "failed", "reason": self._task_safe_error_reason(task_id, exc)},
+                        )
+                    except Exception as settle_exc:
+                        _LOGGER.warning(
+                            "usage release after error failed (task=%s item=%s): %s",
+                            task_id, item_id, settle_exc,
+                        )
                 safe_reason = self._task_safe_error_reason(task_id, exc)
                 if safe_reason != _ai_error_reason(exc):
                     raise RuntimeError(safe_reason) from None
                 raise
+            if usage_billing:
+                try:
+                    if str(processed.get("status") or "") == "completed":
+                        self._settle_product_processing_item_success(
+                            task_id, item_id, item_settings, processed.get("result") or {}
+                        )
+                    else:
+                        self._settle_product_processing_item_failure_for_item(
+                            task_id, item_id, processed
+                        )
+                except Exception as settle_exc:
+                    _LOGGER.warning(
+                        "usage settle failed (task=%s item=%s): %s",
+                        task_id, item_id, settle_exc,
+                    )
+            return processed
 
         def _persist_progress(processed: dict[str, Any]) -> None:
             """逐项写入处理结果并实时刷新任务计数，供前端进度轮询读取。"""
@@ -19349,17 +19457,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             or bool(settings.get("grid_image", True))
             or bool(settings.get("image_rewrite", True))
         )
-        features: list[tuple[str, str]] = []
-        if text_enabled:
-            features.append(("text", "product_processing.text"))
-        if image_enabled:
-            features.append(("image_grid", "product_processing.image_grid_2k"))
-        # 主体识别（视觉）与文本/生图主链路伴生，预检已按保守估计计入 vision 点数
-        # （见 router.py::_billing_points_per_item）。逐项预留保持一致，实际未发起
-        # 识别调用时在结算阶段按 skipped 退款，不再回落到文本 usage。
-        if text_enabled or image_enabled:
-            features.append(("vision", "product_processing.vision"))
-        return features
+        if not (text_enabled or image_enabled):
+            return []
+        # 用户确认：AI 处理板块下任何模式都按 AI 处理计费规则（固定 25 积分/链接），
+        # 即文本 5 + 主图 20；不再额外预留/结算 vision（否则成功一条会扣到 35）。
+        return [
+            ("text", "product_processing.text"),
+            ("image_grid", "product_processing.image_grid_2k"),
+        ]
 
     def _reserve_product_processing_item_usage(
         self,
@@ -21057,10 +21162,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             try:
                 if designer_allowed:
                     self._raise_if_task_stopped(task_id, workspace_id)
-                    _designer_future = _tail_pool.submit(_run_designer_stage)
+                    _designer_future = _submit_with_context(_tail_pool, _run_designer_stage)
                 if marketing_allowed:
                     self._raise_if_task_stopped(task_id, workspace_id)
-                    _marketing_future = _tail_pool.submit(_run_marketing_stage)
+                    _marketing_future = _submit_with_context(_tail_pool, _run_marketing_stage)
             except Exception as exc:  # noqa: BLE001 - 调度失败退回空结果
                 ai_notes.append(f"tail:dispatch-failed:{str(exc)[:60]}")
         try:
@@ -21601,8 +21706,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             media_operator_hint = ""
             media_debug_hint = ""
             media_retryable = False
-        # 最终图片先过图床：产品库/货源台账只认公网地址，清草稿删本地资产也不受影响。
-        # 严格口径：轮播主图没有全部拿到公网地址时，标记发布失败，不进入产品库展示。
+        # 不再走自有图床：最终图保留本地预览资产，海外上架（Temu）发布时直接读取本地字节上传。
         carousel_public_urls: list[str] = []
         detail_public_urls: list[str] = []
         publication_status = "empty"
@@ -21613,38 +21717,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             and grid_image_paths
             and getattr(self, "preview_images", None) is not None
         ):
-            publish_config = self.engine_status()["diagnostics"]["config"]
-            if not bool(publish_config.get("media_publish_configured")):
-                publication_status = "unconfigured"
-                ai_notes.append("publication:unconfigured")
-            else:
-                try:
-                    published = self.preview_images.ensure_public_urls(
-                        [*grid_image_paths, *detail_image_paths], workspace_id
-                    )
-                    carousel_public_urls = [
-                        published.get(str(value or "").strip(), "")
-                        for value in grid_image_paths
-                    ]
-                    detail_public_urls = [
-                        published.get(str(value or "").strip(), "")
-                        for value in detail_image_paths
-                    ]
-                    missing = sum(1 for url in carousel_public_urls if not url)
-                    if missing:
-                        publication_status = "failed"
-                        publication_error = (
-                            f"carousel_publish_failed:{missing}/{len(carousel_public_urls)}"
-                        )
-                        ai_notes.append(
-                            f"publication:failed:{missing}/{len(carousel_public_urls)}"
-                        )
-                    else:
-                        publication_status = "published"
-                except Exception as exc:  # noqa: BLE001 - 发布失败按严格口径标记
-                    publication_status = "failed"
-                    publication_error = str(exc)[:200]
-                    ai_notes.append("publication:failed:exception")
+            publication_status = "local"
         result = {
             "product_draft_id": draft["id"],
             "candidate_id": raw.get("candidate_id") or draft.get("candidate_id"),

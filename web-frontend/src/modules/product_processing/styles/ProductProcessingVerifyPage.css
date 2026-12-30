@@ -205,6 +205,18 @@
   color: var(--theme-on-primary, #fff);
 }
 
+/* 「直接上架」：开始处理旁的次级主动作（跳过 AI 处理，直链进成品库） */
+.verify-actions button.verify-direct-publish {
+  border-color: #9ad3b4;
+  color: #177a4b;
+  background: #f2fbf6;
+}
+
+.verify-actions button.verify-direct-publish:hover:not(:disabled) {
+  border-color: #4caf82;
+  background: #e7f7ee;
+}
+
 .verify-actions button.danger {
   background: #fff;
   border-color: #f0b4b8;

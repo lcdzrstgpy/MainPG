@@ -147,18 +147,15 @@ def test_item_usage_reserves_selected_features_and_settles_success(
     assert usage_ids == {
         "text": "use-text",
         "image_grid": "use-image",
-        "vision": "use-vision",
     }
     assert [call[1]["feature_key"] for call in remote.reserved] == [
         "product_processing.text",
         "product_processing.image_grid_2k",
-        "product_processing.vision",
     ]
     service._settle_product_processing_item_success(7, 11, settings, {"ai_notes": ["ok"]})
     assert remote.succeeded == [
         ("remote-token", "use-text"),
         ("remote-token", "use-image"),
-        ("remote-token", "use-vision"),
     ]
     assert service._reserved_usage_ids(7, 11) == {}
 
@@ -189,11 +186,6 @@ def test_exact_cache_hit_releases_text_and_vision_usage_but_charges_generated_im
             "use-text",
             "exact AI stage cache hit; provider was not called",
         ),
-        (
-            "remote-token",
-            "use-vision",
-            "exact AI stage cache hit; provider was not called",
-        ),
     ]
     assert remote.succeeded == [("remote-token", "use-image")]
     assert service._reserved_usage_ids(7, 11) == {}
@@ -202,8 +194,8 @@ def test_exact_cache_hit_releases_text_and_vision_usage_but_charges_generated_im
 @pytest.mark.parametrize(
     ("scope", "expected"),
     [
-        (["title"], {"text": "use-text", "vision": "use-vision"}),
-        (["four_grid"], {"image_grid": "use-image", "vision": "use-vision"}),
+        (["title"], {"text": "use-text", "image_grid": "use-image"}),
+        (["four_grid"], {"text": "use-text", "image_grid": "use-image"}),
         ([], {}),
     ],
 )
@@ -853,11 +845,14 @@ def test_crash_after_remote_reserve_reuses_durable_attempt_key(
         task["id"], item["item_id"], task["settings"]
     )
 
-    assert usage == {"text": "use-text", "vision": "use-vision"}
+    assert usage == {"text": "use-text", "image_grid": "use-image"}
     assert remote.reserved[0][1]["idempotency_key"] == attempt["idempotency_key"]
-    persisted = restarted.repository.product_billing_attempts(task_id=task["id"])
-    assert persisted[0]["usage_id"] == "use-text"
-    assert persisted[0]["settlement_state"] == "reserved"
+    persisted = {
+        row["kind"]: row
+        for row in restarted.repository.product_billing_attempts(task_id=task["id"])
+    }
+    assert persisted["text"]["usage_id"] == "use-text"
+    assert persisted["text"]["settlement_state"] == "reserved"
 
 
 def test_malformed_or_non_reserved_reservation_never_enters_gateway_context(
@@ -1014,7 +1009,7 @@ def test_settlement_requires_exact_usage_id_and_preserves_pending_evidence(
     usage_ids = service._reserve_product_processing_item_usage(
         task["id"], item["item_id"], task["settings"]
     )
-    assert usage_ids == {"text": "use-text", "vision": "use-vision"}
+    assert usage_ids == {"text": "use-text", "image_grid": "use-image"}
 
     with pytest.raises(CustomerBillingProtocolError):
         if entrypoint == "success":
@@ -1037,7 +1032,7 @@ def test_settlement_requires_exact_usage_id_and_preserves_pending_evidence(
     assert attempts[0]["last_error"] == "remote billing service returned an invalid response"
     assert service._reserved_usage_ids(task["id"], item["item_id"]) == {
         "text": "use-text",
-        "vision": "use-vision",
+        "image_grid": "use-image",
     }
 
 
@@ -1192,7 +1187,7 @@ def test_same_process_reconcile_forgets_exact_old_usage_before_retry(
     first_usage = service._reserve_product_processing_item_usage(
         task["id"], item["item_id"], task["settings"]
     )
-    assert first_usage == {"text": "use-text-1", "vision": "use-vision-1"}
+    assert first_usage == {"text": "use-text-1", "image_grid": "use-image-1"}
     with pytest.raises(CustomerAuthUnavailable):
         service._settle_product_processing_item_failure_for_item(
             task["id"], item["item_id"], {"reason": "business failure"}
@@ -1212,16 +1207,18 @@ def test_same_process_reconcile_forgets_exact_old_usage_before_retry(
         task["id"], item["item_id"], task["settings"]
     )
 
-    assert next_usage == {"text": "use-text-2", "vision": "use-vision-2"}
+    assert next_usage == {"text": "use-text-2", "image_grid": "use-image-2"}
     attempts = service.repository.product_billing_attempts(
         task_id=task["id"], item_id=item["item_id"]
     )
-    assert [row["kind"] for row in attempts] == ["text", "text", "vision", "vision"]
+    assert sorted(row["kind"] for row in attempts) == [
+        "image_grid", "image_grid", "text", "text",
+    ]
     assert [row["attempt_ordinal"] for row in attempts] == [1, 2, 1, 2]
     assert attempts[0]["settlement_state"] == "settled_failed"
     assert service._reserved_usage_ids(task["id"], item["item_id"]) == {
         "text": "use-text-2",
-        "vision": "use-vision-2",
+        "image_grid": "use-image-2",
     }
     with server_ai_context("fresh-token", next_usage):
         assert usage_id("text") == "use-text-2"

@@ -41,6 +41,7 @@ import {
   type VariantImageOption,
   type VariantRef,
 } from '../components/PrecheckSkuManager';
+import { temuPublishApi } from '../../temu_publish/api/temuPublishApi';
 import { variantLabel } from '../utils/skuFilter';
 import { normalizeCdnImageUrl } from '../utils/cdnImage';
 import { REDRAW_CREDITS_PER_GROUP, summarizeItems } from '../utils/skuRedraw';
@@ -124,6 +125,8 @@ type Props = {
   taskId: number;
   initialChangeSetId?: string;
   onOpenDimensionItem: (taskId: number, taskItemId: number) => void;
+  /** 「完成预检并上架」：保存修改后跳到成品库（海外上架板块）挑选成品发布。 */
+  onOpenListing?: () => void;
   isActive?: boolean;
 };
 
@@ -318,7 +321,7 @@ function TransitionTextarea({
   );
 }
 
-export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOpenDimensionItem, isActive = true }: Props) {
+export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOpenDimensionItem, onOpenListing, isActive = true }: Props) {
   const ctx = useMemo(() => api(), []);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const previewRef = useRef<PreviewResponse | null>(null);
@@ -1707,10 +1710,10 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
     }
   };
 
-  const saveAll = async () => {
+  const saveAll = async (): Promise<boolean> => {
     if (pendingUploads > 0) {
       fail('图片仍在导入，请等待完成后保存');
-      return;
+      return false;
     }
     setSaving(true);
     setError('');
@@ -1751,12 +1754,28 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
         notify(`已保存 ${data.saved_count ?? items.length} 条商品的预检修改`);
       }
       await load();
+      return true;
     } catch (err) {
       fail(err);
+      return false;
     } finally {
       setSaving(false);
       setMediaHydrate(null);
     }
+  };
+
+  /** 完成预检并上架：先保存未落盘的预检修改，再跳到成品库（海外上架）板块。 */
+  const finishPrecheckAndList = async () => {
+    if (pendingUploads > 0) {
+      fail('图片仍在导入，请等待完成后再上架');
+      return;
+    }
+    if (dirtyCount > 0) {
+      const saved = await saveAll();
+      if (!saved) return;
+    }
+    await temuPublishApi.invalidateDraftLibrary().catch(() => undefined);
+    onOpenListing?.();
   };
 
   const applyFinalizedState = (
@@ -2300,22 +2319,22 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
           <button
             type="button"
             className="primary"
-            onClick={() => void startFinalize('dxm')}
-            disabled={startingFinalize || loading || mutationsLocked || pendingUploads > 0 || finalizeNeedsResolution || exportableCount === 0}
+            onClick={() => void finishPrecheckAndList()}
+            disabled={saving || loading || mutationsLocked || pendingUploads > 0 || exportableCount === 0}
           >
-            {startingFinalize
+            {saving
               ? (
                 mediaHydrate && mediaHydrate.total > 0
-                  ? <><i className="app-spinner is-sm" aria-hidden="true" />补齐图片清单 {mediaHydrate.done}/{mediaHydrate.total}</>
-                  : <><i className="app-spinner is-sm" aria-hidden="true" />正在建立完成任务…</>
+                  ? <><i className="app-spinner is-sm" aria-hidden="true" />保存中 · 图片 {mediaHydrate.done}/{mediaHydrate.total}</>
+                  : <><i className="app-spinner is-sm" aria-hidden="true" />保存中…</>
               )
               : pendingUploads > 0
                 ? <><i className="app-spinner is-sm" aria-hidden="true" />正在导入图片（{pendingUploads}）</>
-                : '完成预检并导出'}
+                : '完成预检并上架'}
           </button>
           {failedItemCount > 0 && (
             <span className="verify-actions-hint">
-              有 {failedItemCount} 个失败链接：默认不参与导出与计费（随后会释放）；如需清理，可勾选「只看失败链接」后删除所选
+              有 {failedItemCount} 个失败链接：默认不参与上架与计费（随后会释放）；如需清理，可勾选「只看失败链接」后删除所选
             </span>
           )}
           <button type="button" onClick={reloadForRetry} disabled={loading || mutationsLocked}>

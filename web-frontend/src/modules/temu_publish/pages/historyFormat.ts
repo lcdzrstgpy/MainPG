@@ -52,6 +52,7 @@ export function sourceLabelOf(draftId?: string): string {
   const value = String(draftId || "");
   if (value.startsWith("ai:")) return "AI 处理";
   if (value.startsWith("pod:")) return "POD 定制";
+  if (value.startsWith("direct:")) return "直链采集";
   return "手动填写";
 }
 

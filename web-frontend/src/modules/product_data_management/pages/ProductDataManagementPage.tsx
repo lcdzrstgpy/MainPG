@@ -339,7 +339,7 @@ export function ProductDataManagementPage({ isActive = true }: { isActive?: bool
                   />
                 </td>
                 <td>
-                  <AssetThumbnail assetId={item.id} alt={item.filename} />
+                  <AssetThumbnail assetId={item.id} alt={item.filename} enabled={isActive} />
                 </td>
                 <td>
                   <em className={`pdm-block-tag${item.block === BLOCK_POD ? " is-pod" : ""}`}>

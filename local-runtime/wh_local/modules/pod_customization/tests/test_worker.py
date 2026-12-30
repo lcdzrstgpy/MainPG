@@ -1261,8 +1261,17 @@ def test_worker_makes_one_initial_grid_call_per_style_and_keeps_four_results_tog
     ]
     assert all(item["status"] == "completed" for item in stored["items"])
     assert [item["role"] for item in stored["items"][:4]] == ["lifestyle", "detail_a", "detail_b", "hero"]
-    assert all(item["public_url"].startswith("https://cos.example.com/") for item in stored["items"])
-    assert len(runtime.publications) == 80
+    assert all(
+        item["public_url"].startswith("/api/pod-customization/assets/")
+        for item in stored["items"]
+    )
+    # hero 若叠了规格卡，public_url 指向卡片资产；其余角色与成品资产一致。
+    assert all(
+        item["public_url"] == item["composite_preview_url"]
+        for item in stored["items"]
+        if item["role"] != "hero"
+    )
+    assert runtime.publications == []
     assert all(item["pattern_fingerprint"] for item in service.repository.get_batch_internal(batch["id"])["items"])
     assert len({item["pattern_fingerprint"] for item in service.repository.get_batch_internal(batch["id"])["items"][:4]}) == 4
     assert all(
@@ -1342,20 +1351,22 @@ def test_style_grid_composites_the_spec_card_onto_the_hero_panel_only(tmp_path: 
     internal = service.repository.get_batch_internal(batch["id"])
 
     assert stored["status"] == "completed"
-    assert len(runtime.publications) == 4
+    assert runtime.publications == []
     card_assets = _assets_of_kind(service, "direct_listing_panel_card")
     assert len(card_assets) == 1
     rows_by_role = {item["role"]: item for item in internal["items"]}
     payloads_by_role = {item["role"]: item for item in stored["items"]}
     assert set(rows_by_role) == {"hero", "detail_a", "detail_b", "lifestyle"}
-    # hero 发布的是卡片图，其它三格仍是各自的干净母版。
-    assert _published_digest(payloads_by_role["hero"]["public_url"]) == card_assets[0]["sha256"][:12]
+    # hero 的 public_url 指向卡片图，其它三格指向各自的干净母版（本地资产预览地址）。
+    assert payloads_by_role["hero"]["public_url"] == (
+        f"/api/pod-customization/assets/{card_assets[0]['asset_id']}"
+    )
     assert card_assets[0]["filename"] == "style-1-hero-card.jpg"
     for role in ("detail_a", "detail_b", "lifestyle"):
         master = _asset_row(service, rows_by_role[role]["pattern_asset_id"])
         assert master["kind"] == "direct_listing_panel"
         assert payloads_by_role[role]["public_url"] == (
-            f"https://cos.example.com/workspace-a/{role}/{master['sha256'][:12]}.png"
+            f"/api/pod-customization/assets/{master['asset_id']}"
         )
     # 干净母版没有被卡片改写：hero（右下=素材图）的母版资产仍是拆分出来的第四格像素。
     from wh_local.modules.pod_customization.images import split_grid_2x2
@@ -1427,7 +1438,7 @@ def test_style_grid_spec_card_render_failure_publishes_the_clean_panel(tmp_path:
         master = _asset_row(service, internal_item["pattern_asset_id"])
         assert master["kind"] == "direct_listing_panel"
         assert item["public_url"] == (
-            f"https://cos.example.com/workspace-a/{item['role']}/{master['sha256'][:12]}.png"
+            f"/api/pod-customization/assets/{master['asset_id']}"
         )
     service.close()
     runtime.close()
@@ -1453,7 +1464,7 @@ def test_style_regeneration_composites_the_spec_card_again(tmp_path: Path) -> No
     card_assets = _assets_of_kind(service, "direct_listing_panel_card")
     assert len(card_assets) == 2
     hero = next(item for item in service.get_batch(actor, batch["id"])["items"] if item["role"] == "hero")
-    assert _published_digest(hero["public_url"]) == card_assets[-1]["sha256"][:12]
+    assert hero["public_url"] == f"/api/pod-customization/assets/{card_assets[-1]['asset_id']}"
     service.close()
     runtime.close()
 
@@ -1475,7 +1486,7 @@ def test_style_grid_skips_spec_card_composition_when_disabled(tmp_path: Path) ->
 
     assert stored["status"] == "completed"
     assert _assets_of_kind(service, "direct_listing_panel_card") == []
-    assert len(runtime.publications) == 4
+    assert runtime.publications == []
     service.close()
     runtime.close()
 
@@ -1631,7 +1642,7 @@ def test_style_grid_stops_after_second_generation_failure(tmp_path: Path) -> Non
     runtime.close()
 
 
-def test_style_grid_retries_publication_without_regenerating_the_grid(tmp_path: Path) -> None:
+def test_style_grid_skips_cos_publication_even_if_cos_would_fail(tmp_path: Path) -> None:
     runtime = ListingOnlyRuntime(
         [_grid([_pattern(index) for index in range(4)])],
         publish_failures={"detail_a": 1},
@@ -1645,9 +1656,13 @@ def test_style_grid_retries_publication_without_regenerating_the_grid(tmp_path: 
     stored = service.get_batch(actor, batch["id"])
 
     assert len(runtime.requests) == 1
-    assert len(runtime.publications) == 5
+    assert runtime.publications == []
     assert stored["status"] == "completed"
     assert stored["completed_count"] == 1
+    assert all(
+        item["public_url"].startswith("/api/pod-customization/assets/")
+        for item in stored["items"]
+    )
     service.close()
     runtime.close()
 
@@ -2031,9 +2046,9 @@ class PipelineProbeRuntime(ConcurrencyTrackingRuntime):
             assert self.hold_nonfirst_generations.wait(timeout=3)
         return super().generate_listing_grid(request, grant=grant, call_id=call_id)
 
-    def publish_listing_image(self, media, *, namespace: str, role: str) -> str:
+    def split_listing_grid(self, media):
         self.first_publish_started.set()
-        return super().publish_listing_image(media, namespace=namespace, role=role)
+        return super().split_listing_grid(media)
 
 
 def _track_postprocess_concurrency(service: PodCustomizationService):
@@ -2568,8 +2583,8 @@ def test_column_batch_generates_four_rounds_with_anchor_references(tmp_path: Pat
             "anchor_3",
             "anchor_4",
         ]
-        # 第一次尝试直接复用 COS 公网地址，不重复上传、不走 base64。
-        assert all(image.url.startswith("https://cos.example.com/") for image in request.reference_images)
+        # 不再透传图床地址，统一传本地字节由 provider 自行处理。
+        assert all(image.url == "" for image in request.reference_images)
         assert request.anchor_fallback is False
 
     assert billing.freezes[0].column_style_count == 4

@@ -552,6 +552,9 @@ export function CollectionEntryGate({ onEnter }: Props) {
           onPointerEnter={() => setHovered(null)}
           onClick={openWeightDialog}
         >
+          <span className="collection-gate-orb-media" aria-hidden="true">
+            <img src="/assets/daily-selection/weight-scale.svg" alt="" loading="lazy" draggable={false} />
+          </span>
           <span className="collection-gate-orb-ring" aria-hidden="true" />
           <span className="collection-gate-orb-body">
             <span className="iconfont icon-filter" aria-hidden="true" />

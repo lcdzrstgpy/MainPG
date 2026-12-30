@@ -302,7 +302,8 @@ export type TemuDraftVariant = {
 };
 
 export type TemuDraftEntry = {
-  source: "ai" | "pod";
+  /** ai = AI 处理；pod = POD 定制；direct = 直链采集（草稿池「直接上架」，未跑 AI） */
+  source: "ai" | "pod" | "direct";
   id: string;
   title: string;
   subtitle: string;
@@ -350,7 +351,7 @@ export type TemuDraftLibrary = {
   entries: TemuDraftEntry[];
   warnings: string[];
   /** 全量计数（不随筛选变化）：筛选按钮上的数字要稳定 */
-  counts: { ai: number; pod: number; total: number };
+  counts: { ai: number; pod: number; direct: number; total: number };
   /** 过滤后的总条数（= 总页数 × 每页条数的来源） */
   total: number;
   page: number;
@@ -363,7 +364,7 @@ export type TemuDraftLibrary = {
   has_more?: boolean;
   /** 当前每个批次已经取到第几个（0 起）。界面用它显示「已加载到第 N 个 / 批」。 */
   item_offset?: number;
-  source: "all" | "ai" | "pod";
+  source: "all" | "ai" | "pod" | "direct";
   query: string;
 };
 
@@ -414,7 +415,7 @@ export type TemuPublishPrefill = {
   heightCm?: string;
   sourceLabel?: string;
   /** 来源类型：ai=AI 处理，pod=POD 定制。两者的预填完整度不同，界面要分开提示。 */
-  sourceKind?: "ai" | "pod";
+  sourceKind?: "ai" | "pod" | "direct";
   /** 申报价（单位：元，如 "12.99"；提交时由发布页换算成接口要的「分」） */
   supplierPrice?: string;
   /**

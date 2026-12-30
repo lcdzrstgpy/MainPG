@@ -79,6 +79,8 @@ class SkuRedrawService:
         self._budget: dict[str, int] = {}
         self._lock_guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
+        self._cache_index_lock = threading.Lock()
+        self._cache_index: tuple[tuple[tuple[str, int], ...], dict[int, tuple[Path, ...]]] | None = None
 
     # ------------------------------------------------------------------ 规划
     def plan(
@@ -225,7 +227,7 @@ class SkuRedrawService:
         if target <= 0:
             return result
         try:
-            meta_paths = sorted(self._cache_root.glob("*/*.json"))
+            meta_paths = self._meta_paths_by_draft().get(target, ())
         except OSError:
             return result
         for meta_path in meta_paths:
@@ -262,6 +264,61 @@ class SkuRedrawService:
                 if content:
                     result[variant_key] = content
         return result
+
+    def _meta_paths_by_draft(self) -> dict[int, tuple[Path, ...]]:
+        """草稿 → 该草稿落盘缓存 meta 文件的倒排索引（带目录 mtime 失效）。
+
+        成品库一次聚合会为几十条 AI 成品逐条调用 :meth:`cached_panels_for_draft`，
+        每次都 ``glob("*/*.json")`` 并解析全部 meta，等于 O(草稿数 × 缓存数)。
+        这里缓存一份倒排索引：缓存目录集合/mtime 没变就直接复用，避免重复扫描。
+        写入缓存后 ``_write_cache`` 会主动丢弃索引，保证新成品立即可见。
+        """
+        signature_parts: list[tuple[str, int]] = []
+        try:
+            shard_dirs = [entry for entry in self._cache_root.iterdir() if entry.is_dir()]
+            for shard in shard_dirs:
+                signature_parts.append((shard.name, int(shard.stat().st_mtime_ns)))
+        except OSError:
+            return {}
+        # 同一缓存根目录可能被多个实例共享：子目录里任何 meta 增删（含其它进程）
+        # 都要让倒排索引失效，因此把子目录自身的 mtime 也纳入签名；
+        # 每个 shard 目录只列一次，不随调用次数放大开销。
+        root_mtime = tuple(sorted(signature_parts))
+        with self._cache_index_lock:
+            cached = self._cache_index
+            if cached is not None and cached[0] == root_mtime:
+                return cached[1]
+        index: dict[int, list[Path]] = {}
+        try:
+            meta_paths = sorted(self._cache_root.glob("*/*.json"))
+        except OSError:
+            return {}
+        for meta_path in meta_paths:
+            try:
+                meta = json.loads(meta_path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or str(meta.get("status") or "") != "ok":
+                continue
+            slotted_drafts: set[int] = set()
+            for item in meta.get("panels") or []:
+                if not isinstance(item, dict):
+                    continue
+                slot = item.get("slot") or []
+                if not isinstance(slot, list) or len(slot) != 2:
+                    continue
+                try:
+                    slotted_drafts.add(int(slot[0]))
+                except (TypeError, ValueError):
+                    continue
+            for draft_id in slotted_drafts:
+                index.setdefault(draft_id, []).append(meta_path)
+        frozen = {
+            draft_id: tuple(paths) for draft_id, paths in index.items()
+        }
+        with self._cache_index_lock:
+            self._cache_index = (root_mtime, frozen)
+        return frozen
 
     # ------------------------------------------------------------------ 预算
     def _remaining_budget(self, budget_key: str) -> int:
@@ -540,6 +597,9 @@ class SkuRedrawService:
             )
         except OSError:
             logger.warning("sku redraw cache write failed sig=%s", group.signature[:12])
+        finally:
+            with self._cache_index_lock:
+                self._cache_index = None
 
     def _write_failure(self, group: sku_redraw.RedrawGroup, reason: str) -> None:
         _, meta_path = self._cache_paths(group.signature)
@@ -558,3 +618,6 @@ class SkuRedrawService:
             )
         except OSError:
             pass
+        finally:
+            with self._cache_index_lock:
+                self._cache_index = None

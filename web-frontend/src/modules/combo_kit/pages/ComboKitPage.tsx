@@ -163,6 +163,9 @@ const readWatermark = (data: ComboKitSet): ComboKitWatermark => {
 export function ComboKitPage({ isActive = true, initialSetId }: Props) {
   const ctx = useMemo(() => api(), []);
   const [roles, setRoles] = useState<ComboRoles | null>(null);
+  // 扣费单价以后端 /api/combo-kit/roles 下发为准（text_points / image_points），未加载时兜底。
+  const textPoints = roles?.text_points ?? 20;
+  const imagePoints = roles?.image_points ?? 100;
   const [set, setSet] = useState<ComboKitSet | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
@@ -597,7 +600,7 @@ export function ComboKitPage({ isActive = true, initialSetId }: Props) {
       const task = await pollTask(set.set_id, 'text', seq);
       if (!task) return;
       if (task.status === 'failed') { fail(task.error_message || '文本生成失败'); return; }
-      notify('文本已生成（扣 20 积分），可在本步查看');
+      notify(`文本已生成（扣 ${textPoints} 积分），可在本步查看`);
       await refreshSet(set.set_id);
       // 生成类操作不自动跳步：文本结果留在此步供用户查看，确认后再手动点「下一步」。
     } catch (e) { fail(e); } finally { setBusy(''); setProgressText(''); setTaskProgress(null); }
@@ -633,7 +636,7 @@ export function ComboKitPage({ isActive = true, initialSetId }: Props) {
       const task = await pollTask(set.set_id, 'image', seq);
       if (!task) return;
       if (task.status === 'failed') { fail(task.error_message || '成品图生成失败'); return; }
-      notify(roles && roles.length ? `已重新生成 ${roles.length} 张图（扣 100 积分），可在本步查看` : '6 张成品图已生成（扣 100 积分），可在本步查看');
+      notify(roles && roles.length ? `已重新生成 ${roles.length} 张图（扣 ${imagePoints} 积分），可在本步查看` : `6 张成品图已生成（扣 ${imagePoints} 积分），可在本步查看`);
       await refreshSet(set.set_id);
       // 生成类操作不自动跳步：整批成品图留在此步供用户逐张查看，确认后再手动点「下一步」进入预检。
     } catch (e) { fail(e); } finally { setBusy(''); setProgressText(''); setTaskProgress(null); }
@@ -970,7 +973,7 @@ export function ComboKitPage({ isActive = true, initialSetId }: Props) {
       const hasText = !!(textTitle || textDescription || textBullets.length);
       return (
         <section className="combo-section">
-          <h2>④ AI 文本生成（扣 20 积分）</h2>
+          <h2>④ AI 文本生成（扣 {textPoints} 积分）</h2>
           <div className="combo-actions"><button onClick={() => void onGenerateText()} disabled={busy === 'text'}>{busy === 'text' ? (<><i className="combo-spinner" aria-hidden="true" />{progressText || '生成中…'}</>) : '生成标题+描述+五点'}</button></div>
           {busy === 'text' ? (
             <div className="combo-text-skeleton" role="status" aria-live="polite">
@@ -997,7 +1000,7 @@ export function ComboKitPage({ isActive = true, initialSetId }: Props) {
     if (step === 5) {
       return (
         <section className="combo-section">
-          <h2>⑤ 生成 6 张成品图（4 次生图调用 · 扣 100 积分）+ 详情图</h2>
+          <h2>⑤ 生成 6 张成品图（4 次生图调用 · 扣 {imagePoints} 积分）+ 详情图</h2>
           <div className="combo-actions"><button className="primary" onClick={() => void onGenerateImages()} disabled={busy === 'images'}>{busy === 'images' ? (<><i className="combo-spinner" aria-hidden="true" />{progressText || '并行生成中…'}</>) : '生成 6 张图（并行）'}</button></div>
           {busy === 'images' && (
             <div className="combo-progress-panel">
@@ -1061,7 +1064,7 @@ export function ComboKitPage({ isActive = true, initialSetId }: Props) {
               </div>
             )}
           </div>
-          {images.length > 0 && <div className="combo-hint">替换仅重做该张（生图角色，扣 100 积分），不会覆盖其它图；删除可将不满意的图移除。</div>}
+          {images.length > 0 && <div className="combo-hint">替换仅重做该张（生图角色，扣 {imagePoints} 积分），不会覆盖其它图；删除可将不满意的图移除。</div>}
         </section>
       );
     }

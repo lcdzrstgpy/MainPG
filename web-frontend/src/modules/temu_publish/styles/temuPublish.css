@@ -701,6 +701,10 @@ textarea.temu-input {
   background: #8a5cd6;
 }
 
+.temu-draft-source.direct {
+  background: #17a06a;
+}
+
 .temu-draft-body {
   display: grid;
   gap: 8px;
@@ -5934,6 +5938,11 @@ textarea.temu-input {
 
 .temu-library-stat.is-pod strong {
   color: #7c5cff;
+}
+
+/* 直链采集：草稿池「直接上架」来的成品（采集原图，未跑 AI） */
+.temu-library-stat.is-direct strong {
+  color: #17a06a;
 }
 
 .temu-library-stat.is-active {
