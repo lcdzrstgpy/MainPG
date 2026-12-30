@@ -681,7 +681,12 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
   const skuPlan = useMemo(() => {
     const classification: Record<number, 'source' | 'main' | 'auto'> = {};
     const exclusions: Record<number, string[]> = {};
-    // 没检测（用户尚未确认开始）或明确跳过：统一用生成后的主图。
+    if (options.marketingImages) {
+      // 精选默认用各 SKU 的规格图；普通检测不能自动把它改成主图或排除 SKU。
+      for (const id of initialDraftIds || []) classification[id] = 'auto';
+      return { classification, exclusions };
+    }
+    // 普通任务没检测（用户尚未确认开始）或明确跳过：统一用生成后的主图。
     // 这是「不检测也必须可用」的兜底——规格原图是否含中文水印/是否 1:1 未知，
     // 直接复用有被店小秘整单拒收的风险。
     if (!skuCheckDecided) {
@@ -712,7 +717,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         : item.status === 'skipped' ? 'main' : 'auto';
     }
     return { classification, exclusions };
-  }, [initialDraftIds, skuResults, skuCheckDecided, optimizeSku]);
+  }, [initialDraftIds, skuResults, skuCheckDecided, optimizeSku, options.marketingImages]);
   const skuOptimizedCount = Object.keys(skuPlan.exclusions).length;
 
   /**
@@ -721,6 +726,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
    * 等待同步（结论未定）的链接不重绘。每 4 张一组，额外计费 2 积分/组。
    */
   const skuRedrawPlan = useMemo(() => {
+    if (options.marketingImages) return { images: 0, groups: 0, credits: 0 };
     let images = 0;
     for (const id of initialDraftIds || []) {
       const item = skuResults[id];
@@ -748,7 +754,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     }
     const groups = Math.ceil(images / REDRAW_GROUP_SIZE);
     return { images, groups, credits: groups * REDRAW_CREDITS_PER_GROUP };
-  }, [initialDraftIds, skuResults, skuPlan]);
+  }, [initialDraftIds, skuResults, skuPlan, options.marketingImages]);
 
   const notify = (ok: string) => { setMessage(ok); setError(''); };
   const fail = (err: unknown) => { setError(err instanceof Error ? err.message : String(err)); setMessage(''); };
@@ -860,7 +866,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
     [skuResults],
   );
   useEffect(() => {
-    if (!skuCheckDone || skuCheckSkipped || !isActive) return;
+    if (options.marketingImages || !skuCheckDone || skuCheckSkipped || !isActive) return;
     if (skuPendingSyncIds.length === 0) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -895,7 +901,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck, strictSkuSource]);
+  }, [options.marketingImages, skuCheckDone, skuCheckSkipped, isActive, skuPendingSyncIds.length, ctx, skipSkuTextCheck, strictSkuSource]);
 
   // 「全部回退主图」按钮：用户等不及 pending_sync，手动把未定稿的草稿钉死成 main。
   // 已判 clean/unavailable/skipped 的保持原样不动。
@@ -1322,7 +1328,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
         </div>,
         document.body,
       )}
-      {skipConfirmOpen && typeof document !== 'undefined' && createPortal(
+      {!options.marketingImages && skipConfirmOpen && typeof document !== 'undefined' && createPortal(
         <div
           className="pp-start-confirm-mask"
           role="presentation"
@@ -1673,7 +1679,23 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
               history={comboHistory}
               onApplyHistory={applyComboSnapshot}
             />
-            <div className="verify-sku-check">
+            {options.marketingImages ? (
+              <div className="verify-sku-check">
+                <div className="verify-sku-check-head">
+                  <span className="verify-sku-check-title">精选 SKU 规格图</span>
+                  <div className="verify-actions verify-sku-actions">
+                    <button className="primary" onClick={() => setStartConfirmOpen(true)} disabled={loading || batchProcessing || !initialDraftIds?.length}>{loading ? <><i className="app-spinner is-sm" aria-hidden="true" />处理中...</> : '开始处理'}</button>
+                    <button onClick={clearBatch} disabled={!batch || batchProcessing} title={batchProcessing ? '运行中任务不能清理' : undefined}>清空任务</button>
+                    {!!initialPremiumDraftIds?.length && (
+                      <span className="verify-premium-hint">精品模式 {initialPremiumDraftIds.length} 条</span>
+                    )}
+                  </div>
+                </div>
+                <p className="verify-sku-check-purpose">
+                  默认保留各 SKU 自己的规格原图；缺图不拿商品主图代替。可在预检页逐个补图或显式切换用图策略。
+                </p>
+              </div>
+            ) : <div className="verify-sku-check">
               <div className="verify-sku-check-head">
                 <span className="verify-sku-check-title">SKU 原图可用性检测</span>
                 <span className="verify-sub">
@@ -1859,7 +1881,7 @@ export function ProductProcessingTaskPage({ initialTaskId, initialDraftIds, init
                   )}
                 </>
               )}
-            </div>
+            </div>}
           </section>}
 
           <section className="verify-section">

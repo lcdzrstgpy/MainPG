@@ -14,6 +14,7 @@ from ...weight_filter import parse_weight_grams
 
 # 申报价推算与导出表共用一套规则：显式申报价 → max(价, 下限)；否则 成本 × 倍数，下限 150。
 # 直接引用 product_processing 的常量与解析函数，避免「导出表有价、草稿库没价」再次分叉。
+from ..product_processing.domain.sku_availability import featured_sku_source_url, keep_featured_auto_source
 from ..product_processing.domain.workbooks import (
     DECLARED_PRICE_MIN_CNY,
     DECLARED_PRICE_MULTIPLIER,
@@ -729,8 +730,12 @@ def _build_ai_entry(
         suggested=core.get("suggested_price"),
         cost=draft_row.get("cost"),
     )
+    draft_overrides = draft_row.get("preview_overrides")
+    draft_overrides = draft_overrides if isinstance(draft_overrides, dict) else {}
+    mode = str(draft_overrides.get("variant_image_mode") or "auto").strip().lower()
+    featured_auto = keep_featured_auto_source(item, mode, task.get("settings"))
     redraw_urls: dict[str, str] = {}
-    if service is not None and draft_row:
+    if service is not None and draft_row and not featured_auto:
         preview_images = getattr(service, "preview_images", None)
         resolver = getattr(preview_images, "cached_sku_redraw_urls", None)
         if callable(resolver):
@@ -775,7 +780,7 @@ def _build_ai_entry(
             for attr in (item.get("source_attributes") or [])
             if isinstance(attr, dict) and (attr.get("name") or attr.get("value"))
         ],
-        **_draft_extra_fields(draft_row or None, redraw_urls=redraw_urls),
+        **_draft_extra_fields(draft_row or None, redraw_urls=redraw_urls, featured_auto=featured_auto),
     }
 
 
@@ -1435,6 +1440,7 @@ def _draft_extra_fields(
     draft: dict[str, Any] | None,
     *,
     redraw_urls: dict[str, str] | None = None,
+    featured_auto: bool = False,
 ) -> dict[str, Any]:
     """从草稿补充导入模板需要、但预览里没有的字段。
 
@@ -1453,7 +1459,7 @@ def _draft_extra_fields(
     overrides = overrides if isinstance(overrides, dict) else {}
     manual_urls = overrides.get("variant_image_urls")
     manual_urls = manual_urls if isinstance(manual_urls, dict) else {}
-    redraw = redraw_urls if isinstance(redraw_urls, dict) else {}
+    redraw = redraw_urls if not featured_auto and isinstance(redraw_urls, dict) else {}
     variants = raw.get("source_variant_records") or []
     # 一条草稿往往对应多个 SKU（一个颜色一条），价格/库存/图都按条不同。
     # 以前这里只取「第一条记录的第一个值」，11 个颜色只剩 1 个 —— 用户进发布页
@@ -1490,7 +1496,7 @@ def _draft_extra_fields(
             if not image and export_key:
                 image = _text(redraw.get(export_key))
             if not image:
-                image = _text(record.get("image_url"))
+                image = featured_sku_source_url(record) if featured_auto else _text(record.get("image_url"))
             variant_rows.append(
                 {
                     "sku": _text(record.get("sku_id")),

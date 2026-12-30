@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { DraftVariant, PreviewItem, PreviewTextReviewStatus, StoredSkuAvailability } from '../types';
+import type { DraftVariant, PreviewItem, PreviewTextReviewStatus } from '../types';
+import { keepFeaturedAutoSource, resolveSkuExportImage, type VariantImageMode } from '../data/skuPresentation';
 import { variantExportPreviewUrl } from '../api/productProcessingApi';
 import {
   EMPTY_SKU_FILTER,
@@ -19,7 +20,7 @@ import {
 import { PrecheckSkuImageCropper } from './PrecheckSkuImageCropper';
 import { normalizeCdnImageUrl } from '../utils/cdnImage';
 
-export type VariantImageMode = 'source' | 'main' | 'auto' | 'ai';
+export type { VariantImageMode } from '../data/skuPresentation';
 
 /** 可用于替换 SKU 规格图的候选图（值写入 variant_image_overrides）。 */
 export type VariantImageOption = {
@@ -40,6 +41,7 @@ export type VariantRef = { draftId: number; variantKey: string };
 type Props = {
   /** 当前任务的全部商品项（含 source_variant_records） */
   items: PreviewItem[];
+  taskId: number;
   /** 读取某商品当前的规格图策略 */
   modeOf: (draftId: number) => VariantImageMode;
   /** 该商品的规格图策略是否已保存（false = 仅本地编辑，尚未落库） */
@@ -144,6 +146,7 @@ function itemTitle(item: PreviewItem, draftId: number): string {
  */
 export function PrecheckSkuManager({
   items,
+  taskId,
   modeOf,
   modeSavedOf,
   onApplyMode,
@@ -176,10 +179,14 @@ export function PrecheckSkuManager({
       const draftId = draftIdOf(item);
       const excluded = new Set(excludedOf(draftId));
       const overrides = overridesOf(draftId);
+      const mode = modeOf(draftId);
+      const featuredAuto = keepFeaturedAutoSource(item.featured_sku, mode);
       const variants = itemVariants(item).map((variant, index) => {
         const label = variantLabel(variant) || variant.display_name || `SKU ${index + 1}`;
         const key = variantKey(variant, label) || `index-${index}`;
-        const sourceImage = variantImage(variant);
+        const sourceImage = featuredAuto
+          ? safeImageUrl(variant.featured_source_image_url)
+          : variantImage(variant);
         const overrideValue = String(overrides[key] ?? '').trim();
         const overrideUrl = overrideValue ? overrideUrlOf(draftId, key) : '';
         const skuId = String(variant.sku_id || '');
@@ -200,7 +207,6 @@ export function PrecheckSkuManager({
       });
       /** 商品主图：策略回退商品的最终取图（与导出侧 preview_image 同源）。 */
       const mainImageUrl = safeImageUrl(item.main_image);
-      const mode = modeOf(draftId);
       const availability = item.sku_availability ?? null;
       return {
         item,
@@ -209,10 +215,11 @@ export function PrecheckSkuManager({
         variants,
         mainImageUrl,
         mode,
+        featuredAuto,
         /** 草稿池可用性判定结论（后端 task_preview 已带出），用于解释 auto 的实际取值。 */
         availability,
-        /** 本链接导出时需要 AI 重绘的变种与张数（同图复用只算 1 张；无 SKU 图按主图算 1 张）。 */
-        redraw: planRedraw(variants, availability, mode !== 'main', mainImageUrl, mode === 'ai'),
+        /** 精选自动只保留各 SKU 自己的图，不借用普通重绘流程。 */
+        redraw: planRedraw(variants, availability, mode !== 'main' && !featuredAuto, mainImageUrl, mode === 'ai'),
         /** 变种网格缺口（后端导出前会自动补齐），用于提前告知补齐组数。 */
         variantGrid: item.variant_grid ?? null,
         /** 本商品已换图的 SKU 数，用于对照「单条链接最多修改 6 个」的限制。 */
@@ -262,46 +269,6 @@ export function PrecheckSkuManager({
       }
     }
   }
-
-  /**
-   * 该 SKU 在导出时实际会写进表格的图，以及它的来源。
-   *
-   * 与后端 `_dxm_single_export_row` 的取值顺序保持一致：
-   * 逐 SKU 人工换图 > main 策略 > auto 策略 > 规格原图（缺失则回退主图）。
-   *
-   * auto 的判定结论是**草稿级别**（`item.sku_availability`，由后端 task_preview 带出）：
-   * 只有「已判定且判定干净、且指纹未失效」才用规格原图，其余情况（含从未判定）
-   * 一律回退主图。所以这里能如实显示 auto 的实际结果，不再需要「待判定」兜底。
-   */
-  const resolveExportImage = (
-    mode: VariantImageMode,
-    entry: { overrideUrl: string; sourceImage: string },
-    mainImageUrl: string,
-    availability: StoredSkuAvailability | null,
-  ): { url: string; kind: 'manual' | 'main' | 'source'; fallbackReason?: string } => {
-    if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
-    if (mode === 'main') {
-      // 主图缺失时后端仍会写规格原图，此处如实反映。
-      return mainImageUrl
-        ? { url: mainImageUrl, kind: 'main' }
-        : { url: entry.sourceImage, kind: 'source' };
-    }
-    if (mode === 'ai') {
-      // 全部 SKU 用 AI 重绘成品替代；未生成 / 失败 / 被剔除时回退商品主图，不回退规格原图。
-      return mainImageUrl
-        ? { url: mainImageUrl, kind: 'main' }
-        : { url: entry.sourceImage, kind: 'source' };
-    }
-    if (mode === 'auto') {
-      const usable = Boolean(availability?.usable_source);
-      if (usable && entry.sourceImage) return { url: entry.sourceImage, kind: 'source' };
-      // 判定不可用 / 从未判定：回退主图（与后端一致）。
-      return mainImageUrl
-        ? { url: mainImageUrl, kind: 'main', fallbackReason: availability?.reason || 'unknown' }
-        : { url: entry.sourceImage, kind: 'source' };
-    }
-    return { url: entry.sourceImage, kind: 'source' };
-  };
 
   /** 勾选项中是否已有换图 / 已删除：决定勾选栏只显示当前有意义的动作按钮。 */
   const selectedSet = new Set(selected);
@@ -776,7 +743,12 @@ export function PrecheckSkuManager({
                       AI 生成图模式：导出时全部 SKU 规格图用 AI 重绘成品替代（以原 SKU 图为参考，缺图时用商品主图），按 4 张一组四宫格重绘、同图复用、2 积分/组，不再限制每链接张数；未生成或生成失败时回退商品主图。人工换图与已删除的 SKU 不受影响。
                     </p>
                   )}
-                  {mode === 'auto' && !row.availability?.usable_source && (
+                  {row.featuredAuto && (
+                    <p className="sku-mode-hint">
+                      精选自动保留各 SKU 的规格原图。缺图请手动补图，否则导出留空，不用商品主图代替。
+                    </p>
+                  )}
+                  {mode === 'auto' && !row.featuredAuto && !row.availability?.usable_source && (
                     <p className="sku-mode-hint is-warn">
                       {row.variants.every((entry) => !String(entry.sourceImage || '').trim())
                         ? '本商品来源没有 SKU 规格图：确认计费后会以商品主图重绘成无文字 800×800 方图（整条链接 1 张，复用给全部变种），未确认或重绘失败才回退商品主图。'
@@ -798,6 +770,7 @@ export function PrecheckSkuManager({
                     </p>
                   )}
                   {mode === 'auto'
+                    && !row.featuredAuto
                     && row.availability?.usable_source
                     && (row.availability?.needs_normalize_variant_keys?.length ?? 0) > 0 && (
                     <p className="sku-mode-hint">
@@ -810,11 +783,12 @@ export function PrecheckSkuManager({
                       const checked = selected.has(id);
                       /** 中文铺满、裁不出可用正方形：导出优先 AI 重绘，重绘失败才回退商品主图。 */
                       const uncropable = mode !== 'main'
+                        && !row.featuredAuto
                         && !entry.overrideUrl
                         && Boolean(row.availability?.usable_source)
                         && (row.availability?.uncropable_variant_keys || []).includes(entry.key);
                       /** 该 SKU 当前策略下实际会导出的图（与后端取值口径一致）。 */
-                      const resolved = resolveExportImage(mode, entry, row.mainImageUrl, row.availability);
+                      const resolved = resolveSkuExportImage(mode, entry, row.mainImageUrl, row.availability, row.item.featured_sku);
                       /** 该 SKU 是否属于「导出时要 AI 重绘」的目标（尚未确认前不触发生图）。 */
                       const redrawTarget = mode !== 'main'
                         && !entry.overrideUrl
@@ -833,11 +807,13 @@ export function PrecheckSkuManager({
                             entry.key,
                             row.availability?.fingerprint,
                             row.mode,
+                            taskId,
                           ),
                         }
                         : { ...resolved, display: resolved.url };
                       /** 该 SKU 的规格原图不是 1:1，是本次判定不可用的原因（仅 auto 策略下相关）。 */
                       const notSquare = mode === 'auto'
+                        && !row.featuredAuto
                         && row.availability?.reason === 'not_square_image'
                         && (row.availability?.not_square_variant_keys || []).includes(entry.key);
                       return (

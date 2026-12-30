@@ -1890,22 +1890,9 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       // 处理前提醒本批次要出多少张 SKU 重绘图：每 4 张一组，额外计费 2 积分/组。
       const redraw = summarizeItems(
         exportableItems,
-        (draftId) => {
-          const item = itemOfDraft(draftId);
-          return !item || effectiveVariantImageMode(item) !== 'main';
-        },
-        (draftId) => {
-          const item = itemOfDraft(draftId);
-          return item ? effectiveVariantImageOverrides(item) : {};
-        },
-        (draftId) => {
-          const item = itemOfDraft(draftId);
-          return item ? effectiveExcludedVariants(item) : [];
-        },
-        (draftId) => {
-          const item = itemOfDraft(draftId);
-          return item ? effectiveVariantImageMode(item) === 'ai' : false;
-        },
+        effectiveVariantImageMode,
+        effectiveVariantImageOverrides,
+        effectiveExcludedVariants,
       );
       if (redraw.images > 0) {
         const confirmed = window.confirm(
@@ -3101,6 +3088,7 @@ export function ProductProcessingPrecheckPage({ taskId, initialChangeSetId, onOp
       {skuManagerOpen && createPortal(
         <PrecheckSkuManager
           items={allItems}
+          taskId={taskId}
           modeOf={(draftId) => {
             const item = itemOfDraft(draftId);
             return item ? effectiveVariantImageMode(item) : 'source';

@@ -12,6 +12,7 @@ from typing import Any
 
 from .image_slots import apply_slot_overrides
 from .policy import is_safe_external_url
+from .sku_availability import featured_sku_source_url, keep_featured_auto_source
 from .variant_axes import COLOR_AXIS_NAMES, SPLIT_SIZE_AXIS_NAME, axis_key, split_color_size
 from ....shared.miaoshou_workbook import (
     DEFAULT_SHIP_DAYS,
@@ -473,12 +474,17 @@ def _fill_variant_grid(row: dict[str, Any], exported: list[list[Any]]) -> list[l
     used_skus = {str(item[10] or "").strip() for item in exported}
     base = str(row.get("skc") or row.get("sku") or "").strip()
     filled = list(exported)
+    mode = str((row.get("preview_overrides") or {}).get("variant_image_mode") or "auto").strip().lower()
+    featured_auto = keep_featured_auto_source(row, mode)
     for value1, value2, was_excluded in analysis["missing"]:
         template = next(
             (item for item in exported if _grid_value_key(item[5]) == _grid_value_key(value1)),
             exported[0],
         )
         new_row = list(template)
+        if featured_auto:
+            # 规格轴顺序不保证颜色在第一轴。补齐行没有自己的图，不能继承模板行的图。
+            new_row[8] = ""
         new_row[5] = value1
         new_row[7] = value2
         if was_excluded:
@@ -822,6 +828,9 @@ def _dxm_single_export_row(row: dict[str, Any], variant: dict[str, Any] | None) 
     override_image = _variant_image_override_url(row, variant)
     if override_image:
         preview_image = override_image
+    elif variant is not None and keep_featured_auto_source(row, variant_image_mode):
+        # 精选自动只认自己的规格图；缺图留空，不拿商品主图冒充规格图。
+        preview_image = featured_sku_source_url(variant)
     elif variant_image_mode == "main":
         preview_image = main_image
     elif variant_image_mode == "ai":
@@ -1442,9 +1451,12 @@ def _miaoshou_row_values(row: dict[str, Any], kind: str) -> list[dict[int, Any]]
             product_image = carousel_text.splitlines()[0]
         variant_image_mode = str(preview_overrides.get("variant_image_mode") or "auto").strip().lower()
         variant_image = str((variant or {}).get("image_url") or "").strip()
-        # 逐 SKU 显式换图优先（与店小秘同口径）。
+        featured_auto = variant is not None and keep_featured_auto_source(row, variant_image_mode)
+        # 精选自动直接复用店小秘取值，不能再按妙手素材图兜底。
         override_image = _variant_image_override_url(row, variant)
-        if override_image:
+        if featured_auto:
+            sku_image = dxm_row[8]
+        elif override_image:
             sku_image = override_image
         else:
             # auto：仅在可用性判断结论干净且未失效时保留规格原图，否则回退商品主图。
@@ -1466,6 +1478,7 @@ def _miaoshou_row_values(row: dict[str, Any], kind: str) -> list[dict[int, Any]]
                 target_language=target_language,
                 sku_image=sku_image,
                 product_image=product_image,
+                allow_color_image_fallback=not featured_auto,
             )
         )
     # 有变种记录时不再回退单行：全部被剔除意味着该商品不出现任何行。

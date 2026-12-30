@@ -1,6 +1,7 @@
 // SKU 规格图 AI 重绘口径：与后端 domain/sku_redraw.py 保持一致，供 SKU 侧栏与导出确认共用。
 import type { PreviewItem, StoredSkuAvailability } from '../types';
-import { variantKey, variantLabel } from './skuFilter';
+import { variantKey, variantLabel } from './skuFilter.ts';
+import { keepFeaturedAutoSource, type VariantImageMode } from '../data/skuPresentation.ts';
 
 /**
  * 单条链接的 AI 重绘张数不再设硬上限（2026-12-23 用户口径：超过 4 张的部分也要重绘，
@@ -92,15 +93,15 @@ export function summarizeRedraw(plans: RedrawPlan[]): RedrawSummary {
 /** 按预检项统计本批次重绘规模（导出前提醒用）。 */
 export function summarizeItems(
   items: PreviewItem[],
-  enabledOf: (draftId: number) => boolean,
-  overridesOf: (draftId: number) => Record<string, string>,
-  excludedOf: (draftId: number) => string[],
-  redrawAllOf?: (draftId: number) => boolean,
+  modeOf: (item: PreviewItem) => VariantImageMode,
+  overridesOf: (item: PreviewItem) => Record<string, string>,
+  excludedOf: (item: PreviewItem) => string[],
 ): RedrawSummary {
-  const plans = items.map((item) => {
-    const draftId = item.product_draft_id ?? item.item_id;
-    const overrides = overridesOf(draftId);
-    const excluded = new Set(excludedOf(draftId));
+  const plans = items.flatMap((item) => {
+    const mode = modeOf(item);
+    if (mode === 'main' || keepFeaturedAutoSource(item.featured_sku, mode)) return [];
+    const overrides = overridesOf(item);
+    const excluded = new Set(excludedOf(item));
     const variants = (Array.isArray(item.source_variant_records) ? item.source_variant_records : [])
       .map((variant, index) => {
         const label = variantLabel(variant) || variant.display_name || `SKU ${index + 1}`;
@@ -112,13 +113,13 @@ export function summarizeItems(
           sourceImage: String(variant.image_url ?? variant.imageUrl ?? '').trim(),
         };
       });
-    return planRedraw(
+    return [planRedraw(
       variants,
       item.sku_availability ?? null,
-      enabledOf(draftId),
+      true,
       String(item.main_image ?? '').trim(),
-      Boolean(redrawAllOf?.(draftId)),
-    );
+      mode === 'ai',
+    )];
   });
   return summarizeRedraw(plans);
 }

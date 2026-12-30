@@ -15272,6 +15272,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     item,
                     result,
                     saved,
+                    task_settings=task.get("settings"),
                     preview_revision=int(
                         (draft or {}).get("preview_revision")
                         or (meta or {}).get("preview_revision")
@@ -15397,6 +15398,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         item,
                         result,
                         saved,
+                        task_settings=task.get("settings"),
                         preview_revision=int((meta or {}).get("preview_revision") or 0),
                     ),
                     "media_contract_version": int(
@@ -16734,6 +16736,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     def sku_export_image_preview(
         self, draft_id: int, variant_key: str, *, workspace_id: str = "local",
         mode: str | None = None,
+        task_id: int | None = None,
     ) -> tuple[bytes, str]:
         """按导出时的同一套规则生成「该 SKU 实际会写进表格的图」，供预检页直接核对。
 
@@ -16753,23 +16756,52 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         explicit_mode = str(mode or "").strip().lower()
         if explicit_mode not in {"auto", "source", "main", "ai"}:
             explicit_mode = ""
+        mode = explicit_mode or str(overrides.get("variant_image_mode") or "").strip().lower() or "auto"
+        task_meta = None
+        task_item = None
+        if task_id is not None:
+            task_meta = self.repository.get_task_meta(task_id, workspace_id)
+            if task_meta is not None:
+                task_item = next(iter(self.repository.get_task_items_by_draft_ids(task_id, [draft_id])), None)
+            if task_item is None:
+                raise ProductProcessingNotFound("product processing task item not found")
+        elif mode == "auto":
+            task_item = self.repository.latest_task_item_for_draft(draft_id, workspace_id)
+            if task_item is not None:
+                task_meta = self.repository.get_task_meta(int(task_item["task_id"]), workspace_id)
+
         manual = str((overrides.get("variant_image_urls") or {}).get(variant_key) or "").strip()
         if manual and is_safe_external_url(manual):
             fetched = self.preview_images.public_image_fetcher(manual)
             return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+
+        result = (task_item or {}).get("result") or {}
+        if sku_availability_domain.keep_featured_auto_source(result, mode, (task_meta or {}).get("settings")):
+            raw = draft.get("raw_payload")
+            legacy_records = raw.get("source_variant_records") if isinstance(raw, Mapping) else None
+            records = result.get("source_variant_records", legacy_records) or []
+            for record in records:
+                if not isinstance(record, Mapping) or variant_export_key(record) != variant_key:
+                    continue
+                source = sku_availability_domain.featured_sku_source_url(record)
+                if not source:
+                    break
+                fetched = self.preview_images.public_image_fetcher(source)
+                return bytes(fetched.content), str(fetched.content_type or "image/jpeg")
+            raise ProductProcessingNotFound("variant image unavailable")
 
         # 「检测不通过」的规格图走 AI 重绘：命中缓存直接返回，未生成则现场生成一次并落盘
         # （导出复用同一份缓存）；重绘失败/校验不通过时回退下面的避让裁剪。
         try:
             redrawn = self.preview_images.sku_redraw_preview(
                 draft_id, variant_key, workspace_id, mode=explicit_mode or None,
+                task_id=task_id,
             )
         except Exception:  # noqa: BLE001 - 重绘只是增益，任何异常都回退裁剪
             redrawn = None
         if redrawn:
             return redrawn, "image/jpeg"
 
-        mode = explicit_mode or str(overrides.get("variant_image_mode") or "auto").strip().lower()
         if mode in {"ai", "main"}:
             # ai 模式：导出时全部 SKU 用 AI 重绘成品替代，未生成 / 生成失败回退商品主图，
             # 绝不回退规格原图或避让裁剪结果。这里的预览与导出保持一致。
@@ -17518,9 +17550,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             draft = self.repository.get_draft(draft_id, workspace_id=workspace_id) if draft_id else None
             if draft and draft.get("preview_overrides"):
                 merged["preview_overrides"] = draft["preview_overrides"]
-            # 草稿 SKU 结论随行下发（指纹校验需要当前图集，只能在服务层做；workbooks 是
-            # 纯函数模块拿不到）：auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。
-            self.mark_row_sku_availability(merged, draft_id, workspace_id=workspace_id)
+            if sku_availability_domain.is_featured_processing(merged, task.get("settings")):
+                merged["featured_sku"] = True
+            mode = str((merged.get("preview_overrides") or {}).get("variant_image_mode") or "auto").strip().lower()
+            if not sku_availability_domain.keep_featured_auto_source(merged, mode):
+                self.mark_row_sku_availability(merged, draft_id, workspace_id=workspace_id)
             rows.append(merged)
         if not rows:
             raise ValueError("task has no successful products to export")
@@ -17654,7 +17688,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         saved: dict[str, Any],
         *,
         preview_revision: int = 0,
+        task_settings: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        featured_sku = sku_availability_domain.is_featured_processing(result, task_settings)
         core_fields = saved.get("core_fields") or {}
         if not isinstance(core_fields, dict):
             core_fields = {}
@@ -17787,6 +17823,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 if str(value or "").strip()
             ],
             "variant_translation_sources": result.get("variant_translation_sources") or {},
+            "featured_sku": featured_sku,
             # SKU 规格图管理侧栏数据：仅透出展示所需字段，避免把件重尺等重型
             # 证据整体塞进预检响应（单商品最多可含两百多个 SKU）。
             "source_variant_records": [
@@ -17796,6 +17833,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     "display_name": str(record.get("display_name") or "").strip() or None,
                     "attributes": normalize_variant_attributes(record.get("attributes")),
                     "image_url": str(record.get("image_url") or record.get("imageUrl") or "").strip() or None,
+                    **({"featured_source_image_url": sku_availability_domain.featured_sku_source_url(record) or None}
+                       if featured_sku else {}),
                 }
                 for record in (result.get("source_variant_records") or [])
                 if isinstance(record, dict)

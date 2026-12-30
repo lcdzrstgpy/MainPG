@@ -1,5 +1,27 @@
-import type { DraftVariant } from '../types';
+import type { DraftVariant, StoredSkuAvailability } from '../types';
 import { normalizeCdnImageUrl } from '../utils/cdnImage.ts';
+
+export type VariantImageMode = 'source' | 'main' | 'auto' | 'ai';
+
+export function keepFeaturedAutoSource(featured: boolean | undefined, mode: VariantImageMode): boolean {
+  return featured === true && mode === 'auto';
+}
+
+/** 预检规格图取值；精选自动缺图用空串表示，不再拿主图顶替。 */
+export function resolveSkuExportImage(
+  mode: VariantImageMode,
+  entry: { overrideUrl: string; sourceImage: string },
+  mainImageUrl: string,
+  availability: StoredSkuAvailability | null,
+  featured?: boolean,
+): { url: string; kind: 'manual' | 'main' | 'source' } {
+  if (entry.overrideUrl) return { url: entry.overrideUrl, kind: 'manual' };
+  if (keepFeaturedAutoSource(featured, mode)) return { url: entry.sourceImage, kind: 'source' };
+  if (mode === 'main' || mode === 'ai' || (mode === 'auto' && !(availability?.usable_source && entry.sourceImage))) {
+    if (mainImageUrl) return { url: mainImageUrl, kind: 'main' };
+  }
+  return { url: entry.sourceImage, kind: 'source' };
+}
 
 export type VariantAttributePresentation = {
   name: string;

@@ -252,6 +252,7 @@ def miaoshou_row_values(
     target_language: str = "",
     sku_image: str | None = None,
     product_image: str | None = None,
+    allow_color_image_fallback: bool = True,
 ) -> dict[int, Any]:
     """把一行店小秘导出结果转成妙手模板的列值（列号 -> 值）。
 
@@ -312,7 +313,9 @@ def miaoshou_row_values(
             material_image = carousel_text.splitlines()[0] if carousel_text else ""
         resolved_sku_image = str(sku_image or "").strip()
         if kind == MS_KIND_APPAREL:
-            values[columns["color_images"]] = resolved_sku_image or carousel_text
+            values[columns["color_images"]] = resolved_sku_image or (
+                carousel_text if allow_color_image_fallback else ""
+            )
         else:
             values[columns["carousel_images"]] = carousel_text
             values[columns["preview_image"]] = resolved_sku_image

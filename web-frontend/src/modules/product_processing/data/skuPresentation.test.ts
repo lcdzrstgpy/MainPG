@@ -1,7 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { variantPresentation } from "./skuPresentation.ts";
+import { resolveSkuExportImage, variantPresentation } from "./skuPresentation.ts";
+
+test("featured auto keeps the SKU's own image or leaves it blank; explicit modes stay explicit", () => {
+  const main = "https://img.example.com/main.jpg";
+  const source = "https://img.example.com/red.jpg";
+  const manual = "https://img.example.com/manual.jpg";
+  const withSource = { sourceImage: source, overrideUrl: "" };
+  const missing = { sourceImage: "", overrideUrl: "" };
+  assert.deepEqual(resolveSkuExportImage("auto", withSource, main, null, true), { url: source, kind: "source" });
+  assert.deepEqual(resolveSkuExportImage("auto", missing, main, null, true), { url: "", kind: "source" });
+  assert.deepEqual(resolveSkuExportImage("auto", { ...missing, overrideUrl: manual }, main, null, true), { url: manual, kind: "manual" });
+  assert.deepEqual(resolveSkuExportImage("main", withSource, main, null, true), { url: main, kind: "main" });
+  assert.deepEqual(resolveSkuExportImage("source", withSource, main, null, true), { url: source, kind: "source" });
+  assert.deepEqual(resolveSkuExportImage("auto", missing, main, null, false), { url: main, kind: "main" });
+});
 
 test("presents a multi-dimensional SKU with its captured image and separate attributes", () => {
   assert.deepEqual(variantPresentation({

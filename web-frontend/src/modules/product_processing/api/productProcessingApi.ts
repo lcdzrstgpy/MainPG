@@ -440,6 +440,7 @@ export function variantExportPreviewUrl(
   variantKey: string,
   revision?: string,
   mode?: string,
+  taskId?: number,
 ): string {
   const ctx = productProcessingApiContext();
   const base = ctx.baseUrl.replace(/\/$/, "");
@@ -448,6 +449,7 @@ export function variantExportPreviewUrl(
   // 预检页当前选择的策略可能只是本地编辑、尚未保存，必须显式带给后端，
   // 否则后端仍按库里的 auto 处理（never_judged 时直接回退规格原图，不会触发重绘）。
   if (mode) params.set("mode", mode);
+  if (taskId) params.set("task_id", String(taskId));
   // 缓存键带上处理算法版本与当前策略：改成 AI 重绘/切模式后旧图仍在浏览器缓存里
   // （后端给了 10 分钟 max-age），不换键会让用户看到「改了没生效」。算法再改一次就升级版本号。
   const version = `sku5${mode ? `-${mode}` : ""}${revision ? `-${revision.slice(0, 12)}` : ""}`;

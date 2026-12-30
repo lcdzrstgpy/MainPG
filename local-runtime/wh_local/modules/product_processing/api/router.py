@@ -691,6 +691,7 @@ def create_product_processing_router(
         workspace_id: str = Header(default="local", alias="X-Workspace-ID"),
         workspace: str | None = Query(default=None, alias="workspace_id"),
         mode: str | None = Query(default=None),
+        task_id: int | None = Query(default=None, gt=0),
     ) -> Response:
         """返回该 SKU 按导出规则处理后的图（避让中文裁剪 + 整条链接统一缩放）。
 
@@ -704,6 +705,7 @@ def create_product_processing_router(
             variant_key,
             workspace_id=_workspace(workspace or workspace_id),
             mode=mode,
+            task_id=task_id,
         )
         return Response(
             content=content,

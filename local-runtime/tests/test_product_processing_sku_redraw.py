@@ -794,11 +794,16 @@ def test_sku_redraw_preview_resolves_variant_url_with_keyword_get_draft(tmp_path
     stub = object.__new__(PreviewImageService)
     stub.sku_redraw = service
     stub.product_repository = _Repo()  # type: ignore[assignment]
-    stub._sku_redraw_groups_for_draft = (  # type: ignore[method-assign]
-        lambda draft_id, workspace_id, *, mode=None: ([group], "t1")
-    )
+    seen_tasks = []
 
-    panel_b = PreviewImageService.sku_redraw_preview(stub, 1, "B", "local", mode="ai")
+    def groups_for_draft(draft_id, workspace_id, *, mode=None, task_id=None):
+        seen_tasks.append(task_id)
+        return [group], "t1"
+
+    stub._sku_redraw_groups_for_draft = groups_for_draft  # type: ignore[method-assign]
+
+    panel_b = PreviewImageService.sku_redraw_preview(stub, 1, "B", "local", mode="ai", task_id=42)
+    assert seen_tasks == [42]
     panel_shared = PreviewImageService.sku_redraw_preview(stub, 1, "A2", "local", mode="ai")
     panel_d = PreviewImageService.sku_redraw_preview(stub, 1, "D", "local", mode="ai")
 

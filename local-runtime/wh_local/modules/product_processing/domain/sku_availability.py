@@ -17,6 +17,8 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
+from .policy import is_safe_external_url
+
 # 结论状态取值。
 STATUS_CLEAN = "clean"
 STATUS_UNAVAILABLE = "unavailable"
@@ -40,6 +42,40 @@ SQUARE_TOLERANCE_RATIO = 0.01
 # 750x750 之类的旧尺寸，导出时会物理放大到该下限（见 preview_image_service 的
 # 800×800 规范化）。这里只负责「是否需要规范化」的判定。
 MIN_SKU_IMAGE_SIZE = 800
+
+
+def _has_marketing_scope(scope: Any) -> bool:
+    if isinstance(scope, str):
+        scope = [value.strip() for value in scope.split(",")]
+    return isinstance(scope, (list, tuple)) and "marketing_images" in scope
+
+
+def is_featured_processing(
+    result: Mapping[str, Any], settings: Mapping[str, Any] | None = None,
+) -> bool:
+    """识别精选任务；旧任务结果没有范围时也可用任务设置识别。"""
+    settings = settings if isinstance(settings, Mapping) else {}
+    return (
+        result.get("featured_sku") is True
+        or _has_marketing_scope(result.get("processing_scope"))
+        or _has_marketing_scope(settings.get("processing_scope"))
+        or settings.get("marketing_images") is True
+    )
+
+
+def keep_featured_auto_source(
+    result: Mapping[str, Any], mode: str | None, settings: Mapping[str, Any] | None = None,
+) -> bool:
+    return (mode or "auto").strip().lower() in {"", "auto"} and is_featured_processing(result, settings)
+
+
+def featured_sku_source_url(record: Mapping[str, Any]) -> str:
+    """精选自动只接受该 SKU 自己的公开图片地址。"""
+    for key in ("image_url", "imageUrl"):
+        source = str(record.get(key) or "").strip()
+        if source and is_safe_external_url(source):
+            return source
+    return ""
 
 
 def is_square_view(view: Mapping[str, Any]) -> bool:

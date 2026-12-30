@@ -63,17 +63,22 @@ def _base_result() -> dict:
     }
 
 
-def _create_task_with_result(service: ProductProcessingService) -> dict:
-    draft, _ = service.create_draft(
-        {"source_type": "manual", "title": "Source Title", "product_name": "Source Title", "skc": "SKC-1"},
-        workspace_id="local",
-    )
+def _create_task_with_result(
+    service: ProductProcessingService, *, settings: dict | None = None,
+    result_fields: dict | None = None, draft: dict | None = None,
+) -> dict:
+    if draft is None:
+        draft, _ = service.create_draft(
+            {"source_type": "manual", "title": "Source Title", "product_name": "Source Title", "skc": "SKC-1"},
+            workspace_id="local",
+        )
     result = _base_result()
+    result.update(result_fields or {})
     result["product_draft_id"] = draft["id"]
     task = service.repository.create_task(
         title="预检测试",
         preflight_only=False,
-        settings={"target_site": "US", "target_language": "en"},
+        settings={"target_site": "US", "target_language": "en", **(settings or {})},
         drafts=[draft],
         idempotency_key=None,
         workspace_id="local",
@@ -97,6 +102,75 @@ def _create_task_with_result(service: ProductProcessingService) -> dict:
         workspace_id="local",
     )
     return finished
+
+
+@pytest.mark.parametrize("scope", [["marketing_images"], "detail_images, marketing_images"])
+def test_featured_sku_uses_task_scope_and_its_own_image(tmp_path, monkeypatch, scope) -> None:
+    from types import SimpleNamespace
+
+    from wh_local.modules.product_processing.service import ProductProcessingNotFound
+
+    service = _service(tmp_path)
+    source = "https://1.1.1.1/selected-red.jpg"
+    records = [
+        {"sku_id": "red", "attributes": {"Color": "Red"}, "imageUrl": source},
+        {"sku_id": "blue", "attributes": {"Color": "Blue"}, "image_url": "http://127.0.0.1/blue.jpg"},
+        {"sku_id": "white", "attributes": {"Color": "White"}},
+    ]
+    task = _create_task_with_result(service, settings={"processing_scope": scope}, result_fields={
+        "source_variant_records": records,
+    })
+    draft_id = task["items"][0]["product_draft_id"]
+    draft = service.get_draft(draft_id, "local")
+    newer_task = _create_task_with_result(service, draft=draft, result_fields={
+        "source_variant_records": [{**records[0], "imageUrl": "https://1.1.1.1/newer-red.jpg"}],
+    })
+    assert service.repository.latest_task_item_for_draft(draft_id)["task_id"] == newer_task["id"]
+    item = service.task_preview(task["id"], workspace_id="local")["items"][0]
+    assert item["featured_sku"] is True
+    assert [record["featured_source_image_url"] for record in item["source_variant_records"]] == [source, None, None]
+    monkeypatch.setattr(service.preview_images, "public_image_fetcher", lambda url: SimpleNamespace(
+        content=url.encode(), content_type="image/jpeg",
+    ))
+
+    def no_redraw(*args, **kwargs):
+        pytest.fail("精选自动不应进入普通 SKU 重绘")
+
+    monkeypatch.setattr(service.preview_images, "sku_redraw_preview", no_redraw)
+    assert service.sku_export_image_preview(draft_id, "red", task_id=task["id"]) == (source.encode(), "image/jpeg")
+    for key in ("blue", "white"):
+        with pytest.raises(ProductProcessingNotFound, match="variant image unavailable"):
+            service.sku_export_image_preview(draft_id, key, task_id=task["id"])
+    with pytest.raises(ProductProcessingNotFound, match="task item not found"):
+        service.sku_export_image_preview(draft_id, "red", task_id=newer_task["id"] + 1)
+
+
+def test_featured_workbooks_preserve_exact_sku_images_and_leave_missing_grid_blank() -> None:
+    from wh_local.shared.miaoshou_workbook import MS_KIND_APPAREL, MS_KIND_GENERAL, miaoshou_columns
+
+    row = _base_result()
+    row["featured_sku"] = True
+    row["preview_overrides"] = {"variant_image_urls": {"bm": "https://1.1.1.1/manual-blue.jpg"}}
+    row["source_variant_records"] = [
+        {"sku_id": "bs", "attributes": {"Color": "Blue", "Size": "S"}, "image_url": "https://1.1.1.1/blue.jpg"},
+        {"sku_id": "bm", "attributes": {"Color": "Blue", "Size": "M"}},
+        {"sku_id": "rs", "attributes": {"Color": "Red", "Size": "S"}, "image_url": "https://1.1.1.1/red.jpg"},
+        {"sku_id": "gs", "attributes": {"Color": "Gray", "Size": "S"}, "image_url": "http://127.0.0.1/gray.jpg"},
+    ]
+    images = {(record[5], record[7]): record[8] for record in _dxm_export_rows(row)}
+    assert images == {
+        ("Blue", "S"): "https://1.1.1.1/blue.jpg", ("Blue", "M"): "https://1.1.1.1/manual-blue.jpg",
+        ("Red", "S"): "https://1.1.1.1/red.jpg", ("Red", "M"): "", ("Gray", "S"): "", ("Gray", "M"): "",
+    }
+    for kind, field in ((MS_KIND_GENERAL, "preview_image"), (MS_KIND_APPAREL, "color_images")):
+        col = miaoshou_columns(kind)[field]
+        assert [record[col] for record in _miaoshou_row_values(row, kind)] == [
+            "https://1.1.1.1/blue.jpg", "https://1.1.1.1/manual-blue.jpg", "https://1.1.1.1/red.jpg", "",
+        ]
+    row["preview_overrides"]["variant_image_mode"] = "main"
+    main_images = {(record[5], record[7]): record[8] for record in _dxm_export_rows(row)}
+    assert main_images[("Red", "S")] == row["carousel_image_paths"][0]
+    assert main_images[("Blue", "M")] == "https://1.1.1.1/manual-blue.jpg"
 
 
 def test_preview_default_matches_generated_results(tmp_path: Path) -> None:

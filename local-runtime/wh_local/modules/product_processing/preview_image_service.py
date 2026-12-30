@@ -2899,7 +2899,8 @@ class PreviewImageService:
             try:
                 rows.append(
                     self._export_row(
-                        draft_id, entry, by_draft, drafts_by_id, asset_urls, workspace_id
+                        draft_id, entry, by_draft, drafts_by_id, asset_urls, workspace_id,
+                        task_settings=task.get("settings"),
                     )
                 )
             except ValueError as exc:
@@ -2936,9 +2937,13 @@ class PreviewImageService:
         drafts_by_id: Mapping[int, Mapping[str, Any]],
         asset_urls: Mapping[str, str],
         workspace_id: str,
+        *,
+        task_settings: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         item = by_draft.get(draft_id) or {}
         result = dict(item.get("result") or {})
+        if sku_availability.is_featured_processing(result, task_settings):
+            result["featured_sku"] = True
         # 服务端兜底：失败/待确认链接即使被客户端误提交，也绝不允许进入最终表格。
         status = str(item.get("status") or result.get("status") or "")
         media_integrity = result.get("media_integrity")
@@ -2998,23 +3003,24 @@ class PreviewImageService:
         # auto 策略的原图可用性 + 含中文 SKU 的兜底剔除键。后者让「SKU 规格图检出中文」
         # 的变种一律不导出，前端没提交（关掉「优化链接 SKU」）、手工清除或老批次数据
         # 也照样过滤。
-        sku_state = self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
-        # 文字位置已知的变种不剔除：导出前会避让裁字并保留规格原图。只有「检出中文但
-        # 不知道文字在哪」（无从裁剪）的变种才走整行剔除。
-        cropable_keys = {
-            str(key).strip() for key in (sku_state.get("text_box_variant_keys") or [])
-        }
-        sku_availability.merge_excluded_variant_keys(
-            overrides,
-            [
-                key for key in (sku_state.get("chinese_variant_keys") or [])
-                if str(key).strip() not in cropable_keys
-            ],
-        )
+        featured_auto = sku_availability.keep_featured_auto_source(result, mode)
+        sku_state = {} if featured_auto else self._row_sku_availability(draft_id, workspace_id, drafts_by_id)
+        # 精选自动不按普通流程的图片检测结论暗删 SKU；用户手工剔除的键仍在 overrides 中。
+        if not featured_auto:
+            cropable_keys = {
+                str(key).strip() for key in (sku_state.get("text_box_variant_keys") or [])
+            }
+            sku_availability.merge_excluded_variant_keys(
+                overrides,
+                [
+                    key for key in (sku_state.get("chinese_variant_keys") or [])
+                    if str(key).strip() not in cropable_keys
+                ],
+            )
         # 宽松模式兜底：把「非 1:1 / 最小边 < 800」的规格原图物理放大到 800×800，
         # 规避店小秘「变种预览图必须方图且 ≥800，否则整单发布失败」的硬限制。
         # ai 模式全部由重绘成品替代，不能再用规格原图规范化结果去覆盖人工/重绘口径。
-        if mode != "ai":
+        if not featured_auto and mode != "ai":
             self._normalize_sku_source_images(
                 records=result.get("source_variant_records") or [],
                 overrides=overrides,
@@ -3426,12 +3432,12 @@ class PreviewImageService:
             overrides = overrides if isinstance(overrides, Mapping) else {}
             # 用户主动放弃规格原图（全部用主图）或要求严格用原图时不重绘：这两类都是显式
             # 策略，覆盖它们等于违背操作意图，也白烧生图额度。
-            if str(overrides.get("variant_image_mode") or "auto").strip().lower() == "main":
+            mode = str(overrides.get("variant_image_mode") or "").strip().lower() or None
+            if mode == "main" or sku_availability.keep_featured_auto_source(row, mode):
                 continue
             draft_overrides = draft.get("preview_overrides") if isinstance(draft, Mapping) else None
             if isinstance(draft_overrides, Mapping) and bool(draft_overrides.get("strict_sku_source")):
                 continue
-            mode = str(overrides.get("variant_image_mode") or "").strip().lower() or None
             manual = {
                 str(key).strip()
                 for key in (overrides.get("variant_image_urls") or {})
@@ -3514,6 +3520,7 @@ class PreviewImageService:
 
     def sku_redraw_preview(
         self, draft_id: int, variant_key: str, workspace_id: str, *, mode: str | None = None,
+        task_id: int | None = None,
     ) -> bytes | None:
         """预检单图：命中 AI 重绘目标时返回重绘成品（缓存优先，未生成则现场生成一次）。
 
@@ -3523,7 +3530,7 @@ class PreviewImageService:
         if service is None:
             return None
         groups, budget_key = self._sku_redraw_groups_for_draft(
-            int(draft_id), workspace_id, mode=mode,
+            int(draft_id), workspace_id, mode=mode, task_id=task_id,
         )
         if not groups:
             return None
@@ -3680,17 +3687,18 @@ class PreviewImageService:
 
     def _sku_redraw_groups_for_draft(
         self, draft_id: int, workspace_id: str, *, mode: str | None = None,
+        task_id: int | None = None,
     ) -> tuple[list[sku_redraw_domain.RedrawGroup], str]:
         """预检侧的重绘分组：与导出同一套编排（有任务时按整批链接配对）。"""
         service = self.sku_redraw
         if service is None:
             return [], ""
-        task_id = 0
-        try:
-            item = self.product_repository.latest_task_item_for_draft(draft_id, workspace_id)
-            task_id = int((item or {}).get("task_id") or 0)
-        except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
-            task_id = 0
+        if task_id is None:
+            try:
+                item = self.product_repository.latest_task_item_for_draft(draft_id, workspace_id)
+                task_id = int((item or {}).get("task_id") or 0)
+            except Exception:  # noqa: BLE001 - 查不到任务时退化为单链接编排
+                task_id = 0
         budget_key = self._sku_redraw_budget_key(workspace_id, task_id, draft_id)
         override_mode = str(mode or "").strip().lower()
         if override_mode not in {"auto", "source", "main", "ai"}:
@@ -3729,11 +3737,13 @@ class PreviewImageService:
     ) -> list[sku_redraw_domain.RedrawLink]:
         """按任务收集各链接的重绘槽位；任务不可用时只收集当前链接。"""
         items: list[Mapping[str, Any]] = []
+        task_settings = None
         if task_id:
             try:
                 task = self.product_repository.get_task(int(task_id), workspace_id)
             except Exception:  # noqa: BLE001 - 任务读失败按单链接处理
                 task = None
+            task_settings = (task or {}).get("settings")
             items = [
                 item for item in (task or {}).get("items") or []
                 if item.get("product_draft_id") is not None
@@ -3770,7 +3780,7 @@ class PreviewImageService:
             mode = str(overrides.get("variant_image_mode") or "auto").strip().lower()
             if mode_override and draft_id is not None and current_id == int(draft_id):
                 mode = mode_override
-            if mode == "main":
+            if mode == "main" or sku_availability.keep_featured_auto_source(result, mode, task_settings):
                 continue
             if bool(overrides.get("strict_sku_source")):
                 continue

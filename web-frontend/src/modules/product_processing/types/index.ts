@@ -46,6 +46,7 @@ export type DraftVariant = {
   attributes?: Record<string, string>;
   image_url?: string | null;
   imageUrl?: string | null;
+  featured_source_image_url?: string | null;
   price_cny?: number | null;
   source_price?: number | null;
   source_currency?: string | null;
@@ -584,6 +585,8 @@ export type PreviewItem = {
     builtin?: number;
     original?: number;
   };
+  /** 精选处理：自动模式只使用各 SKU 自己的规格图，不以商品主图兜底。 */
+  featured_sku?: boolean;
   /** 采集到的 SKU 变体（含规格图 image_url），供预检侧栏查看与选择规格图策略。 */
   source_variant_records?: DraftVariant[];
   /** 草稿池「SKU 规格图可用性判断」结论摘要。

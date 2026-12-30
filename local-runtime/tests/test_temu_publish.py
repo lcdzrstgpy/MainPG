@@ -3715,6 +3715,26 @@ def test_draft_extra_fields_prefers_manual_and_redraw_variant_images() -> None:
     assert images == ["https://cos/redraw-1.jpg", "https://cos/manual-2.jpg", "https://img/3.jpg"]
 
 
+def test_featured_draft_extra_fields_ignores_old_redraw_but_preserves_manual_image() -> None:
+    from wh_local.modules.temu_publish.library import _draft_extra_fields
+
+    draft = {
+        "raw_payload": {"source_variant_records": [
+            {"sku_id": "S1", "attributes": {"颜色": "黑"}, "imageUrl": "https://1.1.1.1/black.jpg"},
+            {"sku_id": "S2", "attributes": {"颜色": "白"}},
+            {"sku_id": "S3", "attributes": {"颜色": "灰"}, "image_url": "http://127.0.0.1/gray.jpg"},
+        ]},
+        "preview_overrides": {"variant_image_urls": {"S2": "https://1.1.1.1/manual.jpg"}},
+    }
+    fields = _draft_extra_fields(
+        draft, featured_auto=True,
+        redraw_urls={"S1": "https://1.1.1.1/old.jpg", "S3": "https://1.1.1.1/old.jpg"},
+    )
+    assert [item["image"] for item in fields["variants"]] == [
+        "https://1.1.1.1/black.jpg", "https://1.1.1.1/manual.jpg", "",
+    ]
+
+
 def test_draft_extra_fields_tolerates_empty_payload() -> None:
     """草稿没有变体记录时不要炸，返回空列表即可。"""
     from wh_local.modules.temu_publish.library import _draft_extra_fields

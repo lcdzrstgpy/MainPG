@@ -672,6 +672,8 @@ export function ProductMarketingPage({ onOpenTask, onOpenCollection, isActive = 
         target_language: entry.scheme.site === 'US' ? 'en' : 'es',
         // 精选处理替代普通四宫格：这里不再请求 four_grid，轮播直接用精选图。
         processing_scope: ['title', 'details', 'product_dimensions', 'marketing_images'],
+        // 新任务默认走精选自动，不继承上一次普通任务写入的「统一用主图」。
+        variant_image_classification: Object.fromEntries(entry.ids.map((id) => [id, 'auto'])),
         marketing_templates: entry.scheme.templates,
         marketing_image_tier: entry.scheme.imageTier,
         marketing_style_template: entry.scheme.styleTemplate,
