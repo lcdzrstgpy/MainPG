@@ -2222,6 +2222,13 @@ def build_skeleton_html(
             if items
             else ""
         )
+        key_features_label = (
+            '<div style="font-size:22px;letter-spacing:8px;font-weight:700;color:#b4470a;'
+            f'text-transform:uppercase;font-family:{body_font};margin-bottom:8px">'
+            "Key Features</div>"
+            if items
+            else ""
+        )
         body = (
             f'<img src="{_data_url(photo)}" style="position:absolute;left:0;top:0;width:100%;'
             f'height:{photo_h}%;object-fit:fill;display:block">'
@@ -2230,7 +2237,7 @@ def build_skeleton_html(
             f'background:linear-gradient(180deg,#ffffff 0%,#faf7f1 100%);'
             f'border-top:1px solid rgba(28,30,34,.06);box-shadow:0 -18px 44px rgba(60,48,32,.12);'
             f'padding:34px 56px;display:flex;flex-direction:column;justify-content:space-between">'
-            f'<div>{f"<div style=\"font-size:22px;letter-spacing:8px;font-weight:700;color:#b4470a;text-transform:uppercase;font-family:{body_font};margin-bottom:8px\">Key Features</div>" if items else ""}'
+            f'<div>{key_features_label}'
             f'<h1 data-max-height="{spec["h1max"]}" data-min-height="40" '
             f'style="font-size:{spec["h1"]}px;line-height:.94;letter-spacing:-1.8px;text-transform:uppercase;color:#1c1e22">'
             f"{headline_html}</h1>"

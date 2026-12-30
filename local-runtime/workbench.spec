@@ -34,7 +34,7 @@ hiddenimports: list = []
 # Windows 构建机在 build_installer.ps1 第 3 步装了 onnxruntime-directml（DirectML GPU
 # 加速，N/A/I 通吃、免 CUDA），所以 Windows 包内置 GPU 版；mac 构建机仍是 CPU 版。
 # 运行期选哪个后端见 wh_local/media_enhance.py 的 _select_providers()。
-for _pkg in ("uvicorn", "qcloud_cos", "rapidocr_onnxruntime", "onnxruntime", "openpyxl", "PIL", "websockets", "wsproto"):
+for _pkg in ("uvicorn", "qcloud_cos", "rapidocr_onnxruntime", "onnxruntime", "openpyxl", "PIL", "websockets", "wsproto", "playwright"):
     _d, _b, _h = collect_all(_pkg)
     datas += _d
     binaries += _b
