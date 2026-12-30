@@ -3028,16 +3028,17 @@ class ProductProcessingService:
         return {
             "freeze_id": freeze_id,
             "granted": granted,
+            "image_plan": parse_image_plan(freeze_payload),
             "account_id": str(freeze_payload.get("account_id") or ""),
             "error": "",
         }
 
     def _release_batch_key_grant(self, remote_token: str, freeze_id: str) -> None:
-        """释放一次性密钥冻结：按全子项 no_return 结算 → 全额退回预扣额度并解冻。
+        """释放一次性密钥冻结：按空子项结算 → 不扣子项积分并解冻。
 
-        生成辅助提词不属于商品处理计费子项，冻结只为领密钥；按 no_return 结算等价于
-        「未消耗任何计费子项」，服务端据此解锁并全额退还，不向用户扣费。结算失败只记录
-        告警，保留服务端 TTL 兜底（不登记侧车，避免按钮点击记录累积）。
+        领密钥冻结时 scope=[]，不参与商品处理子项计费；服务端新契约下子项 feature
+        已下线，不能再上报旧子项 key（会 400 导致冻结滞留）。空子项结算即 0 扣费并释放。
+        结算失败只记录告警，保留服务端 TTL 兜底（不登记侧车，避免按钮点击记录累积）。
         """
         if not freeze_id or not remote_token:
             return
@@ -3047,17 +3048,7 @@ class ProductProcessingService:
                 client.settle_batch_points,
                 remote_token,
                 freeze_id,
-                {
-                    "items": [
-                        {
-                            "link_idx": 1,
-                            "subitems": [
-                                {"feature": feature, "status": "no_return"}
-                                for feature in _BATCH_SUBITEM_FEATURES
-                            ],
-                        }
-                    ]
-                },
+                {"items": [{"link_idx": 0, "subitems": []}]},
             )
         except Exception as exc:  # noqa: BLE001 - 释放失败只告警，服务端 TTL 会兜底
             _LOGGER.warning(
@@ -17976,11 +17967,39 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         # 服务端新定价下 batch 子项已下线，继续走 batch freeze/settle 会冻结 0 分且结算被 400 拒绝，
         # 冻结记录一直挂在「冻结中」。精选处理仍保留 marketing_images 一口价批次结算（40/款）。
         if not bool(settings.get("marketing_images")):
-            with server_ai_context(token, {}):
-                with self._task_execution_gate:
-                    return self._execute_task_impl(
-                        task_id, workspace_id, preserve_image_budget=preserve_image_budget
+            # 仍按批次机制领取服务端下发的短期直连密钥与出图策略（只领取密钥，scope=[] 不做子项计费），
+            # 积分扣费改走逐项 usage 预留/结算；任务结束按空子项结算释放该密钥冻结。
+            grant = self._grant_short_lived_ark_key(token)
+            key_freeze_id = str(grant.get("freeze_id") or "")
+            granted = dict(grant.get("granted") or {})
+            image_plan = dict(grant.get("image_plan") or {})
+            if grant.get("error"):
+                raise ProductProcessingValidationError(str(grant["error"]))
+            try:
+                required = self._required_direct_providers(
+                    settings,
+                    image_chain=image_chain_supplied(image_plan) or local_image_chain() is not None,
+                )
+                missing = sorted(provider for provider in required if not granted.get(provider))
+                if missing:
+                    raise ProductProcessingValidationError(
+                        "批次冻结未下发直连密钥（缺少 "
+                        + "、".join(missing)
+                        + "），无法客户端直连，任务已中止"
                     )
+                with server_ai_context(
+                    token,
+                    {},
+                    granted_keys=granted,
+                    freeze_id=key_freeze_id,
+                    image_plan=image_plan,
+                ):
+                    with self._task_execution_gate:
+                        return self._execute_task_impl(
+                            task_id, workspace_id, preserve_image_budget=preserve_image_budget
+                        )
+            finally:
+                self._release_batch_key_grant(token, key_freeze_id)
         client = _batch_billing_client()
         freeze = _billing_call_with_retry(
             client.freeze_batch_points,

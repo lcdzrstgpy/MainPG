@@ -537,6 +537,7 @@ class RecordingBatchClient:
                     {"provider": "wuyin", "kind": "image", "api_key": "W-KEY"},
                     {"provider": "ark", "kind": "text", "api_key": "A-KEY"},
                 ],
+                "image_plan": {"image_chain": ["wuyin"]},
             },
         }
 
@@ -645,7 +646,7 @@ def test_execute_task_direct_ignores_legacy_env_switch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """普通 AI 处理不再走 batch freeze/settle，但仍须在 token 上下文中直连执行。"""
+    """普通 AI 处理积分走 usage 计费，但仍需空 scope 冻结领取直连密钥，结束后空子项释放。"""
     monkeypatch.setenv("WH_PRODUCT_AI_DIRECT", "0")
     service, task_id = _make_service(tmp_path)
     service._task_remote_tokens[task_id] = "remote-token"
@@ -656,6 +657,9 @@ def test_execute_task_direct_ignores_legacy_env_switch(
 
     def fake_impl(self, task_id: int, workspace_id: str = "local", **_kwargs) -> dict[str, Any]:
         captured["token"] = server_ai_proxy.remote_token()
+        captured["ark"] = server_ai_proxy.granted_key("ark")
+        captured["wuyin"] = server_ai_proxy.granted_key("wuyin")
+        captured["plan"] = server_ai_proxy.granted_image_plan()
         return {"status": "completed"}
 
     monkeypatch.setattr(ProductProcessingService, "_execute_task_impl", fake_impl)
@@ -663,9 +667,18 @@ def test_execute_task_direct_ignores_legacy_env_switch(
         service._execute_task(task_id, "local")
     finally:
         service.repository.database.dispose()
-    assert client.freeze_calls == []
-    assert client.settle_calls == []
-    assert captured["token"] == "remote-token"
+    assert len(client.freeze_calls) == 1
+    assert client.freeze_calls[0][1]["scope"] == []
+    assert client.freeze_calls[0][1]["link_count"] == 1
+    assert len(client.settle_calls) == 1
+    assert client.settle_calls[0][1] == "fz-direct-1"
+    assert client.settle_calls[0][2] == {"items": [{"link_idx": 0, "subitems": []}]}
+    assert captured == {
+        "token": "remote-token",
+        "ark": "A-KEY",
+        "wuyin": "W-KEY",
+        "plan": {"image_chain": ["wuyin"]},
+    }
 
 
 def test_execute_task_without_remote_token_stops(
