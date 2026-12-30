@@ -2012,6 +2012,8 @@ _DIMENSION_SYNONYMS: dict[str, str] = {
     "capacity": "容量",
     "款式": "款式",
     "型号": "款式",
+    "风格": "款式",
+    "样式": "款式",
     "style": "款式",
     "model": "款式",
     "规格": "规格",
@@ -2036,7 +2038,7 @@ def _canonical_dimension_name(name: object) -> str:
         return "尺码"
     if "容量" in raw or "capacity" in raw:
         return "容量"
-    if "款式" in raw or "型号" in raw or "style" in raw or "model" in raw:
+    if "款式" in raw or "型号" in raw or "风格" in raw or "样式" in raw or "style" in raw or "model" in raw:
         return "款式"
     if "规格" in raw or "spec" in raw:
         return "规格"

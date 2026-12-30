@@ -11899,7 +11899,7 @@ async function waitForProductDetailEvidence(tabId, timeoutMs, shouldCancel = () 
             return false;
           };
           const visibleTitleBlockText = () => {
-            const stopRe = /商品复购率|已售|热销|新人价|首单|起批|库存|颜色|规格|款式|型号|立即下单|加入采购车|跨境铺货|收藏|客服|店铺|评价|保障|运费|发货|物流/i;
+            const stopRe = /商品复购率|已售|热销|新人价|首单|起批|库存|颜色|规格|款式|风格|样式|型号|立即下单|加入采购车|跨境铺货|收藏|客服|店铺|评价|保障|运费|发货|物流/i;
             const badRe = /搜索|找本店|首页|购物车|我的订单|客服|官方服务|下载插件|采购车|消息|有限公司|有限责任公司|经营部|商行|旺铺|诚信通|供应商/i;
             const selectors = "h1,h2,[role='heading'],[data-title],[title],div,span,p,a";
             const elements = Array.from(document.querySelectorAll(selectors)).slice(0, 1200);
@@ -12143,7 +12143,7 @@ function extractPageSkuGroupsInFrame() {
   };
   const cleanSpecValue = (raw) => {
     let value = text(raw)
-      .replace(/^(?:颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]*/i, "")
+      .replace(/^(?:颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]*/i, "")
       .replace(/\s*(?:已选|请选择|选择|库存|起批|¥|￥|\$).*/i, "")
       .replace(/[\uE000-\uF8FF]+/g, "");
     if (!value || value.length > 40) return "";
@@ -12220,14 +12220,14 @@ function extractPageSkuGroupsInFrame() {
       const ancestorClass = `${ancestor.className || ""}`;
       strongSkuHint = strongSkuHint || /sku-filter|sku-select|sale-prop|sku-option|selector|variant|feature-item|prop|spec|attribute/i.test(ancestorClass);
       const ancestorText = text(ancestor.innerText || ancestor.textContent || "").slice(0, 120);
-      const labelMatch = ancestorText.match(/^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)\s*[:：]?\s*(.*)$/i);
+      const labelMatch = ancestorText.match(/^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)\s*[:：]?\s*(.*)$/i);
       if (labelMatch) {
         label = labelMatch[1];
         break;
       }
       const directChildLabel = Array.from(ancestor.children)
         .map((child) => text(child.innerText || child.textContent || ""))
-        .find((childText) => /^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(childText));
+        .find((childText) => /^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(childText));
       if (directChildLabel) {
         label = directChildLabel.replace(/[:：]/g, "");
         break;
@@ -13774,7 +13774,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
       product_id_match: pageProductIdMatch
     });
   };
-  const titleSegmentStopRe = /商品复购率|已售|热销|新人价|首单|起批|库存|颜色|规格|款式|型号|立即下单|加入采购车|跨境铺货|收藏|客服|店铺|评价|保障|运费|发货|物流/i;
+  const titleSegmentStopRe = /商品复购率|已售|热销|新人价|首单|起批|库存|颜色|规格|款式|风格|样式|型号|立即下单|加入采购车|跨境铺货|收藏|客服|店铺|评价|保障|运费|发货|物流/i;
   const titleTextSegments = (value) => {
     const raw = String(value || "").replace(/\r/g, "\n");
     const output = [];
@@ -14159,7 +14159,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
   })() : {};
   const cleanSpecValue = (value) => text(value)
     .replace(/^(?:\u989c\u8272|\u89c4\u683c|\u6b3e\u5f0f|\u578b\u53f7|\u5bb9\u91cf|\u5c3a\u5bf8|\u5c3a\u7801|\u6570\u91cf|\u5305\u88c5|\u5957\u88c5|Color|Size|Style|Capacity|Pack)[:：\s]*/i, "")
-    .replace(/^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]*/i, "")
+    .replace(/^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]*/i, "")
     .replace(/\s*(已选|请选择|选择|库存|起批|¥|￥|\$).*/i, "")
     .replace(/\s*(?:\u5df2\u9009|\u8bf7\u9009\u62e9|\u9009\u62e9|\u5e93\u5b58|\u8d77\u6279|¥|￥|\$).*/i, "")
     .trim();
@@ -14309,7 +14309,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
       if (platform !== "temu") return [];
       const labels = Array.from(document.querySelectorAll("span, div, p, label"))
         .filter(visible)
-        .filter((element) => /^(颜色|手机型号|规格|尺寸|尺码|款式|Color|Model|Size|Style)[:：]?$/i.test(text(element.innerText || element.textContent || "")));
+        .filter((element) => /^(颜色|手机型号|规格|尺寸|尺码|款式|风格|样式|Color|Model|Size|Style)[:：]?$/i.test(text(element.innerText || element.textContent || "")));
       const containers = [];
       for (const label of labels) {
         let candidate = label.parentElement;
@@ -14343,14 +14343,14 @@ function extractProductFromCurrentPage(expectedProductId = "") {
     for (const container of containers) {
       const fullText = text(container.innerText || container.textContent);
       if (!fullText || fullText.length > 500 || badSpecValueRe.test(fullText) && fullText.length < 20) continue;
-      const saleLabelCount = (fullText.match(/(?:颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)/g) || []).length;
+      const saleLabelCount = (fullText.match(/(?:颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)/g) || []).length;
       if (saleLabelCount > 1 && container.querySelectorAll?.("[class*='sku'], [class*='prop'], [class*='spec']").length > 1) continue;
       const labelText = text(container.querySelector("[class*='title'], [class*='label'], [class*='name'], dt")?.innerText || "");
-      const labelMatch = fullText.match(/^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]/i);
+      const labelMatch = fullText.match(/^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：\s]/i);
       const temuLabel = platform === "temu"
         ? Array.from(container.querySelectorAll("span, div, p, label"))
           .map((element) => text(element.innerText || element.textContent))
-          .find((value) => /^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(value)) || ""
+          .find((value) => /^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(value)) || ""
         : "";
       const sourceName = labelText || temuLabel || (labelMatch ? labelMatch[1] : "");
       const classText = text(`${container.className || ""} ${container.getAttribute?.("class") || ""} ${container.getAttribute?.("data-testid") || ""} ${container.getAttribute?.("data-spm") || ""}`);
@@ -14414,7 +14414,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
         && values.length === 1
         && Boolean(sourceName)
         && !/数量/.test(text(sourceName))
-        && /^(颜色|规格|款式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(text(sourceName).trim());
+        && /^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(text(sourceName).trim());
       if (!hasSalesOptionEvidence && !labeledTemuSingleGroup) continue;
       if (parameterNoiseGroup && !hasBoundOptionEvidence && !bareTextGroup && !labeledTemuSingleGroup) continue;
       if (attributeNoiseNameRe.test(`${sourceName} ${classText} ${fullText.slice(0, 100)}`) && !hasBoundOptionEvidence && !bareTextGroup && !labeledTemuSingleGroup) continue;
@@ -14473,14 +14473,14 @@ function extractProductFromCurrentPage(expectedProductId = "") {
         const ancestorClass = `${ancestor.className || ""}`;
         strongSkuHint = strongSkuHint || /sku-filter|sku-select|sale-prop|sku-option|selector|variant/i.test(ancestorClass);
         const ancestorText = text(ancestor.innerText || ancestor.textContent || "").slice(0, 120);
-        const labelMatch = ancestorText.match(/^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)\s*[:：]?\s*(.*)$/i);
+        const labelMatch = ancestorText.match(/^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)\s*[:：]?\s*(.*)$/i);
         if (labelMatch) {
           label = labelMatch[1];
           break;
         }
         const directChildLabel = Array.from(ancestor.children)
           .map((child) => text(child.innerText || child.textContent || ""))
-          .find((childText) => /^(颜色|规格|款式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(childText));
+          .find((childText) => /^(颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|数量|包装|套装|Color|Size|Style|Capacity|Pack)[:：]?$/i.test(childText));
         if (directChildLabel) {
           label = directChildLabel.replace(/[:：]/g, "");
           break;
@@ -15326,7 +15326,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
     });
   };
   const filterParameterNoiseGroups = (groups, combos = []) => {
-    const knownSpecLabel = (value) => /颜色|规格|款式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack/i.test(text(value || ""));
+    const knownSpecLabel = (value) => /颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack/i.test(text(value || ""));
     return (groups || []).filter((group) => {
       if (!group || typeof group !== "object") return false;
       const values = Array.isArray(group.values) ? group.values : [];
@@ -15445,7 +15445,7 @@ function extractProductFromCurrentPage(expectedProductId = "") {
     return selected;
   };
   const buildCombosFromGroups = (groups) => {
-    const knownSpecLabel = (value) => /颜色|规格|款式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack/i.test(text(value || ""));
+    const knownSpecLabel = (value) => /颜色|规格|款式|风格|样式|型号|容量|尺寸|尺码|包装|套装|Color|Size|Style|Capacity|Pack/i.test(text(value || ""));
     const candidateGroups = (groups || [])
       .filter((group) => (
         (group.values || []).some(variantOptionHasSalesEvidence)
