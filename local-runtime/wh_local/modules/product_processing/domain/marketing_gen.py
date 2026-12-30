@@ -636,7 +636,7 @@ def _apply_set_rule(text: str, set_count: int, rule: str) -> str:
         count = 1
     if count > 1:
         return text.replace("@@SET@@", rule.replace("@@N@@", str(count)))
-    return _SINGLE_PRODUCT_RULE + "\n" + text.replace("\n@@SET@@", "")
+    return text.replace("@@SET@@", _SINGLE_PRODUCT_RULE)
 
 
 def _apply_people_rule(text: str, people_ok: bool) -> str:
@@ -648,14 +648,14 @@ def _apply_people_rule(text: str, people_ok: bool) -> str:
 _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the copy"
 _TEMPLATE_JUDGE_HINTS = {
     "headline_hero": "an isolated complete full-product photograph on a clean seamless studio backdrop with generous all-side space and no text, room or environment; the product is cut out and recomposed locally, so no generic S1-S4 empty-space reservation is required",
-    "infographic_hero": "a complete large product in a natural tabletop scene with window light and a smooth background transition, or centred on a clean pale studio background; local composition handles scene, studio and stack layouts, so no fixed left/right placement, copy-area reservation or generic S1-S4 spacing is required; no lettering, photo frame or inset cards in the photo layer",
+    "infographic_hero": "no lettering, photo frame or inset cards in the photo layer",
     "infographic_details": "a believable real use or wearing scene with the complete product as focal point; prefer the face out of view, an obscured face is allowed, but a visible recognizable face fails",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
     "material_macro": "a premium macro close-up photograph showcasing the product's real material and craftsmanship (texture, edge, seam, joint, fastener or finish) with an editorial studio look; the whole product need not be visible and close-up framing is intended; the material, colour, texture and finish must match the real references; never accept invented patterns, a different material or added text",
 }
 
 
-def template_judge_hint(template: str, skeleton: str = "") -> str:
+def template_judge_hint(template: str, skeleton: str = "", *, seed: int = 0, style_template: str = "auto", category_id: str = "") -> str:
     """Combine photo intent with safe areas only when the template uses them."""
     key = str(template or "")
     if key == "feature_cards":
@@ -671,6 +671,17 @@ def template_judge_hint(template: str, skeleton: str = "") -> str:
         if key in {"headline_hero", "infographic_hero", "infographic_details", "white_main", "material_macro"}
         else judge_hint(skeleton)
     )
+    if key == "infographic_hero":
+        layout = infographic_hero_layout(seed, style_template=style_template, category_id=category_id)
+        if layout == "scene":
+            intent = (
+                "the complete product entirely in the right half, centred near 74% image width; "
+                "the left 43% is quiet low-detail continuation of the same wall and tabletop for local copy"
+            )
+        elif layout == "studio":
+            intent = "the complete product centred on a clean pale seamless studio background"
+        else:
+            intent = "the complete product centred on a clean pale studio background, with no copy-area reservation"
     return "; ".join(part for part in (intent, space) if part) or _DEFAULT_JUDGE_HINT
 
 _QC_TOLERANCE = (
@@ -766,6 +777,9 @@ def _qc_messages(
     photo_layer: bool = False,
     usage_action: str = "",
     template: str = "",
+    seed: int = 0,
+    style_template: str = "auto",
+    category_id: str = "",
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
     for url in list(reference_urls or [])[:3]:
@@ -820,7 +834,16 @@ def _qc_messages(
                     "is expected. Reject only if the depicted material, colour, texture or part clearly "
                     "contradicts the real reference product. No people, hands or body parts may appear.",
                 )
-    composition_hint = template_judge_hint(template, "") if independent_photo else hints.get(sk, _DEFAULT_JUDGE_HINT)
+    composition_hint = (
+        template_judge_hint(
+            template, "", seed=seed, style_template=style_template, category_id=category_id,
+        )
+        if independent_photo else hints.get(sk, _DEFAULT_JUDGE_HINT)
+    )
+    if photo_layer and template == "infographic_hero":
+        composition_hint += ". The complete product photo must follow this placement, not treat it as optional: " + template_judge_hint(
+            template, "", seed=seed, style_template=style_template, category_id=category_id,
+        )
     content.append(
         {
             "type": "text",
@@ -852,11 +875,15 @@ def verify_candidate_messages(
     *,
     usage_action: str = "",
     template: str = "",
+    seed: int = 0,
+    style_template: str = "auto",
+    category_id: str = "",
 ) -> list[dict[str, Any]]:
     """构造候选 hero 的视觉终检消息。"""
     return _qc_messages(
         reference_urls, candidate_url, skeleton, set_count, people_ok,
         photo_layer=True, usage_action=usage_action, template=template,
+        seed=seed, style_template=style_template, category_id=category_id,
     )
 
 

@@ -1135,20 +1135,31 @@ def create_product_processing_router(
     def preview_asset_content(
         asset_id: str,
         workspace_id: str = Query(...),
-        expires: int = Query(..., gt=0),
-        signature: str = Query(..., min_length=32, max_length=128),
+        expires: int | None = Query(default=None, gt=0),
+        signature: str | None = Query(default=None, min_length=32, max_length=128),
         request_workspace: str | None = Header(default=None, alias="X-Workspace-ID"),
+        authorization: str | None = Header(default=None),
     ) -> FileResponse:
         workspace = _workspace(workspace_id)
         if request_workspace is not None and _workspace(request_workspace) != workspace:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "preview image asset not found")
         try:
-            path, media_type = service.preview_images.preview_asset_content(
-                asset_id,
-                workspace_id=workspace,
-                expires=expires,
-                signature=signature,
-            )
+            if expires is not None and signature is not None:
+                path, media_type = service.preview_images.preview_asset_content(
+                    asset_id,
+                    workspace_id=workspace,
+                    expires=expires,
+                    signature=signature,
+                )
+            else:
+                # 签名地址只活 ~2 小时，表单存下的地址过期后再读必然 404。
+                # 不带签名就只认登录态（和 media-assets 同款第 2 条路），
+                # 前端 httpBlob 剥掉过期签名后走这条。
+                actor_from_authorization(authorization)
+                path, media_type = service.preview_images.preview_asset_file(
+                    asset_id,
+                    workspace_id=workspace,
+                )
         except (LookupError, OSError, ValueError):
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND,

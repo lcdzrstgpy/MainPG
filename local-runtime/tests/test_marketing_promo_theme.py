@@ -273,9 +273,18 @@ def test_infographic_hero_prompt_matches_shared_layout_without_double_spacing(st
     for obsolete_rule in ("right-of-center", "bottom 26%", "behind the left copy area", "3-5%", "Photo safe area:"):
         assert obsolete_rule not in prompt
     if layout == "scene":
-        assert "natural everyday tabletop in soft natural window light" in prompt
-        assert "transitions smoothly toward the left" in prompt
-        assert "without a photo frame" in prompt
+        from wh_local.modules.product_processing.domain.marketing_gen import template_judge_hint
+
+        hint = template_judge_hint("infographic_hero", seed=seed, style_template=style, category_id="hand_tools")
+        assert "One continuous 4:3 landscape product photograph" in prompt
+        assert "entirely in the right half, centered near 74%" in prompt
+        assert "Reserve the left 43% for local text" in prompt
+        assert "extend the very same wall and tabletop across it" in prompt
+        assert "low-detail surfaces" in prompt
+        assert "entirely in the right half" in hint
+        assert "near 74% image width" in hint
+        assert "left 43%" in hint
+        assert "without a photo frame" not in prompt
         assert "tightly cropped and placed on the right" not in prompt
     else:
         assert "centred, large and complete" in prompt
@@ -411,9 +420,12 @@ def test_independent_candidate_qc_uses_template_without_generic_empty_space(temp
 
     messages = verify_candidate_messages(
         ["reference"], "candidate", skeleton, set_count=set_count, template=template,
+        seed=0, style_template="auto", category_id="hand_tools",
     )
     text = messages[1]["content"][-1]["text"]
-    assert template_judge_hint(template, "") in text
+    assert template_judge_hint(
+        template, "", seed=0, style_template="auto", category_id="hand_tools",
+    ) in text
     assert "the complete product is fully visible, never cropped" in text
     assert "no added text, labels, graphics, inset photo or collage" in text
     assert "no generic S1-S4 empty margins or text-panel space are required" in text
@@ -426,10 +438,11 @@ def test_independent_candidate_qc_uses_template_without_generic_empty_space(temp
     assert "changed part counts" in text
     assert "actual part counts and physical structure" in text
     if template == "infographic_hero":
-        assert "natural tabletop scene with window light" in text
-        assert "centred on a clean pale studio background" in text
-        assert "scene, studio and stack layouts" in text
-        assert "no fixed left/right placement" in text
+        assert "must follow this placement, not treat it as optional" in text
+        assert "complete product entirely in the right half" in text
+        assert "centred near 74% image width" in text
+        assert "left 43%" in text
+        assert "no fixed left/right placement" not in text
         assert "right-of-center" not in text
         assert "bottom 26%" not in text
     elif template == "headline_hero":

@@ -1021,9 +1021,15 @@ class PreviewImageService:
         if summary_value:
             result_storage_values.add(summary_value)
         by_preview = {
-            self._preview_url(asset): asset
+            key: asset
             for asset in existing
-            if self._preview_url(asset)
+            for key in dict.fromkeys(
+                (
+                    self._preview_url(asset),
+                    self._safe_public_value(asset.get("public_url")),
+                )
+            )
+            if key
         }
         by_id = {str(asset.get("id") or ""): asset for asset in existing}
 
@@ -1089,7 +1095,14 @@ class PreviewImageService:
                     height=decoded.height,
                 )
             existing.append(row)
-            by_preview[self._preview_url(row)] = row
+            for key in dict.fromkeys(
+                (
+                    self._preview_url(row),
+                    self._safe_public_value(row.get("public_url")),
+                )
+            ):
+                if key:
+                    by_preview[key] = row
             return row
 
         source_url_list = [
@@ -2487,6 +2500,22 @@ class PreviewImageService:
             raise LookupError("preview image asset link expired")
         expected = self._asset_access_signature(asset, int(expires))
         if not hmac.compare_digest(expected, str(signature or "")):
+            raise LookupError("preview image asset not found")
+        path = self.assets.require_workspace_preview_asset(
+            str(asset["managed_path"]),
+            workspace_id=workspace_id,
+        )
+        return path, str(asset.get("content_type") or "image/jpeg")
+
+    def preview_asset_file(self, asset_id: str, *, workspace_id: str) -> tuple[Path, str]:
+        """登录态直读预览原图（不校验签名）。
+
+        签名地址只活 ~2 小时，草稿库/发布页表单存下的地址过期后再读必然 404 ——
+        文件明明还在。和 ``media_asset_content`` 的第 2 条路同款：已登录（Bearer）
+        就放行，前端 httpBlob 剥掉过期签名后走这条。
+        """
+        asset = self.repository.get_asset(asset_id, workspace_id)
+        if asset is None or not asset.get("managed_path"):
             raise LookupError("preview image asset not found")
         path = self.assets.require_workspace_preview_asset(
             str(asset["managed_path"]),
@@ -4050,7 +4079,8 @@ class PreviewImageService:
         return True
 
     def _preview_url(self, asset: Mapping[str, Any]) -> str:
-        # 不再依赖自有图床：本地文件存在时优先走本机签名地址，公网地址只做兜底。
+        # 本地文件优先：图床（COS）可能被内容合规封禁（HTTP 451），而 managed
+        # 原图一直都在本地；公网地址降级为本地不可用时的兜底，展示与发布都走本地。
         managed = str(asset.get("managed_path") or "").strip()
         if managed:
             try:
@@ -4079,6 +4109,7 @@ class PreviewImageService:
                     == int(asset.get("product_draft_id") or 0)
                 ):
                     return self._preview_url(referenced)
+                # 本地文件不可用（搬迁/删除）时落到下面的公网/来源兜底
             else:
                 expires = ((int(time.time()) // 3600) + 2) * 3600
                 query = urlencode(

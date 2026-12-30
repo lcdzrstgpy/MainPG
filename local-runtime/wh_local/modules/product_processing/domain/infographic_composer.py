@@ -592,6 +592,10 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
   linear-gradient(90deg,{page} 0%,{page} 23%,color-mix(in srgb,{page} 88%,transparent) 37%,
     color-mix(in srgb,{page} 36%,transparent) 49%,transparent 62%)}}
 .layout-scene.has-wide-hero .hero-backdrop{{display:none}}
+.layout-scene.has-wide-hero .hero-backdrop{{display:block;inset:5% 4% auto;width:92%;height:68%;
+  object-fit:cover;object-position:right center;filter:blur({size * .008:.1f}px);opacity:.58;
+  mask-image:linear-gradient(90deg,transparent 14%,rgba(0,0,0,.18) 24%,rgba(0,0,0,.72) 34%,#000 43%,#000 96%,transparent),
+    linear-gradient(180deg,transparent,#000 4%,#000 91%,transparent);mask-composite:intersect}}
 .layout-scene.has-wide-hero .hero-pane{{left:4%;right:4%;top:5%;height:68%}}
 .layout-scene.has-wide-hero .hero-pane img{{width:100%;height:100%;object-fit:{'contain' if contain else 'cover'};
   object-position:right center;

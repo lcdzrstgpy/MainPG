@@ -1475,6 +1475,7 @@ class ProductProcessingRepository:
         idempotency_key: str | None,
         workspace_id: str = "local",
         claim_drafts: bool = False,
+        claimable_statuses: tuple[str, ...] = ("draft",),
     ) -> dict[str, Any]:
         with self.database.sessions.begin() as session:
             if claim_drafts and drafts:
@@ -1484,7 +1485,7 @@ class ProductProcessingRepository:
                     .where(
                         ProductDraftRow.id.in_(draft_ids),
                         ProductDraftRow.workspace_id == workspace_id,
-                        ProductDraftRow.status == "draft",
+                        ProductDraftRow.status.in_(claimable_statuses),
                     )
                     .values(status="processing", updated_at=utc_now())
                 )

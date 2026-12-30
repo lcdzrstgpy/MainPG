@@ -645,7 +645,7 @@ export async function httpJson<T>(path: string, options: RequestOptions = {}): P
  * **保留 workspace_id**：图片是按工作区目录存的，后端要靠它定位。
  */
 function stripMediaSignature(path: string): string {
-  if (!/\/media-assets\/[^/]+\/content(?:[?#]|$)/.test(path)) return path;
+  if (!/\/(?:media-assets|preview\/assets)\/[^/]+\/content(?:[?#]|$)/.test(path)) return path;
   if (!/[?&]signature=/.test(path)) return path;
   try {
     const url = new URL(path, window.location.origin);

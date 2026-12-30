@@ -327,6 +327,47 @@ def test_retry_resets_only_selected_failed_items_and_preserves_success(tmp_path:
     assert refreshed["failed_count"] == 1
 
 
+def test_force_new_marketing_task_can_claim_processed_draft_only(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    draft = _draft(service, "processed marketing item")
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft["id"]).status = "processed"
+
+    task = service.repository.create_task(
+        title="marketing retest",
+        preflight_only=False,
+        settings={"marketing_images": True, "force_new_task": True},
+        drafts=[draft],
+        idempotency_key=None,
+        workspace_id="local",
+        claim_drafts=True,
+        claimable_statuses=("draft", "processed"),
+    )
+
+    assert task["status"] == "queued"
+    assert service.repository.get_draft(draft["id"])["status"] == "processing"
+
+
+def test_normal_task_cannot_claim_processed_draft(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    draft = _draft(service, "processed item")
+    with service.repository.database.sessions.begin() as session:
+        session.get(ProductDraftRow, draft["id"]).status = "processed"
+
+    with pytest.raises(ValueError, match="正在处理"):
+        service.repository.create_task(
+            title="ordinary retest",
+            preflight_only=False,
+            settings={},
+            drafts=[draft],
+            idempotency_key=None,
+            workspace_id="local",
+            claim_drafts=True,
+        )
+
+    assert service.repository.get_draft(draft["id"])["status"] == "processed"
+
+
 def _failed_retry_task(service: ProductProcessingService, *, workspace_id: str = "local") -> tuple[dict, list[dict]]:
     drafts = [
         service.create_draft(

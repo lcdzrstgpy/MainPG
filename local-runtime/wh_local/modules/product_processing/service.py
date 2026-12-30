@@ -4157,7 +4157,14 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     composed = overlay_subject_on_background(hero, background)
                 except Exception:  # noqa: BLE001 - 抠图不可用不影响排版
                     composed = None
-                overlays[key] = composed or hero
+                if composed:
+                    overlays[key] = composed
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:background:overlay-applied")
+                else:
+                    overlays[key] = hero
+                    if ai_notes is not None:
+                        ai_notes.append("marketing:background:overlay-fallback:subject-extraction")
                 overlays[hashlib.sha256(overlays[key]).digest()] = overlays[key]
             return overlays[key]
 
@@ -4964,6 +4971,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         issue_sink: list[str] | None = None,
         usage_action: str = "",
         template: str = "",
+        category_seed: int = 0,
+        style_template: str = "auto",
+        category_id: str = "",
     ) -> bool:
         """候选 hero 终检：对比参考图，商品变形/缺件直接淘汰。"""
 
@@ -4988,6 +4998,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     people_ok=people_ok,
                     usage_action=usage_action,
                     template=template,
+                    seed=category_seed,
+                    style_template=style_template,
+                    category_id=category_id,
                 ),
                 timeout=VISION_TIMEOUT_SECONDS,
             )
@@ -4996,6 +5009,27 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-error:{str(exc)[:120]}")
             return not usage_action and not reference_urls
+        if passed:
+            cache_key = (
+                hashlib.sha256(candidate).hexdigest(),
+                tuple(reference_urls),
+                str(skeleton or ""),
+                int(set_count),
+                bool(people_ok),
+                str(usage_action or ""),
+                str(template or ""),
+                int(category_seed),
+                str(style_template or "auto"),
+                str(category_id or ""),
+                str(MARKETING_VISION_MODEL_ID),
+            )
+            cache = getattr(self, "_marketing_candidate_qc_cache", None)
+            cache_lock = getattr(self, "_marketing_candidate_qc_cache_lock", None)
+            if cache is not None and cache_lock is not None:
+                with cache_lock:
+                    if len(cache) >= 256:
+                        cache.pop(next(iter(cache)))
+                    cache[cache_key] = True
         if not passed:
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-failed:{'|'.join(issues)[:180]}")
@@ -5110,6 +5144,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         issue_sink: list[str] | None = None,
         usage_action: str = "",
         template: str = "",
+        category_seed: int = 0,
+        style_template: str = "auto",
+        category_id: str = "",
     ) -> bool:
         """hero 候选通过参考图视觉保真终检，中文 OCR 命中不单独淘汰。
 
@@ -5117,7 +5154,31 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """
         if not candidate:
             return False
-        return self._marketing_verify_candidate(
+        cache_key = (
+            hashlib.sha256(candidate).hexdigest(),
+            tuple(reference_urls),
+            str(skeleton or ""),
+            int(set_count),
+            bool(people_ok),
+            str(usage_action or ""),
+            str(template or ""),
+            int(category_seed),
+            str(style_template or "auto"),
+            str(category_id or ""),
+            str(MARKETING_VISION_MODEL_ID),
+        )
+        cache = getattr(self, "_marketing_candidate_qc_cache", None)
+        cache_lock = getattr(self, "_marketing_candidate_qc_cache_lock", None)
+        if cache is None or cache_lock is None:
+            cache = self._marketing_candidate_qc_cache = {}
+            cache_lock = self._marketing_candidate_qc_cache_lock = threading.Lock()
+        with cache_lock:
+            cached = cache.get(cache_key)
+        if cached is True:
+            if ai_notes is not None:
+                ai_notes.append("marketing:qc:hero-cache-hit")
+            return True
+        passed = self._marketing_verify_candidate(
             candidate,
             reference_urls,
             skeleton,
@@ -5127,7 +5188,16 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             issue_sink=issue_sink,
             usage_action=usage_action,
             template=template,
+            category_seed=category_seed,
+            style_template=style_template,
+            category_id=category_id,
         )
+        if passed:
+            with cache_lock:
+                if len(cache) >= 256:
+                    cache.pop(next(iter(cache)))
+                cache[cache_key] = True
+        return passed
 
     def _marketing_studio_setup(
         self, *, refs: list[str], copy, variant_seed: int,
@@ -5166,6 +5236,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         plate = Path(__file__).resolve().parents[2] / "data" / "studio-backdrops" / f"{backdrop}.jpg"
         if plate.is_file():
             fusion_refs.append(data_url(plate.read_bytes(), "image/jpeg"))
+        if ai_notes is not None:
+            ai_notes.append("marketing:headline_hero:generation-ready:studio-fusion")
         return {
             "backdrop": backdrop,
             "copy": copy,
@@ -5205,6 +5277,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         raw = bytes(getattr(photo, "content", b"") or b"")
         if not raw:
             return None
+        if ai_notes is not None:
+            ai_notes.append("marketing:headline_hero:fusion-image-generated")
         try:
             fusion_issue = studio_fusion_layout_issue(raw)
         except _TaskControlStopped:
@@ -5212,7 +5286,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         except Exception:  # noqa: BLE001
             return None
         if fusion_issue:
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:headline_hero:layout-check-rejected:{fusion_issue}")
             return None
+        if ai_notes is not None:
+            ai_notes.append("marketing:headline_hero:layout-check:pass")
         try:
             candidate = overlay_studio_fusion(raw, setup["copy"], setup["backdrop"])
         except _TaskControlStopped:
@@ -5334,6 +5412,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if not raw:
                 issues.append("image generation returned no image")
                 continue
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:fusion-image-generated")
             try:
                 fusion_issue = studio_fusion_layout_issue(raw)
             except _TaskControlStopped:
@@ -5344,8 +5424,12 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 issues = [fusion_issue]
                 candidates.append((raw, raw, photo, issues, True))
                 if ai_notes is not None:
+                    ai_notes.append(f"marketing:headline_hero:layout-check-rejected:{fusion_issue}")
                     ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:layout-rejected")
+                    ai_notes.append(f"marketing:headline_hero:candidate:{attempt + 1}:source=ai-fusion-photo")
                 continue
+            if ai_notes is not None:
+                ai_notes.append(f"marketing:headline_hero:layout-check:{attempt + 1}:pass")
             try:
                 candidate = overlay_studio_fusion(raw, copy, backdrop)
                 passed, candidate_issues = self._marketing_qc_composed(
@@ -5481,6 +5565,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             ai_notes.append(
                 f"marketing:headline_hero:local-fallback:{fallback_origin or 'ai-subject'}"
             )
+            ai_notes.append("marketing:headline_hero:fusion-photo-not-published")
         try:
             fallback = compose_studio_fallback(source, copy, backdrop)
             passed, fallback_issues = self._marketing_qc_composed(
@@ -6167,14 +6252,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 "_circuit_state": pro_state,
             }
 
-        background_overlay = lambda hero: hero
-        if not is_set_mode and "feature_cards" in selected:
-            background_overlay = self._marketing_background_overlay(
-                processor, reference_bytes=reference_bytes, category_id=category_id,
-                style_template=style_template, draft_id=draft_id, workspace_id=workspace_id,
-                pro_state=pro_state, ai_notes=ai_notes, visual_design=visual_design,
-            )
-
         # 细节卡用原始商品图的真实近景做锚（视觉挑图 + 按图给标签），再重绘成与
         # hero 同风格的特写：主图一旦被模型改件，从主图裁的「细节」必然也是错的。
         # 只有选中的版式真的需要细节卡时才挑图，纯 hero 版式不花这次视觉调用。
@@ -6832,7 +6909,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     base_plan, template, image_tier, hero_candidates
                 )
                 from .domain.marketing_gen import template_judge_hint  # noqa: PLC0415
-                structure_hint = template_judge_hint(template, skeleton)
+                structure_hint = template_judge_hint(
+                    template, skeleton, seed=category_seed, style_template=style_template,
+                    category_id=category_id,
+                )
                 prefetch_qc_sink: list[str] = []
                 rejected_candidates: list[bytes] = []
                 usage_action = usage_actions[template]
@@ -6851,6 +6931,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         issue_sink=prefetch_qc_sink,
                         usage_action=usage_action,
                         template=template,
+                        category_seed=category_seed,
+                        style_template=style_template,
+                        category_id=category_id,
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
@@ -7113,7 +7196,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 completion_out["completed"].append(template)
                     continue
                 from .domain.marketing_gen import template_judge_hint  # noqa: PLC0415
-                structure_hint = template_judge_hint(template, skeleton)
+                structure_hint = template_judge_hint(
+                    template, skeleton, seed=category_seed, style_template=style_template,
+                    category_id=category_id,
+                )
                 # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
                 # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
                 # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
@@ -7136,6 +7222,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         issue_sink=qc_sink,
                         usage_action=usage_action,
                         template=template,
+                        category_seed=category_seed,
+                        style_template=style_template,
+                        category_id=category_id,
                     ),
                     tier=image_tier,
                     gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
@@ -7286,9 +7375,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         f"+detail{detail_count}:{blocks.get('detail_source') or 'label'}"
                     )
                 original_hero = blocks.get("hero") or b""
-                if template == "feature_cards":
-                    blocks = {**blocks, "hero": background_overlay(original_hero),
-                              "background_bytes": getattr(background_overlay, "background_bytes", None)}
                 compose_notes: list[str] = []
                 composed = compose_plan(
                     plan=plan,
@@ -7436,7 +7522,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                                 repaired_callouts = list(rebuilt.get("callout_parts") or [])
                                 repaired_blocks.update(rebuilt)
                                 repaired_blocks["callout_parts"] = repaired_callouts
-                                repaired_blocks["hero"] = background_overlay(repaired_hero)
                             replacement = compose_plan(
                                 plan=_plan, copy=_copy, blocks=repaired_blocks,
                                 callout_parts=repaired_callouts, skeleton=_skeleton,
@@ -7694,7 +7779,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 is_set_mode=is_set_mode,
                 make_render=_make_render,
                 detail_specs_for=_detail_specs_for,
-                background_overlay=background_overlay,
                 visual_design=visual_design,
                 hero_image_size=hero_image_size,
             )
@@ -8085,10 +8169,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         if callouts and blocks.get("details"):
             callouts = callouts[:len(blocks["details"])]
         original_hero = blocks.get("hero") or hero
-        background_overlay = context.get("background_overlay", lambda image: image)
-        if template == "feature_cards":
-            blocks = {**blocks, "hero": background_overlay(original_hero),
-                      "background_bytes": getattr(background_overlay, "background_bytes", None)}
         def recompose(layout: str, contain: bool = False) -> bytes:
             return compose(
                 plan=plan, copy=recipe["copy"], blocks=blocks, callout_parts=callouts,
@@ -8148,7 +8228,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 repaired_callouts = list(rebuilt.get("callout_parts") or [])
                 repair_blocks.update(rebuilt)
                 repair_blocks["callout_parts"] = repaired_callouts
-                repair_blocks["hero"] = background_overlay(repaired_hero)
             replacement = compose(
                 plan=plan, copy=recipe["copy"], blocks=repair_blocks,
                 callout_parts=repaired_callouts, skeleton=skeleton,
@@ -8274,7 +8353,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     if notes is not None:
                         notes.append(f"marketing:topup:{template}:reused-studio")
         reuse_studio()
-        cursor = 0
         while queue and budget.remaining > 0 and requests < 18 and failures < 3:
             template = queue.pop(0)
             previous = context["winners"].get(template)
@@ -8343,6 +8421,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ) and all(
             completion.get(key, True) for key in ("auto_detail", "auto_person")
         )
+        cursor = 0
         while mandatory_complete and budget.remaining > 0 and requests < 18 and failures < 3:
             if budget.used < SINGLE_MARKETING_IMAGE_TARGET and safe:
                 template = safe[cursor % len(safe)]
@@ -11835,7 +11914,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 render=_one,
                 complete=lambda messages: judge.complete(messages, timeout=VISION_TIMEOUT_SECONDS),
                 count=max(1, int(count)),
-                structure_hint=template_judge_hint(template, skeleton),
+                structure_hint=template_judge_hint(
+                    template, skeleton, seed=category_seed, style_template=style_template,
+                    category_id=category_id,
+                ),
                 reference_data_urls=judge_refs,
                 require_verified=not is_set_mode,
                 verify=lambda candidate: self._marketing_candidate_is_clean(
@@ -12013,14 +12095,6 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             callout_parts = list(blocks.get("callout_parts") or []) or None
         else:
             callout_parts = None
-        if not is_set_mode and template == "feature_cards" and blocks.get("hero"):
-            background_overlay = self._marketing_background_overlay(
-                processor, reference_bytes=reference_bytes, category_id=category_id,
-                style_template=style_template, draft_id=draft_id, workspace_id=workspace_id,
-                pro_state=pro_state, ai_notes=ai_notes, visual_design=visual_design,
-            )
-            blocks = {**blocks, "hero": background_overlay(blocks["hero"]),
-                      "background_bytes": getattr(background_overlay, "background_bytes", None)}
         composed = compose_plan(
             plan=plan, copy=copy, blocks=blocks, callout_parts=callout_parts, skeleton=skeleton
         )
@@ -13583,6 +13657,11 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     idempotency_key=idempotency_key,
                     workspace_id=workspace_id,
                     claim_drafts=not preflight_only,
+                    claimable_statuses=(
+                        ("draft", "processed")
+                        if is_marketing and bool(payload.get("force_new_task"))
+                        else ("draft",)
+                    ),
                 )
             except ValueError as exc:
                 if "正在处理" in str(exc):

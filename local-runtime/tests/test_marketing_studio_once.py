@@ -84,6 +84,8 @@ def test_studio_success_renders_once_and_verifies_overlaid_candidate(studio):
     assert studio.run() == (studio.candidate, True, studio.raw)
     studio.build.assert_called_once_with(studio.original, "offline-missing-backdrop")
     assert studio.render.call_count == 1
+    assert "marketing:headline_hero:candidate:1:fusion-image-generated" in studio.notes
+    assert "marketing:headline_hero:layout-check:1:pass" in studio.notes
     assert studio.render.call_args_list[0].args[:3] == (
         studio.processor, studio.poster.STUDIO_FUSION_PROMPT,
         ["offline-ref", "data:image/png;base64," + base64.b64encode(b"studio-draft").decode("ascii")],
@@ -161,6 +163,7 @@ def test_studio_layout_rejection_retains_raw_and_tries_second_candidate(studio):
     assert part.content == studio.raw and part.stage == "marketing_rejected"
     assert part.review_status == "qc_failed"
     assert part.review_reason == "studio fusion product intrudes into left copy zone"
+    assert "marketing:headline_hero:layout-check-rejected:studio fusion product intrudes into left copy zone" in studio.notes
     assert "marketing:headline_hero:candidate:1:layout-rejected" in studio.notes
     assert "marketing:headline_hero:candidate:2:pass" in studio.notes
 
@@ -178,9 +181,13 @@ def test_studio_layout_rejection_without_cutout_uses_raw_rescue_left_copy(studio
     assert studio.cutout.call_count == 3
     assert studio.persist.call_count == 2
     assert all(call.args[0][0].stage == "marketing_rejected" for call in studio.persist.call_args_list)
+    assert studio.notes.count(
+        "marketing:headline_hero:layout-check-rejected:studio fusion product bounds unavailable"
+    ) == 2
     assert "marketing:headline_hero:candidate:1:layout-rejected" in studio.notes
     assert "marketing:headline_hero:candidate:2:layout-rejected" in studio.notes
     assert "marketing:headline_hero:candidates-exhausted:2" in studio.notes
+    assert any(note == "marketing:headline_hero:candidate:1:source=ai-fusion-photo" for note in studio.notes)
     assert "marketing:headline_hero:raw-rescue:pass" in studio.notes
     assert "marketing:headline_hero:raw-rescue-fallback" in studio.notes
 

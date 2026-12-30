@@ -278,6 +278,9 @@ function DraftThumb({
   // 滚到附近才去取图；没有 path 直接占位
   const [thumbRef, inView] = useNearViewport();
   const src = useDraftImage(inView || !path ? path : "");
+  // 图裂了（图床封禁/地址失效）不能让 alt 长标题撑爆缩略图列：换占位文案
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
   // 还没滚到 / 还没取回图：占位框；真没有图才显示「无预览」
   if (!src)
     return path ? (
@@ -285,6 +288,12 @@ function DraftThumb({
     ) : (
       <div className="temu-draft-thumb is-empty" ref={thumbRef}>
         无预览
+      </div>
+    );
+  if (broken)
+    return (
+      <div className="temu-draft-thumb is-empty" ref={thumbRef} title="图片加载失败">
+        图不可用
       </div>
     );
   if (!onPreview)
@@ -296,6 +305,7 @@ function DraftThumb({
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
         ref={thumbRef}
       />
     );
@@ -313,6 +323,7 @@ function DraftThumb({
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
       />
     </button>
   );
