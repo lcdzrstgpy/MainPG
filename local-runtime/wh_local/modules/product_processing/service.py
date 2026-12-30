@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from wh_local.data_collection.contracts import (
     DailySelectionError,
@@ -19551,7 +19551,9 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                         continue
                     idempotency_key = self._text(attempt.get("idempotency_key"))
                 else:
-                    idempotency_key = f"product_processing:{task_id}:{item_id}:{kind}"
+                    idempotency_key = (
+                        f"product_processing:v2:{uuid4().hex}:{task_id}:{item_id}:{kind}"
+                    )
                 reservation_payload = {
                     "feature_key": feature_key,
                     "idempotency_key": idempotency_key,

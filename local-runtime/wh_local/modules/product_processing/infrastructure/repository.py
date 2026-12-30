@@ -246,6 +246,23 @@ class ProductProcessingRepository:
                 if latest is not None and not latest.settlement_state.startswith("settled_"):
                     if latest.account_id != account_id or latest.feature_key != feature_key:
                         raise PermissionError("billing attempt ownership or feature mismatch")
+                    # 早期幂等键只含 task/item 序号，重装或重置本地库后可能与远端历史键碰撞，
+                    # 远端会回放旧的已结算 usage（status=succeeded）导致预留协议校验失败；
+                    # 未拿到 usage_id 的旧格式失败尝试轮换为带随机后缀的新键后重试。
+                    legacy_key = str(latest.idempotency_key or "")
+                    if (
+                        not latest.usage_id
+                        and legacy_key
+                        and not legacy_key.startswith("product_processing:v2:")
+                        and latest.last_error
+                        == "remote billing service returned an invalid response"
+                    ):
+                        latest.idempotency_key = (
+                            f"product_processing:v2:{uuid4().hex}:"
+                            f"{task_id}:{item_id}:{kind}:attempt:{latest.attempt_ordinal}"
+                        )
+                        latest.last_error = ""
+                        session.flush()
                     return self._billing_attempt(latest)
                 ordinal = int(latest.attempt_ordinal if latest is not None else 0) + 1
                 row = ProductProcessingBillingAttemptRow(
@@ -257,7 +274,8 @@ class ProductProcessingRepository:
                     account_id=account_id,
                     attempt_ordinal=ordinal,
                     idempotency_key=(
-                        f"product_processing:{task_id}:{item_id}:{kind}:attempt:{ordinal}"
+                        f"product_processing:v2:{uuid4().hex}:"
+                        f"{task_id}:{item_id}:{kind}:attempt:{ordinal}"
                     ),
                 )
                 session.add(row)

@@ -794,6 +794,47 @@ def test_billing_attempt_ordinal_and_state_are_durable_without_token(tmp_path: P
     assert second["account_id"] == "account-1"
 
 
+def test_legacy_billing_attempt_key_rotates_after_protocol_error(tmp_path: Path) -> None:
+    import sqlite3
+
+    service = _service(tmp_path, file_database=True)
+    task, item = _task_with_item(service)
+    first = service.repository.begin_product_billing_attempt(
+        task_id=task["id"],
+        item_id=item["item_id"],
+        workspace_id="local",
+        kind="text",
+        feature_key="product_processing.text",
+        account_id="account-1",
+    )
+    legacy_key = f"product_processing:{task['id']}:{item['item_id']}:text:attempt:1"
+    conn = sqlite3.connect(tmp_path / "workbench.sqlite3")
+    conn.execute(
+        "update product_processing_billing_attempts set idempotency_key=? where id=?",
+        (legacy_key, first["id"]),
+    )
+    conn.commit()
+    conn.close()
+    service.repository.mark_product_billing_settlement_pending(
+        first["id"],
+        error_message="remote billing service returned an invalid response",
+    )
+
+    rotated = service.repository.begin_product_billing_attempt(
+        task_id=task["id"],
+        item_id=item["item_id"],
+        workspace_id="local",
+        kind="text",
+        feature_key="product_processing.text",
+        account_id="account-1",
+    )
+    assert rotated["id"] == first["id"]
+    assert rotated["idempotency_key"].startswith("product_processing:v2:")
+    assert rotated["idempotency_key"].endswith(":attempt:1")
+    assert rotated["idempotency_key"] != legacy_key
+    assert rotated["last_error"] == ""
+
+
 def test_begin_product_billing_attempt_is_unique_under_twelve_callers(tmp_path: Path) -> None:
     service = _service(tmp_path, file_database=True)
     task, item = _task_with_item(service)
