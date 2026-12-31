@@ -197,14 +197,8 @@ def test_display_prompts_empty_the_product_but_scene_prompts_keep_contents() -> 
         assert "not part of the product" not in build_prompt(template), template
 
 
-def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
-    """精选处理全局人物口径（用户确认）：可以出现人，尽量不露脸；确需正面图时
-    可用口罩/墨镜/围巾/帽檐等生活物品把脸挡住。
-
-    所有版式的生图提示词统一该口径；两个例外保持纯商品：白底主图（平台主图/
-    抠图用途）与套装模式（套装精选不能有模特）。判定层（择优/终检）按同一
-    口径放行，否则人物会被 QC 当成多余物体误杀。
-    """
+def test_people_enabled_marketing_allows_visible_faces() -> None:
+    """精选允许出人的版式可露脸；纯商品版式不放开人物。"""
     from wh_local.modules.product_processing.domain.marketing_gen import (
         verify_composed_messages,
     )
@@ -213,10 +207,11 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
         prompt = build_prompt(template)
         assert "A person may wear or use the product" in prompt, template
         assert "Cast a White or Black adult for the US market" in prompt, template
-        assert "Keep the face out of view or cover it with a mask" in prompt, template
+        assert "A visible face is allowed" in prompt, template
         assert "No people, no models" not in prompt, template
     # 白底主图与套装仍禁人物
     assert "No people, no models" in build_prompt("white_main")
+    assert "A visible face is allowed" not in build_prompt("material_macro")
     assert "No people, no models" in build_prompt("headline_hero", set_count=2)
 
     messages = verify_composed_messages(
@@ -226,8 +221,8 @@ def test_people_ok_no_face_is_the_global_marketing_rule() -> None:
     assert "never use an East Asian-looking face" in people_qc
     assert "do not infer citizenship or nationality" in people_qc
     assert "does not require visible hands or arms" in people_qc
-    assert "a visible recognizable face fails" in people_qc
-    assert "an obscured face is allowed" in people_qc
+    assert "A visible face is allowed" in people_qc
+    assert "do not reject solely because the face is visible" in people_qc
     strict_qc = verify_composed_messages(
         ["data:image/jpeg;base64,AA"], "data:image/jpeg;base64,BB", "S1"
     )[1]["content"][-1]["text"]
@@ -1924,7 +1919,7 @@ def test_detail_styled_prompt_pins_part_and_forbids_text() -> None:
     # 人物口径按模式：单件（全局「可出人、不露脸」）vs 套装（禁人物）
     assert "No people, no models" in prompt
     relaxed = build_detail_styled_prompt("Jaw Tip", allow_people=True)
-    assert "no visible recognizable face" in relaxed and "No people, no models" not in relaxed
+    assert "A visible face is allowed" in relaxed and "No people, no models" not in relaxed
 
 
 def test_detail_photo_prompt_and_scene_contract() -> None:
@@ -1948,13 +1943,13 @@ def test_detail_photo_prompt_and_scene_contract() -> None:
     assert parse_detail_scene_response('{"x": 1}') == ""
 
     prompt = build_detail_photo_prompt("A cap on a cafe table with a backpack nearby.")
-    assert "no visible recognizable face" in prompt
+    assert "A visible face is allowed" in prompt
     assert "Absolutely no added text" in prompt
 
     qc = build_detail_photo_qc_messages(
         "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
     )[1]["content"][-1]["text"]
-    assert "no added text" in qc and "a visible recognizable face fails" in qc
+    assert "no added text" in qc and "a visible face is allowed" in qc
 
 
 def test_person_usage_prompt_contract_and_budget_cap() -> None:
@@ -1980,7 +1975,7 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     assert "a workshop bench" in prompt
     assert "cutting a steel wire rope" in prompt
     assert "being used by a person" in prompt
-    assert "no visible recognizable face" in prompt
+    assert "A visible face is allowed" in prompt
     assert "Absolutely no added text" in prompt
     # 美国市场口径：不露脸不变，但露出的皮肤/发色必须是美国黑人/白人，不能照抄参考图模特。
     assert "Black American woman" in prompt
@@ -1993,7 +1988,7 @@ def test_person_usage_prompt_contract_and_budget_cap() -> None:
     assert "being used by a person" in fallback
 
 
-def test_person_usage_ethnicity_and_no_face_policy() -> None:
+def test_person_usage_ethnicity_and_visible_face_policy() -> None:
     """人物图黑白交替；不露脸口径不变，靠皮肤/发色表达人种，质检仍禁露脸。"""
     from wh_local.modules.product_processing.domain.detail_specs import (
         build_detail_photo_qc_messages,
@@ -2004,13 +1999,13 @@ def test_person_usage_ethnicity_and_no_face_policy() -> None:
     white = build_person_usage_prompt({}, ethnicity="white")
     assert "Black American woman" in black and "White American woman" in white
     assert "deep brown skin" in black and "fair to light skin" in white
-    assert "no visible recognizable face" in black and "no visible recognizable face" in white
+    assert "A visible face is allowed" in black and "A visible face is allowed" in white
     assert "never Asian" in black and "never Asian" in white
 
     qc = build_detail_photo_qc_messages(
         "data:image/jpeg;base64,AA", "data:image/jpeg;base64,BB"
     )[1]["content"][-1]["text"]
-    assert "a visible recognizable face fails" in qc
+    assert "a visible face is allowed" in qc
 
 
 def test_marketing_style_detail_redraws_and_falls_back(monkeypatch) -> None:
@@ -6044,7 +6039,7 @@ def test_detail_generation_and_qc_share_same_locked_reference(monkeypatch) -> No
     service._raise_if_task_stopped = lambda *args: None
     monkeypatch.setattr(module, "select_image_reference", lambda *args, **kwargs: SimpleNamespace(reference_id=""))
     monkeypatch.setattr(module, "append_content_reference", lambda prompt, *args, **kwargs: prompt)
-    monkeypatch.setattr(module, "append_subject_analysis", lambda prompt, *args: prompt + " wrong red variant")
+    monkeypatch.setattr(module, "append_subject_analysis", lambda prompt, *args, **kwargs: prompt + " wrong red variant")
     monkeypatch.setattr(image_budget, "peek_budget", lambda *args: None)
     generated = []
     checked = []

@@ -1547,7 +1547,7 @@ _INFOGRAPHIC_HINTS: dict[str, str] = {
     ),
     "infographic_details": (
         "a believable real use or wearing scene with the product as the clear focal point; "
-        "prefer no visible face, but a face is allowed"
+        "a visible face is allowed"
     ),
 }
 
@@ -4977,6 +4977,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> bool:
         """候选 hero 终检：对比参考图，商品变形/缺件直接淘汰。"""
 
+        from .domain.detail_specs import face_visibility_only  # noqa: PLC0415
         from .domain.marketing_gen import (  # noqa: PLC0415
             parse_qc_response,
             verify_candidate_messages,
@@ -5009,6 +5010,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append(f"marketing:qc:hero-error:{str(exc)[:120]}")
             return not usage_action and not reference_urls
+        if not passed and people_ok and set_count == 1 and face_visibility_only(issues):
+            passed = True
         if passed:
             cache_key = (
                 hashlib.sha256(candidate).hexdigest(),
@@ -5602,6 +5605,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         商品错误和无法得到有效结论均不作为合格营销成品保存。
         """
 
+        from .domain.detail_specs import face_visibility_only  # noqa: PLC0415
         from .domain.marketing_gen import (  # noqa: PLC0415
             parse_qc_response,
             verify_composed_messages,
@@ -5630,6 +5634,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ai_notes.append(f"marketing:qc:composed-verification-retry:{attempt + 1}")
         else:
             return False, ["composed quality check unavailable"]
+        if not passed and people_ok and set_count == 1 and face_visibility_only(issues):
+            return True, []
         if not passed and ai_notes is not None:
             ai_notes.append(
                 f"marketing:{template}:qc-failed:{'|'.join(issues)[:180]}"
@@ -5642,6 +5648,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         ai_notes: list[str] | None = None,
     ) -> dict[int, tuple[bool, list[str]]]:
         """多版式成图终检合并成一次视觉调用；失败/缺项由调用方回退单张终检。"""
+        from .domain.detail_specs import face_visibility_only  # noqa: PLC0415
         from .domain.marketing_gen import (  # noqa: PLC0415
             build_composed_batch_messages,
             parse_composed_batch_response,
@@ -5679,6 +5686,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             if ai_notes is not None:
                 ai_notes.append("marketing:qc:composed-batch:fallback:invalid")
             return {}
+        for offset, (passed, issues) in verdicts.items():
+            item = composed_items[offset]
+            if not passed and item["people_ok"] and item["set_count"] == 1 and face_visibility_only(issues):
+                verdicts[offset] = (True, [])
         if ai_notes is not None:
             passed_count = sum(1 for passed, _ in verdicts.values() if passed)
             ai_notes.append(
@@ -6509,7 +6520,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             本商品的整组参考图与件数。
             ``allow_pro_upgrade``：版式 hero 在标准档只出 1 张候选时，终检不过
             仍允许补 1 张 Pro（白底/逐件图不走这条，避免额外开销）。
-            ``people_ok``：使用场景图可出人（不露脸），择优/终检按人脸判据放行。
+            ``people_ok``：允许出人的版式可露脸，择优和终检不以露脸本身判失败。
             """
 
             # 生图配额：从 pro_state 显式取，别依赖外层变量名（2026-12-05 事故：
@@ -7200,10 +7211,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     template, skeleton, seed=category_seed, style_template=style_template,
                     category_id=category_id,
                 )
-                # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
-                # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-                # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
-                people_ok = not is_set_mode and template != "material_macro"
+                # 单件允许出人的版式可露脸；套装和材质微距仍禁人物。
+                people_ok = not is_set_mode and template not in {"white_main", "material_macro"}
                 qc_sink: list[str] = []
                 rejected_candidates: list[bytes] = []
                 usage_action = usage_actions[template]
@@ -8066,7 +8075,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         usage_action = recipe["usage_action"]
         notes = context["ai_notes"]
         judge_refs = recipe.get("judge_refs") or context["judge_refs"]
-        people_ok = not material_mode
+        people_ok = template not in {"white_main", "material_macro"}
         use_alternate_color = template == context.get("alternate_color_template") and not material_mode
         qc_issues: list[str] = []
         render = context["make_render"](
@@ -11896,10 +11905,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         judge = DoubaoArkClient(usage_kind="vision", model_id=MARKETING_VISION_MODEL_ID)
         judge_refs = self._marketing_judge_reference_urls(refs)
-        # 精选处理全局人物口径（用户确认）：可出人、脸不露（正面图可用
-        # 口罩/墨镜等生活物品遮挡）——单件模式的择优/终检按人脸判据放行；
-        # 套装仍禁人物（套装精选不能有模特）；材质微距版式只拍商品本体，禁人物。
-        people_ok = not is_set_mode and template != "material_macro"
+        # 单件允许出人的版式可露脸；白底主图、套装、材质微距仍禁人物。
+        people_ok = not is_set_mode and template not in {"white_main", "material_macro"}
 
         def _render(prompt: str, block_refs: list[str], count: int = 1) -> bytes:
             def _one(text: str, refs_in: list[str]) -> bytes:
@@ -23805,7 +23812,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         """AI 详情图（2026-12-03 改版，取代 4 图拼贴）：描述→画面→一张无文字整图。
 
         流程：文本把产品描述提炼成「画面指令」（2-3 个可视卖点、单一场景）→ 带真实
-        参考图生图 → 双质检（中文硬门 + 商品保真/无附加文字/不露脸视觉终检）→
+        参考图生图 → 双质检（中文硬门 + 商品保真/无附加文字视觉终检）→
         不合格补生成 1 次。仍不合格（用户口径 2026-12-04）：两张候选都保留并打
         qc_failed 标记（红字提醒人工复核），不再实拍图兜底。
 
@@ -25150,11 +25157,10 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         )
         reference = select_image_reference(raw or {}, title=title, category=category)
         prompt = append_content_reference(prompt, reference, kind="image")
-        prompt = append_subject_analysis(prompt, vision_identity)
+        prompt = append_subject_analysis(prompt, vision_identity, allow_visible_face=True)
         suffix = str(prompt_suffix or "").strip()
         if suffix:
-            # 放在所有公共追加段之后：append_subject_analysis 末尾仍写着
-            # 「never a visible face」，人物图必须由最终身份锁覆盖它。
+            # 人物身份锁放在公共参考信息后，避免照抄参考模特。
             prompt = f"{prompt.rstrip()}\n\n{suffix}"
         self._note_content_reference(ai_notes, "image_reference", reference.reference_id)
         refs = [ref for ref, _data in sources[:2]]
@@ -25189,7 +25195,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             usage_action = product_usage_action(title, subject, category)
             prompt += (
                 "\n\nPERSON USAGE LOCK: A real person must actually wear or operate the product. "
-                "Keep the face outside the frame and show the complete product. Include hands "
+                "A visible face is allowed. Show the complete product. Include hands "
                 "when the action calls for them, keeping key structure visible."
             )
             prompt = append_usage_action(prompt, usage_action)
@@ -25333,8 +25339,8 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
     ) -> tuple[list[str], bool]:
         """生成详情图第二张：人物真实使用/佩戴（仅单件精选调用）。
 
-        场景优先取视觉识别出的 usage_scene；沿用「不露脸」口径，靠露出的
-        皮肤、颈部和发色表达人种。人物限定为美国黑人/白人（按商品交替），
+        场景优先取视觉识别出的 usage_scene，允许人物露脸，商品仍是焦点。
+        人物限定为美国黑人/白人（按商品交替），
         并在提示词末尾用身份锁覆盖公共提示，避免模型照抄参考图里的亚洲模特。
         """
         from .domain.detail_specs import build_person_usage_prompt  # noqa: PLC0415
@@ -25379,8 +25385,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             "PERSON IDENTITY LOCK — highest priority, overrides every earlier people "
             "or face rule in this prompt:\n"
             f"- The person is {person_label}.\n"
-            "- The face must NOT be visible: frame below the chin, turn the head away, or "
-            "fully cover the face with a mask, sunglasses, a scarf or the hat brim; no full body.\n"
+            "- A visible face is allowed when it fits the use scene; keep the product as the focal point.\n"
             "- The visible skin tone, neck and hair must clearly look Black or White American, "
             "never Asian; do not copy the model, face, hair or skin tone from the reference photos.\n"
             "- Use the reference photos only for the product; the product stays 100% identical.\n"

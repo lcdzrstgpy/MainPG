@@ -256,7 +256,7 @@ _COMPOSITIONS: dict[str, str] = {
         "The product will be tightly cropped and placed on the right during local composition; "
         "do not reserve copy areas or shrink the product. No props or added text."
     ),
-    # 使用场景图（历史 key）：满幅生活场景，商品是焦点；人物可出镜、优先不露脸。
+    # 使用场景图（历史 key）：满幅生活场景，商品是焦点；允许人物在真实使用场景露脸。
     "infographic_details": (
         "Square editorial photograph of the exact product in the reference images in a believable everyday setting. "
         "Keep the complete product as the clear focal point, with deliberate subject scale, useful foreground and believable "
@@ -321,9 +321,7 @@ _INFOGRAPHIC_COMPOSITIONS_STYLES: dict[str, dict[str, str]] = {
     },
 }
 
-# 精选处理全局人物口径（用户确认，2026-12-02）：「可以出现人，尽量不要露脸；
-# 正面图可以用口罩/墨镜/围巾/帽檐等生活物品把脸挡住」。白底主图（平台主图、
-# 抠图用途）与套装模式仍走 _MEDIA_RULES_PRODUCT_ONLY 禁人物。
+# 精选人物口径（2026-12-31）：允许出人的版式可露脸；白底主图、套装、材质微距仍禁人物。
 from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT, REMOVE_RETAIL  # noqa: PLC0415
 
 _TAG_STRIP_RULE = f"{KEEP_ON_PRODUCT}. {REMOVE_RETAIL}. "
@@ -346,9 +344,8 @@ MEDIA_RULES = (
     + _TAG_STRIP_RULE
     + "Remove stickers and "
     "flame graphics from the reference. A person may wear or use the product. Cast a White or "
-    "Black adult for the US market. Keep the face out of view or cover it with a mask, "
-    "sunglasses, a scarf or a hat brim. An obscured face is allowed; no visible recognizable "
-    "face. Keep the product the focal point. Photorealistic."
+    "Black adult for the US market. A visible face is allowed when it fits the use scene. "
+    "Keep the product the focal point. Photorealistic."
 )
 
 # 纯商品口径：白底主图与套装模式专用（见上方注释）。
@@ -599,9 +596,8 @@ Return ONLY JSON: {"best": <0-based index>, "scores": [<score 0-10 per image in 
 _PEOPLE_RULE = (
     "people rule — use only a person with clearly White or Black American-market visible "
     "appearance; never use an East Asian-looking face. A person wearing or using the product "
-    "is acceptable when the intended product use permits people. Prefer the face out of view; "
-    "an obscured face is allowed, but a visible recognizable face fails. A full body is allowed "
-    "only with the face out of view or obscured. Judge visible skin tone and other appearance "
+    "is acceptable when the intended product use permits people. A visible face is allowed; "
+    "do not reject solely because the face is visible. Judge visible skin tone and other appearance "
     "only when present; do not infer citizenship or "
     "nationality from appearance. Actual wearing or use does not require visible hands or arms."
 )
@@ -649,7 +645,7 @@ _DEFAULT_JUDGE_HINT = "the product is complete with usable empty space for the c
 _TEMPLATE_JUDGE_HINTS = {
     "headline_hero": "an isolated complete full-product photograph on a clean seamless studio backdrop with generous all-side space and no text, room or environment; the product is cut out and recomposed locally, so no generic S1-S4 empty-space reservation is required",
     "infographic_hero": "no lettering, photo frame or inset cards in the photo layer",
-    "infographic_details": "a believable real use or wearing scene with the complete product as focal point; prefer the face out of view, an obscured face is allowed, but a visible recognizable face fails",
+    "infographic_details": "a believable real use or wearing scene with the complete product as focal point; when people are permitted, a visible face is allowed",
     "feature_cards": "a clean complete main product photo; keep detail locators away from key product structure",
     "material_macro": "a premium macro close-up photograph showcasing the product's real material and craftsmanship (texture, edge, seam, joint, fastener or finish) with an editorial studio look; the whole product need not be visible and close-up framing is intended; the material, colour, texture and finish must match the real references; never accept invented patterns, a different material or added text",
 }
@@ -1318,8 +1314,7 @@ def build_prompt(
         )
     else:
         frame_fit = _FRAME_FIT
-    # 全局口径「可出人、不露脸」：白底主图（平台主图/抠图用途）、套装（用户确认
-    # 套装不能有人）与材质微距（只拍材质本体）保持纯商品。
+    # 白底主图、套装与材质微距保持纯商品，其余使用允许人物露脸的提示。
     media_rules = (
         _MEDIA_RULES_PRODUCT_ONLY
         if key in {"white_main", "material_macro"} or int(set_count or 1) > 1

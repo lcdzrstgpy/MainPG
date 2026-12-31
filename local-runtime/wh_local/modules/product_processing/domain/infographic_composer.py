@@ -591,19 +591,19 @@ html,body{{width:{size}px;height:{size}px;overflow:hidden;background:{page}}}
 .layout-scene .copy-wash{{inset:0 0 auto;height:73%;background:
   linear-gradient(90deg,{page} 0%,{page} 23%,color-mix(in srgb,{page} 88%,transparent) 37%,
     color-mix(in srgb,{page} 36%,transparent) 49%,transparent 62%)}}
-.layout-scene.has-wide-hero .hero-backdrop{{display:none}}
-.layout-scene.has-wide-hero .hero-backdrop{{display:block;inset:5% 4% auto;width:92%;height:68%;
-  object-fit:cover;object-position:right center;filter:blur({size * .008:.1f}px);opacity:.58;
+.layout-scene.has-wide-hero .hero-backdrop{{inset:5% 3% auto 9%;width:88%;height:68%;
+  object-fit:contain;object-position:right center;filter:blur({size * .008:.1f}px);opacity:.58;
   mask-image:linear-gradient(90deg,transparent 14%,rgba(0,0,0,.18) 24%,rgba(0,0,0,.72) 34%,#000 43%,#000 96%,transparent),
     linear-gradient(180deg,transparent,#000 4%,#000 91%,transparent);mask-composite:intersect}}
-.layout-scene.has-wide-hero .hero-pane{{left:4%;right:4%;top:5%;height:68%}}
-.layout-scene.has-wide-hero .hero-pane img{{width:100%;height:100%;object-fit:{'contain' if contain else 'cover'};
+/* Keep the full photo inside the canvas; move its left edge away from the copy. */
+.layout-scene.has-wide-hero .hero-pane{{left:9%;right:3%;top:5%;height:68%}}
+.layout-scene.has-wide-hero .hero-pane img{{width:100%;height:100%;object-fit:contain;
   object-position:right center;
   {'mask-image:none' if contain else 'mask-image:linear-gradient(90deg,transparent 15%,rgba(0,0,0,.25) 25%,rgba(0,0,0,.72) 33%,#000 39%),linear-gradient(180deg,transparent,#000 4%,#000 91%,transparent);mask-composite:intersect'}}}
 .layout-scene.has-wide-hero .copy-wash{{z-index:3;inset:5% 4% auto;height:68%;background:none;
   backdrop-filter:blur({size * .008:.1f}px);
   mask-image:linear-gradient(90deg,transparent 14%,#000 23%,rgba(0,0,0,.45) 31%,transparent 37%)}}
-.layout-scene.has-wide-hero .left-copy{{z-index:4}}
+.layout-scene.has-wide-hero .left-copy{{width:36%;z-index:4}}
 .layout-studio .hero-backdrop{{display:none}}
 .layout-stack .hero-backdrop{{inset:0 0 auto;width:100%;height:64%;object-position:center 52%;
   filter:blur({size * .025:.1f}px);opacity:.38;

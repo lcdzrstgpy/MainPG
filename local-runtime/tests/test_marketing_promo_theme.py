@@ -476,7 +476,7 @@ def test_feature_cards_qc_uses_annotation_intent_not_composition_preferences(ske
         "substantive shape/structure changes",
         "changed part counts",
         "Reject mask holes, abnormal transparency or faded",
-        "visible recognizable face fails",
+        "do not reject solely because the face is visible",
         "White or Black American-market visible appearance",
         "never use an East Asian-looking face",
         "Preserve clearly visible physical product markings",

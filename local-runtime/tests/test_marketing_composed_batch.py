@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -119,6 +120,40 @@ def test_marketing_qc_composed_batch_uses_one_vision_call(monkeypatch) -> None:
     assert len(calls) == 1
     assert verdicts == {0: (True, []), 1: (False, ["copy covers product"])}
     assert "marketing:qc:composed-batch:parsed:2/2:pass:1" in notes
+
+
+@pytest.mark.parametrize("people_ok,set_count,issues,expected", [
+    (True, 1, ["Visible face"], True),
+    (True, 1, ["Visible face", "Copy covers product"], False),
+    (True, 1, ["Visible face with distorted features"], False),
+    (False, 1, ["Visible face"], False),
+    (True, 2, ["Visible face"], False),
+])
+def test_face_visibility_alone_passes_only_in_people_enabled_qc(
+    monkeypatch, people_ok, set_count, issues, expected,
+) -> None:
+    service = _batch_service(monkeypatch)
+    verdict = {"pass": False, "issues": issues}
+
+    def complete(messages, **_kwargs):
+        if '"items"' in messages[1]["content"][-1]["text"]:
+            return json.dumps({"items": [{"index": 0, **verdict}, {"index": 1, **verdict}]})
+        return json.dumps(verdict)
+
+    monkeypatch.setattr(doubao_ark, "DoubaoArkClient", lambda **_: SimpleNamespace(complete=complete))
+    assert service._marketing_verify_candidate(
+        b"photo", ["ref"], "S1", people_ok=people_ok, set_count=set_count,
+    ) is expected
+    assert service._marketing_qc_composed(
+        b"photo", ["ref"], "infographic_details", "S1", people_ok=people_ok, set_count=set_count,
+    ) == (expected, [] if expected else issues)
+
+    items = _batch_items()
+    items[0].update(people_ok=people_ok, set_count=set_count)
+    items[1]["people_ok"] = False
+    assert service._marketing_qc_composed_batch(items) == {
+        0: (expected, [] if expected else issues), 1: (False, issues),
+    }
 
 
 def test_marketing_qc_composed_batch_falls_back_on_error_or_invalid(monkeypatch) -> None:

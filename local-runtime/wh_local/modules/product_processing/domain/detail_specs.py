@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Any, Mapping, Sequence
@@ -399,7 +400,7 @@ def build_detail_styled_prompt(
     调用方把**真实原图裁切**作为第一参考图：部位照着真图画，不会乱指；这里只负
     责换掉白底/灰底的供应商棚拍观感，统一成主图的场景氛围。明确禁止改设计、画字。
 
-    ``allow_people``：单件可出人、优先不露脸，可遮脸，全身须不露可辨识面孔；套装仍禁人物。
+    ``allow_people``：单件可出人、可露脸；套装仍禁人物。
     """
     from .text_policy import KEEP_ON_PRODUCT, NO_ADDED_TEXT  # noqa: PLC0415
 
@@ -419,10 +420,7 @@ def build_detail_styled_prompt(
         chunks.append(f"Use the same scene, surface and lighting mood as: {scene}.")
     people = (
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult, never copied from the reference photos. Prefer framing below "
-        "the chin or covering the face with a mask, sunglasses or a hat brim; "
-        "an obscured face is allowed, but no visible recognizable face. A full body is allowed "
-        "only with the face out of view or obscured."
+        "American adult, never copied from the reference photos. A visible face is allowed."
         if allow_people
         else "No people, no models, no skin and no body parts — only the product detail."
     )
@@ -460,8 +458,7 @@ Rules:
 - Describe one coherent single scene (setting, action, 0-2 simple props) - never a
   collage, grid or split panels.
 - A person may wear or use the product: a white or Black American adult.
-  Prefer keeping the face out of view; an obscured face is allowed, but no visible
-  recognizable face. A full body is allowed only with the face out of view or obscured.
+  A visible face is allowed when it fits the use scene.
 - Never mention text, words, labels, captions, logos or watermarks in the scene.
 Return ONLY the scene instruction text."""
     return [
@@ -524,18 +521,31 @@ _DETAIL_SOFT_ISSUE_PATTERNS = (
 )
 
 
-def detail_issues_tolerable(issues: Sequence[str]) -> bool:
-    """详情/人物图终检的宽松兜底：只把明确的轻微差异视为可接受。
+_DETAIL_FACE_VISIBILITY_ONLY = re.compile(
+    r"(?:(?:the )?(?:(?:model|person)(?:'s|’s) )?(?:human )?(?:face is |face )"
+    r"(?:fully |partially |clearly )?(?:visible|recognizable|unobscured|not covered|not fully obscured)"
+    r"|(?:fully |partially |clearly )?(?:visible|recognizable|unobscured) (?:human )?face)"
+    r"(?: in (?:the )?(?:frame|image))?[.!。]?"
+)
 
-    任何实质问题（错款、缺/多主要部件、附件缺失、明显变形、颜色错误、加字、人物/脸部
-    违规）仍判失败；只有每一条都是姿态、视角、光线、纹理、小字或微小细节差异才放行。
-    """
+
+def face_visibility_only(issues: Sequence[str]) -> bool:
+    """True only for explicit, standalone face-visibility observations."""
+    return bool(issues) and all(
+        _DETAIL_FACE_VISIBILITY_ONLY.fullmatch(str(issue or "").strip().casefold()) for issue in issues
+    )
+
+
+def detail_issues_tolerable(issues: Sequence[str]) -> bool:
+    """放行轻微差异或单纯露脸，不忽略混合在同一条里的真实缺陷。"""
     cleaned = [str(issue or "").strip() for issue in (issues or ())]
     cleaned = [issue for issue in cleaned if issue]
     if not cleaned:
         return False
     for issue in cleaned:
         text = issue.casefold()
+        if _DETAIL_FACE_VISIBILITY_ONLY.fullmatch(text):
+            continue
         if any(pattern in text for pattern in _DETAIL_HARD_ISSUE_PATTERNS):
             return False
         if not any(pattern in text for pattern in _DETAIL_SOFT_ISSUE_PATTERNS):
@@ -555,7 +565,7 @@ def parse_detail_scene_response(text: str) -> str:
 
 
 def build_detail_photo_prompt(scene: str) -> str:
-    """详情图生图提示词：参考图保真 + 整图无文字 + 可出人、优先不露脸。"""
+    """详情图生图提示词：参考图保真 + 整图无文字 + 可出人、可露脸。"""
     return (
         "Square photorealistic product photo of the exact product in the reference "
         f"images. {str(scene or '').strip()} "
@@ -565,10 +575,7 @@ def build_detail_photo_prompt(scene: str) -> str:
         "scissor blades open or closed, moving parts in a working position, or hands partly "
         "covering the handle), but do not redesign, recolour, merge, add or remove parts. "
         "A person may wear or use the product - the person must be a white or Black "
-        "American adult, never copied from the reference photos. Prefer framing below "
-        "the chin or covering the face with a mask, sunglasses, a scarf or a hat brim; "
-        "an obscured face is allowed, but no visible recognizable face. A full body is allowed "
-        "only with the face out of view or obscured. "
+        "American adult, never copied from the reference photos. A visible face is allowed. "
         "Absolutely no added text anywhere in the photo: no words, letters, numbers, "
         "captions, labels, badges, watermarks or logos. Preserve legitimate engravings, "
         "printed markings and logos physically present on the reference product; "
@@ -582,9 +589,9 @@ def build_person_usage_prompt(
     fallback_scene: str = "",
     ethnicity: str = "black",
 ) -> str:
-    """人物使用图生图提示词：真实使用或穿戴 + 优先不露脸 + 零附加文字。
+    """人物使用图生图提示词：真实使用或穿戴，可露脸，零附加文字。
 
-    必须有真人实际使用或穿戴，不要求露出手臂；可遮脸，全身须不露可辨识面孔。
+    必须有真人实际使用或穿戴，不要求露出手臂。
     保留 Black/White American 的生成偏好，禁止照抄参考图模特。
     """
     scene = usage_scene if isinstance(usage_scene, Mapping) else {}
@@ -623,10 +630,7 @@ def build_person_usage_prompt(
         "reference images actually being used by a person in the US market. "
         f"{' '.join(chunks)} "
         f"The person is {person}. "
-        "Prefer keeping the face out of view: frame below the chin, turn the head away, "
-        "or cover the face with a mask, sunglasses, a scarf or the hat brim; "
-        "an obscured face is allowed, but no visible recognizable face. A full body is allowed "
-        "only with the face out of view or obscured. "
+        "A visible face is allowed when it fits the use scene. "
         "The visible skin tone, neck and hair must clearly match a Black or White American "
         "adult, never Asian, not the model from the reference photos. "
         "The person is NOT the model, face, hair, skin tone or body from the reference "
@@ -715,9 +719,8 @@ def build_detail_photo_qc_messages(
                 "and must not be erased merely to satisfy the no-added-text rule. Compare visible "
                 "embroidery, lettering and motifs directly against the reference. "
                 f"{_MARKINGS_RULE}\n"
-                "4. people framing - prefer keeping the face out of view; an obscured face "
-                "is allowed, but a visible recognizable face fails whether a person is required "
-                "or optional. A full body is allowed only with the face out of view or obscured.\n"
+                "4. people framing - a visible face is allowed when people are permitted; "
+                "do not reject solely because the face is visible.\n"
                 f"5. people - {person_rule}\n"
                 "ACCEPTANCE THRESHOLD — judge at normal listing size, never pixel-level; pass any "
                 "recognizable, usable photo of the same product when only tolerated differences remain. "
@@ -805,9 +808,7 @@ def build_selling_detail_plan_messages(
                 "added advertising text, captions or watermarks. Do not invent microtexture. Do not request a "
                 "whole-product view, poster layout or visual proof of marketing performance. "
                 "People are optional: if used, a White or Black American adult, never copied "
-                "from reference people. Prefer the face out of view; an obscured face is "
-                "allowed, but no visible recognizable face. A full body is allowed only with "
-                "the face out of view or obscured. Acceptance checks only same product and "
+                "from reference people. A visible face is allowed. Acceptance checks only same product and "
                 "colour, visible target part, no obvious missing, extra, melted or wrongly "
                 "connected parts, no added advertising text and these people rules. "
                 'Return ONLY JSON: {"items": [{"label": "...", "selling_point": "...", '
@@ -1120,9 +1121,8 @@ def build_selling_detail_qc_messages(
                 "A person is optional; a product-only image is allowed. When present, only "
                 "clearly White- or Black-appearing adults are allowed; visible East Asian "
                 "appearance fails. Evaluate visible features only, never infer citizenship "
-                "or nationality, and do not copy reference people. Prefer the face out of "
-                "view; an obscured face is allowed, but a visible recognizable face fails. "
-                "A full body is allowed only with the face out of view or obscured. "
+                "or nationality, and do not copy reference people. A visible face is allowed; "
+                "do not reject solely because the face is visible. "
                 'Return ONLY JSON: {"pass": true or false, "issues": ["short issue", ...]}'
             ),
         },

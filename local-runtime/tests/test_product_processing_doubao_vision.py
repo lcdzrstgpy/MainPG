@@ -314,6 +314,10 @@ def test_subject_json_is_appended_after_the_built_in_image_prompt() -> None:
     # 真实使用场景必须随主体识别一起下发，供使用中的那一格取用。
     assert "REAL USAGE SCENE" in combined
     assert "usage_scene.place" in combined
+    assert "never a visible face" in combined
+    featured = doubao_vision.append_subject_analysis("PROMPT", analysis, allow_visible_face=True)
+    assert "a visible face is allowed" in featured
+    assert "never a visible face" not in featured
 
 
 @pytest.mark.parametrize(

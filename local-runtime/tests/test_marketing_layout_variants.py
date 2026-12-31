@@ -80,7 +80,7 @@ def test_template_photo_intent_survives_skeleton_safe_areas() -> None:
     assert "Extreme macro close-up" in macro and "real material and craftsmanship" in macro
     assert "Photo safe area:" not in macro
     assert "real use or wearing scene" in template_judge_hint("infographic_details", "S3")
-    assert "prefer the face out of view" in template_judge_hint("infographic_details", "S3")
+    assert "a visible face is allowed" in template_judge_hint("infographic_details", "S3")
     assert "clean complete main product photo" in template_judge_hint("feature_cards", "S4")
 
 

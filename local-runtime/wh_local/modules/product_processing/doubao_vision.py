@@ -184,6 +184,8 @@ class SubjectAnalysis:
 def append_subject_analysis(
     prompt: str,
     analysis: SubjectAnalysis | Mapping[str, Any] | None,
+    *,
+    allow_visible_face: bool = False,
 ) -> str:
     """Append the authoritative Doubao JSON after an internal GPT image prompt."""
     if analysis is None:
@@ -210,6 +212,11 @@ def append_subject_analysis(
         ensure_ascii=False,
         sort_keys=True,
     )
+    person_framing = (
+        "an adult person (a visible face is allowed)"
+        if allow_visible_face
+        else "a partial adult hand or a partial person (hands, torso, back or head turned away, never a visible face)"
+    )
     return (
         f"{str(prompt or '').rstrip()}\n\n"
         "AUTHORITATIVE SUBJECT ANALYSIS FROM THE ORIGINAL 1688 IMAGE:\n"
@@ -223,8 +230,7 @@ def append_subject_analysis(
         "stage the product exactly at usage_scene.place doing usage_scene.action - for example "
         "a keychain clipped onto a belt loop or bag strap, not lying on a table. Never fall back "
         "to a generic room or a bare surface when usage_scene is present. When usage_scene.on_person "
-        "is non-empty, a partial adult hand or a partial person (hands, torso, back or head turned "
-        "away, never a visible face) may enter the frame to perform that action, while the product "
+        f"is non-empty, {person_framing} may enter the frame to perform that action, while the product "
         "stays complete, sharp and unobstructed."
     )
 

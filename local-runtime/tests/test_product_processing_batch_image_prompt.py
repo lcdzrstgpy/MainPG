@@ -894,7 +894,7 @@ def test_person_usage_generation_and_qc_require_visible_cut(monkeypatch):
     monkeypatch.setattr(svc, "_detail_photo_sources", lambda *_: [("ref", b"reference")])
     monkeypatch.setattr(svc, "_marketing_crop_skin_ratio", lambda *_: 0.0)
     monkeypatch.setattr(service_module, "detect_chinese_text", lambda *_: False)
-    monkeypatch.setattr(service_module, "append_subject_analysis", lambda prompt, *_: prompt)
+    monkeypatch.setattr(service_module, "append_subject_analysis", lambda prompt, *_, **_kwargs: prompt)
     monkeypatch.setattr(
         service_module, "DoubaoArkClient",
         lambda **_: SimpleNamespace(complete=lambda messages, **_: checked.append(messages) or '{"pass":true}'),
