@@ -7656,6 +7656,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 recover_selling_details=recover_selling_details,
                 selling_details_recovery_attempted=False,
                 enabled=not is_set_mode,
+                set_count=set_count,
                 image_budget=image_budget,
                 values=values,
                 selected=selected,
@@ -7958,6 +7959,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         from .doubao_vision import VISION_TIMEOUT_SECONDS
 
         recipe = context["candidates"][template]
+        set_count = max(1, int(context.get("set_count") or 1))
         restored_details = False
         if template == "infographic_hero" and not context["detail_images"]:
             recover = context.get("recover_selling_details")
@@ -7981,7 +7983,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             refs_override=recipe["refs"] if use_alternate_color else None,
             judge_override=judge_refs if use_alternate_color else None,
             verify=lambda candidate: self._marketing_candidate_is_clean(
-                candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
+                candidate, judge_refs, skeleton, notes, set_count=set_count, people_ok=people_ok,
                 issue_sink=qc_issues, usage_action=usage_action, template=template,
             ),
             gate=lambda candidate: self._marketing_hero_margins_ok(candidate, template),
@@ -8001,7 +8003,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 plan, copy=recipe["copy"], refs=recipe["refs"], render=render_candidate,
                 category_id=context["category_id"], category_seed=context["category_seed"],
                 subject=context["subject"], instructions=context["instructions"],
-                skeleton=skeleton, set_count=1, pose=recipe["pose"],
+                skeleton=skeleton, set_count=set_count, pose=recipe["pose"],
                 style_template=context["style_template"], ai_notes=notes,
             )
 
@@ -8032,7 +8034,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             [previous[0], hero],
             complete=lambda messages: context["judge"].complete(messages, timeout=VISION_TIMEOUT_SECONDS),
             structure_hint=recipe["structure_hint"], reference_data_urls=judge_refs,
-            set_count=1, people_ok=people_ok, usage_action=usage_action,
+            set_count=set_count, people_ok=people_ok, usage_action=usage_action,
         ) != 1:
             return ""
         # 额度紧张时，细节卡可用同一张合格主视觉的真实部位裁片。
@@ -8044,7 +8046,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             plan=plan, copy=recipe["copy"], refs=recipe["refs"], render=render,
             category_id=context["category_id"], category_seed=context["category_seed"],
             subject=context["subject"], instructions=context["instructions"],
-            skeleton=skeleton, set_count=1, pose=recipe["pose"],
+            skeleton=skeleton, set_count=set_count, pose=recipe["pose"],
             detail_images=context["detail_images"] or None,
             verified_detail_images=template == "infographic_hero",
             selling_details=template == "infographic_hero",
@@ -8068,7 +8070,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
         hero = blocks.get("hero") or hero
         if not hero:
             return ""
-        blocks["set_count"] = 1
+        blocks["set_count"] = set_count
         blocks["visual_design"] = context.get("visual_design")
         if template == "infographic_hero":
             blocks["strict_details"] = True
@@ -8097,7 +8099,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             repair_render = context["make_render"](
                 recipe["structure_hint"],
                 verify=lambda candidate: self._marketing_candidate_is_clean(
-                    candidate, judge_refs, skeleton, notes, set_count=1, people_ok=people_ok,
+                    candidate, judge_refs, skeleton, notes, set_count=set_count, people_ok=people_ok,
                     usage_action=usage_action, template=template,
                 ),
                 tier=context["tier"], people_ok=people_ok,
@@ -8115,7 +8117,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                 ),
                 category_id=context["category_id"], category_seed=context["category_seed"],
                 subject=context["subject"], instructions=context["instructions"],
-                skeleton=skeleton, set_count=1, pose=recipe["pose"],
+                skeleton=skeleton, set_count=set_count, pose=recipe["pose"],
                 style_template=context["style_template"], ai_notes=notes,
             )
             if not repaired_hero:
@@ -8129,7 +8131,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
                     plan=plan, copy=recipe["copy"], refs=recipe["refs"], render=repair_render,
                     category_id=context["category_id"], category_seed=context["category_seed"],
                     subject=context["subject"], instructions=context["instructions"],
-                    skeleton=skeleton, set_count=1, pose=recipe["pose"],
+                    skeleton=skeleton, set_count=set_count, pose=recipe["pose"],
                     specs_factory=lambda candidate: context["detail_specs_for"](
                         candidate, int(plan.details), callout=True,
                     ),
@@ -8160,7 +8162,7 @@ BATCH-LEVEL CATEGORY EXPERT GUIDELINES (automated quality guidance only; they MU
             details = list(blocks.get("details") or [])
             composed = self._marketing_validate_composed(
                 composed, judge_refs, template, skeleton, recompose=recompose,
-                alternatives=[], set_count=1, people_ok=people_ok, ai_notes=notes,
+                alternatives=[], set_count=set_count, people_ok=people_ok, ai_notes=notes,
                 usage_action=usage_action, detail_count=len(details),
                 recompose_without_detail=lambda index: compose(
                     plan=plan, copy=recipe["copy"],

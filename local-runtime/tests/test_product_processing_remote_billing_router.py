@@ -386,6 +386,49 @@ def test_create_app_injects_remote_billing_dependencies_into_both_routers(
     assert all(call["remote_customer_auth"] is recorded[0]["remote_customer_auth"] for call in recorded)
 
 
+def test_drafts_process_route_is_not_captured_by_draft_id_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = create_database(f"sqlite:///{(tmp_path / 'draft-route.sqlite3').as_posix()}")
+    service = ProductProcessingService(
+        ProductProcessingRepository(database),
+        ProductProcessingAssets(tmp_path / "assets"),
+    )
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        service,
+        "process_drafts",
+        lambda payload, **_kwargs: captured.update(payload=payload) or {"ok": True},
+    )
+    app = FastAPI()
+    app.dependency_overrides[actor_from_authorization] = _actor
+    sessions = LocalSessionService()
+    session = sessions.login_customer(
+        CustomerAuthResult(customer_id="customer-1", username="user", remote_token="remote-session")
+    )
+    app.include_router(
+        product_processing_router.create_product_processing_router(
+            service,
+            customer_sessions=sessions,
+            remote_customer_auth=RecordingRemoteBilling(10_000),
+        )
+    )
+
+    try:
+        response = TestClient(app).post(
+            "/product-processing/drafts/process",
+            json={"draft_ids": [42], "title_optimize": True, "processing_scope": ["title"]},
+            headers={"Authorization": f"Bearer {session.token}"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        assert captured["payload"]["draft_ids"] == [42]
+    finally:
+        getattr(service, "_dimension_canvas_service").close()
+        database.dispose()
+
+
 def test_all_processing_routes_forward_remote_billing_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
